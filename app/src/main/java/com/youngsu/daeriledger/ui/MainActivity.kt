@@ -3,6 +3,7 @@ package com.youngsu.daeriledger.ui
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -14,6 +15,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.youngsu.daeriledger.R
 import com.youngsu.daeriledger.ads.AdManager
 import com.youngsu.daeriledger.ads.InterstitialHelper
+import com.youngsu.daeriledger.data.BackupKind
 import com.youngsu.daeriledger.data.BackupManager
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.databinding.ActivityMainBinding
@@ -59,13 +61,9 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri -> uri?.let { exportJsonTo(it) } }
 
-    private val openJsonLauncher = registerForActivityResult(
+    private val openBackupLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { askRestore(it) } }
-
-    private val openOtherBackupLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { askOtherBackup(it) } }
+    ) { uri -> uri?.let { onBackupFilePicked(it) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -200,21 +198,96 @@ class MainActivity : AppCompatActivity() {
         createJsonLauncher.launch(BackupManager.jsonFileName())
     }
 
-    fun restoreJson() {
-        openJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+    /**
+     * `백업 복원 / 타 앱 가져오기` (v1.0.34) — 한 메뉴로 두 가지를 다 한다.
+     *
+     * 누르면 먼저 "다운받지 않아도 Google Drive 에서 바로 고를 수 있다" 안내를 띄우고,
+     * 파일 선택기에서 고른 파일이 `.json` 이면 우리 앱 백업 복원, `.zip`/`.db` 면
+     * `대리 가계부` DB 가져오기로 알아서 갈라진다([BackupKind]).
+     */
+    fun pickBackupFile() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("백업 복원 / 타 앱 가져오기")
+            .setMessage(
+                "따로 다운받지 않아도 됩니다! 다음 화면 왼쪽 위 ≡ 메뉴 → Google Drive → " +
+                    "백업 파일(.json / dcb_teras.zip / .db)을 누르시면 바로 복원됩니다\n\n" +
+                    "· 대리장부 백업(.json) → 그대로 복원\n" +
+                    "· 대리 가계부(.zip · .db) → 운행 기록만 옮겨 오기"
+            )
+            .setNegativeButton("나중에", null)
+            .setPositiveButton("파일 선택") { _, _ ->
+                openBackupLauncher.launch(
+                    arrayOf(
+                        "application/json",
+                        "application/zip",
+                        "application/octet-stream",
+                        "application/x-sqlite3",
+                        "application/vnd.sqlite3",
+                        "text/plain",
+                        "*/*"
+                    )
+                )
+            }
+            .show()
     }
 
-    /** 다른 앱(대리 가계부) 백업 가져오기 — dcb_teras.zip 또는 .db */
-    fun importOtherBackup() {
-        openOtherBackupLauncher.launch(
-            arrayOf(
-                "application/zip",
-                "application/octet-stream",
-                "application/x-sqlite3",
-                "application/vnd.sqlite3",
-                "*/*"
-            )
-        )
+    /** 고른 백업 파일을 알아서 판별해 맞는 복원·가져오기 플로우로 보낸다 */
+    private fun onBackupFilePicked(uri: Uri) {
+        val kind = runCatching {
+            BackupKind.detect(displayNameOf(uri), readHeader(uri, 64))
+        }.getOrDefault(BackupKind.Kind.UNKNOWN)
+
+        when (kind) {
+            BackupKind.Kind.JSON -> askRestore(uri)
+            BackupKind.Kind.DCB -> askOtherBackup(uri)
+            BackupKind.Kind.UNKNOWN -> MaterialAlertDialogBuilder(this)
+                .setTitle("백업 파일을 알아보지 못했어요")
+                .setMessage(
+                    "파일 이름이나 앞부분으로 종류를 못 찾았어요.\n" +
+                        "대리장부 백업은 .json, 대리 가계부 백업은 dcb_teras.zip 또는 .db 입니다."
+                )
+                .setNegativeButton("닫기", null)
+                .setNeutralButton("타 앱(.zip/.db)") { _, _ -> askOtherBackup(uri) }
+                .setPositiveButton("백업(.json)") { _, _ -> askRestore(uri) }
+                .show()
+        }
+    }
+
+    /** 파일 선택기가 알려 주는 원래 파일 이름 (Google Drive 는 `primary:이름` 처럼 경로가 섞여 오기도 한다) */
+    private fun displayNameOf(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: uri.lastPathSegment
+    }.getOrNull()
+
+    /** 파일 앞부분 몇 바이트 — 확장자가 없거나 엉뚱한 이름일 때 매직 바이트로 판별한다 */
+    private fun readHeader(uri: Uri, size: Int): ByteArray? = runCatching {
+        contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(size)
+            var read = 0
+            while (read < size) {
+                val n = input.read(buffer, read, size - read)
+                if (n <= 0) break
+                read += n
+            }
+            if (read == 0) null else buffer.copyOf(read)
+        }
+    }.getOrNull()
+
+    /** 앱 공유하기 — Play 스토어 링크로 기사님들께 알린다 (v1.0.34) */
+    fun shareApp() {
+        val link = "https://play.google.com/store/apps/details?id=com.youngsu.daeriledger"
+        val text = "대리운전 순수익 장부 '대리장부'\n" +
+            "수수료·보험&세금 빼고 순수익이 바로 보여요. 콜밭 지도까지 한 앱에서!\n" +
+            link
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "대리장부 — 대리운전 순수익 장부")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching { startActivity(Intent.createChooser(intent, "대리장부 공유")) }
+            .onFailure { toast("공유할 앱을 찾지 못했어요") }
     }
 
     private fun exportCsvTo(uri: Uri) {

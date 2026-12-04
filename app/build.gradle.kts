@@ -57,8 +57,8 @@ android {
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34
-        versionName = "1.0.33"
+        versionCode = 35
+        versionName = "1.0.34"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
@@ -148,5 +148,6 @@ dependencies {
     implementation(libs.androidx.activity.ktx)
 
     implementation(libs.play.services.ads)
+    implementation(libs.play.review.ktx)
     implementation(libs.guava)
 }

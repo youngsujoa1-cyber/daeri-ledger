@@ -31,6 +31,7 @@ import com.youngsu.daeriledger.data.ServiceType
 import com.youngsu.daeriledger.databinding.ActivityAddRideBinding
 import com.youngsu.daeriledger.location.KakaoGeocoder
 import com.youngsu.daeriledger.location.LocationHelper
+import com.youngsu.daeriledger.review.ReviewPrompt
 import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.Dialogs
@@ -691,6 +692,9 @@ class AddRideActivity : AppCompatActivity() {
         )
         repo.saveRide(ride)
 
+        // 기록을 쌓아 온 기사님께 저장이 끝난 기분 좋은 순간 한 번만 리뷰를 여쭙는다 (v1.0.34)
+        val rideCount = if (current == null) runCatching { repo.counts().first }.getOrDefault(0) else 0
+
         // 새 기록만 — 운행 시각의 현재 GPS 좌표를 익명 콜밭 집계에 보탈다 (v1.0.26).
         // 수정 저장에서는 보내지 않고, 몰아 올리기(밀린 기록·연속 입력)는 RideSpotGate 가 걸러 낸다.
         if (current == null) {
@@ -705,7 +709,8 @@ class AddRideActivity : AppCompatActivity() {
 
         if (closeAfter) {
             toast("저장 완료 · 순수익 ${Money.won(ride.net)}")
-            finish()
+            // 리뷰 창이 떴든 안 떴든 그 뒤에 화면을 닫는다 — 저장 직후 흐름이 끊기지 않게
+            ReviewPrompt.maybeAsk(this, settings, rideCount) { finish() }
         } else {
             Snackbar.make(
                 binding.root,

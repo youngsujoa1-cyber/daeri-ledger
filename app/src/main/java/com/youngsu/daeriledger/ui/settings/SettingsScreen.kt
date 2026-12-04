@@ -222,21 +222,21 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         ) { activity.backupJson() }
         row(
             icon = R.drawable.ic_restore,
-            title = "백업 복원",
-            subtitle = "백업 파일을 골라 기록 되살리기",
+            title = "백업 복원 / 타 앱 가져오기",
+            subtitle = "백업 .json · 대리 가계부 dcb_teras.zip/.db — 고른 파일을 알아서 복원해요",
             value = ""
-        ) { activity.restoreJson() }
-        row(
-            icon = R.drawable.ic_backup,
-            title = "타 앱 백업 가져오기",
-            subtitle = "대리 가계부(dcb_teras) .zip · .db 에서 운행 기록 옮기기",
-            value = ""
-        ) { activity.importOtherBackup() }
+        ) { activity.pickBackupFile() }
         note("기록은 이 기기 안에만 저장되고 서버로 보내지 않아요. 기기를 바꾸기 전에는 JSON 백업을 꼭 해두세요.")
 
         // -------------------------------------------------------------- 정보
         section("정보")
         // 운영자 모드가 켜져 있으면 여기서 바로 확인·해제한다 (버전을 다시 5번 눌러도 꺼진다)
+        row(
+            icon = R.drawable.ic_share,
+            title = "앱 공유하기",
+            subtitle = "기사님들께 대리장부를 알려 주세요 · Play 스토어 링크가 함께 가요",
+            value = ""
+        ) { activity.shareApp() }
         if (settings.isAdminMode) {
             row(
                 icon = R.drawable.ic_check,

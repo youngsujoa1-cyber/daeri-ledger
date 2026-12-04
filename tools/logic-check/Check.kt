@@ -1,3 +1,4 @@
+import com.youngsu.daeriledger.data.BackupKind
 import com.youngsu.daeriledger.data.DcbBackup
 import com.youngsu.daeriledger.data.Hotspots
 import com.youngsu.daeriledger.data.KakaoReverse
@@ -8,6 +9,7 @@ import com.youngsu.daeriledger.data.PlaceNamer
 import com.youngsu.daeriledger.data.PlaceTarget
 import com.youngsu.daeriledger.data.Platforms
 import com.youngsu.daeriledger.data.PublicSpot
+import com.youngsu.daeriledger.data.ReviewGate
 import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.RideSpotGate
 import com.youngsu.daeriledger.data.ServiceType
@@ -1386,6 +1388,41 @@ fun main() {
     expect("좌표 5분 전 = 표시", LocationPolicy.staleLabel(5 * 60_000L), "5분 전 위치")
     expect("좌표 70분 전 = 시 단위", LocationPolicy.staleLabel(70 * 60_000L), "1시간 전 위치")
     expect("좌표 하루 넘음", LocationPolicy.staleLabel(30 * 3_600_000L), "하루 넘게 전 위치")
+
+    // ================================================================ v1.0.34
+    // ① `백업 복원 / 타 앱 가져오기` 파일 자동 판별 — 확장자 먼저, 앞부분(매직 바이트) 다음
+    expect("판별: 대리장부-백업.json", BackupKind.fromName("대리장부-백업.json"), BackupKind.Kind.JSON)
+    expect("판별: BACKUP.JSON 대문자", BackupKind.fromName("BACKUP.JSON"), BackupKind.Kind.JSON)
+    expect("판별: dcb_teras.zip", BackupKind.fromName("dcb_teras.zip"), BackupKind.Kind.DCB)
+    expect("판별: teras.db", BackupKind.fromName("teras.db"), BackupKind.Kind.DCB)
+    expect("판별: drive 경로가 섞인 이름", BackupKind.fromName("primary:Download/dcb_teras.zip"), BackupKind.Kind.DCB)
+    expect("판별: .sqlite", BackupKind.fromName("backup.sqlite"), BackupKind.Kind.DCB)
+    expect("판별: 이름 없음", BackupKind.fromName(null), BackupKind.Kind.UNKNOWN)
+    expect("판별: 빈 이름", BackupKind.fromName("  "), BackupKind.Kind.UNKNOWN)
+    expect("판별: readme.txt", BackupKind.fromName("readme.txt"), BackupKind.Kind.UNKNOWN)
+
+    val jsonHeader = "{\n  \"rides\": []\n}".toByteArray(Charsets.UTF_8)
+    val jsonBomHeader = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + " {\"rides\":[]}".toByteArray(Charsets.UTF_8)
+    val zipHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00)
+    val sqliteHeader = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+    expect("판별(앞부분): JSON", BackupKind.fromHeader(jsonHeader), BackupKind.Kind.JSON)
+    expect("판별(앞부분): BOM + 공백 + JSON", BackupKind.fromHeader(jsonBomHeader), BackupKind.Kind.JSON)
+    expect("판별(앞부분): ZIP", BackupKind.fromHeader(zipHeader), BackupKind.Kind.DCB)
+    expect("판별(앞부분): SQLite", BackupKind.fromHeader(sqliteHeader), BackupKind.Kind.DCB)
+    expect("판별(앞부분): 모르는 글", BackupKind.fromHeader("hello".toByteArray()), BackupKind.Kind.UNKNOWN)
+    expect("판별(앞부분): 없음", BackupKind.fromHeader(null), BackupKind.Kind.UNKNOWN)
+    expect("판별(앞부분): 빈 파일", BackupKind.fromHeader(ByteArray(0)), BackupKind.Kind.UNKNOWN)
+    expect("판별: 이름 모르면 앞부분으로 ZIP", BackupKind.detect("backup", zipHeader), BackupKind.Kind.DCB)
+    expect("판별: 이름 모르면 앞부분으로 JSON", BackupKind.detect(null, jsonHeader), BackupKind.Kind.JSON)
+    expect("판별: 확장자가 앞부분보다 우선", BackupKind.detect("backup.json", zipHeader), BackupKind.Kind.JSON)
+    expect("판별: 둘 다 모르면 UNKNOWN", BackupKind.detect("backup.bin", "hello".toByteArray()), BackupKind.Kind.UNKNOWN)
+
+    // ② 인앱 리뷰 타이밍 — 운행 3건째에 한 번만
+    expect("리뷰: 0건 → 아직", ReviewGate.shouldAsk(0, false), false)
+    expect("리뷰: 2건 → 아직", ReviewGate.shouldAsk(2, false), false)
+    expect("리뷰: 3건 → 묻는다", ReviewGate.shouldAsk(3, false), true)
+    expect("리뷰: 11,876건 가져온 기사님도 저장 한 번이면 묻는다", ReviewGate.shouldAsk(11_877, false), true)
+    expect("리뷰: 이미 물어봤으면 3건이어도 안 묻는다", ReviewGate.shouldAsk(3, true), false)
 
     println(if (failures == 0) "ALL CHECKS PASSED" else "$failures CHECK(S) FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)

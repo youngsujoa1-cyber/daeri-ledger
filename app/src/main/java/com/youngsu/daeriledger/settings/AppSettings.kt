@@ -35,6 +35,7 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_PING_AT = "spot_ping_at"
         private const val KEY_PING_LAT = "spot_ping_lat"
         private const val KEY_PING_LNG = "spot_ping_lng"
+        private const val KEY_REVIEW_ASKED = "review_asked"
 
         @Volatile private var instance: AppSettings? = null
         fun get(context: Context): AppSettings =
@@ -168,6 +169,14 @@ class AppSettings private constructor(context: Context) {
     var shareRideStats: Boolean
         get() = prefs.getBoolean(KEY_SHARE_RIDE_STATS, true)
         set(value) = prefs.edit().putBoolean(KEY_SHARE_RIDE_STATS, value).apply()
+
+    /**
+     * Google Play 인앱 리뷰를 이미 물어봤는지 (v1.0.34) — 운행 3건째 저장 때 한 번만 묻는다.
+     * Play 쪽 한도로 창이 안 떠도 다시 묻지 않도록 시도한 순간 켜 둔다.
+     */
+    var reviewAsked: Boolean
+        get() = prefs.getBoolean(KEY_REVIEW_ASKED, false)
+        set(value) = prefs.edit().putBoolean(KEY_REVIEW_ASKED, value).apply()
 
     /** 마지막으로 익명 GPS 집계를 **시도**한 시각 — 몰아 올리기(연속 입력) 판정에 쓴다 */
     var spotPingLastAttemptAt: Long
