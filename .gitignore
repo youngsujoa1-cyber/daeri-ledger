@@ -30,3 +30,7 @@ captures/
 # Python
 __pycache__/
 *.pyc
+
+# JVM crash / replay logs
+hs_err_pid*.log
+replay_pid*.log
