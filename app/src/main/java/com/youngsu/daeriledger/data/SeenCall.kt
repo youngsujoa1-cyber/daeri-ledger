@@ -41,7 +41,17 @@ data class SeenCall(
     /** 사용자가 `취소됨 · 무시` 를 눌러 장부에서 뺀 콜 — 목록에 남지만 대기로 세지 않는다 */
     val dismissed: Boolean = false,
     /** 화면에서 읽은 글자 일부 — 나중에 파서를 고칠 때 참고용 */
-    val rawSnippet: String = ""
+    val rawSnippet: String = "",
+    /** 배차로 확인된 시각 (v1.1.1) — 운행 시간 자동 계산의 시작점. 0 이면 모름 */
+    val assignedAt: Long = 0L,
+    /** 운행 완료로 확인된 시각 (v1.1.1) — 운행 시간 자동 계산의 끝점. 0 이면 모름 */
+    val completedAt: Long = 0L,
+    /** 배차 시점의 마지막 알려진 위치 (v1.1.1) — 장부 기록의 출발지 GPS 가 된다. 모르면 null */
+    val fromLat: Double? = null,
+    val fromLng: Double? = null,
+    /** 완료 시점의 마지막 알려진 위치 — 도착지 GPS. 모르면 null */
+    val toLat: Double? = null,
+    val toLng: Double? = null
 ) {
     /**
      * 잡은 콜인데 아직 장부에 넣지 않은 상태 — **확인 후 등록** 모드에서 목록 위쪽에 뜬다.

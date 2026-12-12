@@ -20,7 +20,7 @@ import java.net.URL
  * · 실패하면 null — 부른 쪽이 격자 바탕을 그려 지도가 빈칸이 되지 않게 한다
  * · 네트워크를 타므로 **반드시 워커 스레드**에서 부른다
  */
-interface TileSource {
+fun interface TileSource {
     /** 타일 한 장 (없으면 null). 좌표는 OSM 표준 z/x/y */
     fun tile(z: Int, x: Int, y: Int): Bitmap?
 }

@@ -66,6 +66,12 @@ object ReportRenderer {
         return (body * s).roundToInt().coerceAtLeast((400 * s).roundToInt())
     }
 
+    /** 리포트 그림 안에서 **지도 칸이 차지하는 영역**(그림 좌표) — 탭한 곳이 지도인지 판단할 때 쓴다 */
+    fun mapBounds(widthPx: Int): RectF {
+        val s = widthPx.toFloat() / BASE_WIDTH
+        return RectF(PAD * s, 372f * s, (BASE_WIDTH - PAD) * s, (372f + MAP_HEIGHT) * s)
+    }
+
     /**
      * 리포트를 비트맵으로 그린다. 네트워크(타일)를 타므로 워커 스레드에서 부른다.
      * @param exportScale 1.0 이면 가로 [widthPx], 2.0 이면 두 배 해상도(공유용 고해상도)
@@ -148,14 +154,26 @@ object ReportRenderer {
             pad, 66f * s, titlePaint
         )
 
-        // 큰 숫자 = 총매출 (수수료 떼기 전)
+        // 오른쪽 위 — 큰 숫자가 오늘 화면의 `총수입` 과 같은 기준(총매출 + 팁)이라는 걸 밝혀 둔다 (v1.1.1)
+        val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = TEXT_FAINT
+            textSize = 24f * s
+            typeface = normal
+            textAlign = Paint.Align.RIGHT
+        }
+        canvas.drawText(
+            if (report.tips > 0) "총수입 · 팁 포함" else "총수입",
+            BASE_WIDTH * s - pad, 66f * s, captionPaint
+        )
+
+        // 큰 숫자 = 총수입 (총매출 + 팁·경유비) — 오늘 화면 `오늘 총수입` 과 같은 값
         val amountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = TEXT_MAIN
             textSize = 92f * s
             typeface = bold
             fontFeatureSettings = "tnum"
         }
-        val amountText = String.format(Locale.KOREA, "%,d", report.gross)
+        val amountText = String.format(Locale.KOREA, "%,d", report.income)
         val amountBaseline = 168f * s
         canvas.drawText(amountText, pad, amountBaseline, amountPaint)
         val amountWidth = amountPaint.measureText(amountText)
@@ -166,28 +184,23 @@ object ReportRenderer {
         }
         canvas.drawText("원", pad + amountWidth + 8f * s, amountBaseline, wonPaint)
 
-        // 실수익 (작은 글씨)
+        // 실수익 (작은 글씨) — 팁·지출이 있으면 같은 줄에 붙여 오늘 화면과 같은 기준으로
         val netPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (report.net < 0) LOSS else PROFIT
             textSize = 32f * s
             typeface = bold
             fontFeatureSettings = "tnum"
         }
-        canvas.drawText("실수익 ${won(report.net)}", pad, 214f * s, netPaint)
+        drawFitted(canvas, report.incomeLine(), pad, 214f * s, netPaint, (BASE_WIDTH - 2 * PAD) * s, 22f * s)
 
-        // 콜 건수 · 총 운행시간 · 시간당 수입 · 대기
+        // 콜 건수 · 운행시간 · 시간당 수입 · 대기 (운행 시간을 적은 날과 아닌 날 문구가 다르다)
         val statPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = TEXT_SUB
             textSize = 27f * s
             typeface = normal
             fontFeatureSettings = "tnum"
         }
-        val stats = StringBuilder()
-        stats.append("콜 ${report.calls}건")
-        stats.append("  ·  운행 ${BizTime.formatDuration(report.spanMinutes)}")
-        stats.append("  ·  시간당 ${won(report.hourlyNet)}")
-        stats.append("  ·  대기 ${BizTime.formatDuration(report.waitMinutes)}")
-        canvas.drawText(stats.toString(), pad, 268f * s, statPaint)
+        drawFitted(canvas, report.statsLine(), pad, 268f * s, statPaint, (BASE_WIDTH - 2 * PAD) * s, 19f * s)
 
         // 어제 대비
         val deltaLabel = report.deltaLabel()
@@ -304,8 +317,13 @@ object ReportRenderer {
 
     /** 좌표들이 지도 칸 안에 다 들어오는 줌·중심을 고른다 (테스트에서 직접 확인한다) */
     internal fun fit(points: List<GeoPoint>, w: Float, h: Float): Fit {
-        val xs = points.map { lonToWorldX(it.lng) }
-        val ys = points.map { latToWorldY(it.lat) }
+        // 혼자 아주 멀리 떨어진 좌표(오인식)는 배율에서 뺀다 — 한 점 때문에 지도가 한반도 전체로 축소되던 문제 (v1.1.1)
+        val core = PlacePick.coreIndices(
+            points.map { PlacePick.Candidate(it.lat, it.lng) },
+            maxKm = 300.0
+        ).map { points[it] }.ifEmpty { points }
+        val xs = core.map { lonToWorldX(it.lng) }
+        val ys = core.map { latToWorldY(it.lat) }
         val minX = xs.min(); val maxX = xs.max()
         val minY = ys.min(); val maxY = ys.max()
         val cx = (minX + maxX) / 2.0
@@ -327,6 +345,244 @@ object ReportRenderer {
     }
 
     internal fun worldPixelSize(zoom: Int): Double = 256.0 * Math.pow(2.0, zoom.toDouble())
+
+    // ------------------------------------------------- 전체화면 동선 지도 (뷰어)
+
+    /** 지도에 깔 타일 한 장의 좌표 */
+    data class TileRef(val z: Int, val x: Int, val y: Int)
+
+    /** 리포트의 모든 좌표 — 출발·경유·도착 */
+    private fun pointsOf(report: DayReportCalc.Report): List<GeoPoint> {
+        val points = ArrayList<GeoPoint>(report.rows.size * 3)
+        report.rows.forEach { row ->
+            row.fromPoint?.let { points.add(it) }
+            row.viaPoint?.let { points.add(it) }
+            row.toPoint?.let { points.add(it) }
+        }
+        return points
+    }
+
+    /**
+     * 동선 지도 뷰어가 지금 화면에 보여 줄 **타일 목록** — 미리 받아 두는 데 쓴다.
+     * [drawRouteMap] 과 같은 계산을 쓰기 때문에 받은 타일이 그대로 깔린다.
+     */
+    fun visibleTiles(
+        report: DayReportCalc.Report,
+        width: Float,
+        height: Float,
+        zoom: Float,
+        panX: Float,
+        panY: Float
+    ): List<TileRef> {
+        val points = pointsOf(report)
+        if (points.isEmpty() || width <= 0f || height <= 0f) return emptyList()
+        val base = fit(points, width, height)
+        val z = RouteMapMath.clampZoom(zoom)
+        val tileZoom = RouteMapMath.tileZoom(base.zoom, z)
+        val f = RouteMapMath.tileScale(base.zoom, z, tileZoom)
+        val world = 256.0 * Math.pow(2.0, tileZoom.toDouble())
+        val n = 1 shl tileZoom
+        val centerX = base.centerX * world - panX / f
+        val centerY = base.centerY * world - panY / f
+        val originX = centerX - width / 2.0 / f
+        val originY = centerY - height / 2.0 / f
+        val step = 256.0 * f
+        val x0 = floor(originX / 256.0).toInt()
+        val x1 = floor((originX + width / f) / 256.0).toInt()
+        val y0 = floor(originY / 256.0).toInt()
+        val y1 = floor((originY + height / f) / 256.0).toInt()
+        val out = ArrayList<TileRef>()
+        // 너무 넓게 잡히면 앞쪽 몇 장만 — 메모리·요청 폭주 방지
+        for (tx in x0..x1) {
+            for (ty in y0..y1) {
+                if (ty < 0 || ty >= n) continue
+                val wrapped = ((tx % n) + n) % n
+                out.add(TileRef(tileZoom, wrapped, ty))
+                if (out.size >= 60) return out
+            }
+        }
+        return out
+    }
+
+    /**
+     * **전체화면 동선 지도** 한 판 — 확대 배율에 맞춰 타일을 다시 깔고 경로·번호 마커·동네 이름을 그린다.
+     *
+     * @param zoom 1 = 동선 전체가 다 보이는 배율, [RouteMapMath.MAX_ZOOM] 까지
+     * @param panX 한 손가락 이동(화면 px). 확대한 만큼만 움직인다
+     * @param s 글자·선 굵기 기준 배율 (화면 폭 / 1080)
+     */
+    fun drawRouteMap(
+        canvas: Canvas,
+        report: DayReportCalc.Report,
+        width: Float,
+        height: Float,
+        s: Float,
+        tiles: TileSource,
+        zoom: Float,
+        panX: Float,
+        panY: Float
+    ) {
+        val rect = RectF(0f, 0f, width, height)
+        canvas.drawRect(rect, Paint().apply { color = MAP_BACKDROP })
+        val points = pointsOf(report)
+        if (points.isEmpty()) {
+            drawGrid(canvas, rect, s)
+            val empty = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = TEXT_SUB
+                textSize = 30f * s
+                typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText("이 날은 지도에 표시할 좌표가 없어요", rect.centerX(), rect.centerY(), empty)
+            return
+        }
+
+        val base = fit(points, width, height)
+        val z = RouteMapMath.clampZoom(zoom)
+        val tileZoom = RouteMapMath.tileZoom(base.zoom, z)
+        val f = RouteMapMath.tileScale(base.zoom, z, tileZoom)
+        val world = 256.0 * Math.pow(2.0, tileZoom.toDouble())
+        val n = 1 shl tileZoom
+        val centerX = base.centerX * world - panX / f
+        val centerY = base.centerY * world - panY / f
+        fun sx(p: GeoPoint): Float = (rect.centerX() + (lonToWorldX(p.lng) * world - centerX) * f).toFloat()
+        fun sy(p: GeoPoint): Float = (rect.centerY() + (latToWorldY(p.lat) * world - centerY) * f).toFloat()
+
+        // ---- 타일 (미리 받아 둔 것만 — 뷰어가 워커 스레드에서 채운다)
+        val originX = centerX - width / 2.0 / f
+        val originY = centerY - height / 2.0 / f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val dst = RectF()
+        var hits = 0
+        val x0 = floor(originX / 256.0).toInt()
+        val x1 = floor((originX + width / f) / 256.0).toInt()
+        val y0 = floor(originY / 256.0).toInt()
+        val y1 = floor((originY + height / f) / 256.0).toInt()
+        for (tx in x0..x1) {
+            for (ty in y0..y1) {
+                if (ty < 0 || ty >= n) continue
+                val left = ((tx * 256.0 - originX) * f).toFloat()
+                val top = ((ty * 256.0 - originY) * f).toFloat()
+                dst.set(left, top, left + 256f * f + 1f, top + 256f * f + 1f)
+                val wrapped = ((tx % n) + n) % n
+                val bmp = tiles.tile(tileZoom, wrapped, ty)
+                if (bmp != null) {
+                    canvas.drawBitmap(bmp, null, dst, paint)
+                    hits++
+                }
+            }
+        }
+        if (hits == 0) drawGrid(canvas, rect, s)
+
+        // ---- 경로선 — 확대해도 선이 묽지 않게 조금씩 두껍게
+        val strokeBase = 9f * s * (1f + (z - RouteMapMath.MIN_ZOOM) * 0.18f)
+        report.rows.forEach { row ->
+            val pts = ArrayList<Pair<Float, Float>>(3)
+            row.fromPoint?.let { pts.add(sx(it) to sy(it)) }
+            row.viaPoint?.let { pts.add(sx(it) to sy(it)) }
+            row.toPoint?.let { pts.add(sx(it) to sy(it)) }
+            if (pts.size < 2) return@forEach
+            val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                strokeWidth = strokeBase
+                color = row.color
+                alpha = 230
+            }
+            val shadow = Paint(line).apply {
+                color = 0xFF0B1118.toInt()
+                alpha = 130
+                strokeWidth = strokeBase * 1.7f
+            }
+            val path = Path()
+            path.moveTo(pts[0].first, pts[0].second)
+            for (i in 1 until pts.size) {
+                val (px, py) = pts[i - 1]
+                val (qx, qy) = pts[i]
+                path.lineTo(qx, qy)
+                // 경유가 있으면 점으로 표시
+                if (i == 1 && pts.size == 3) {
+                    canvas.drawCircle(qx, qy, strokeBase * 0.8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = row.color })
+                }
+                if (px == qx && py == qy) continue
+            }
+            canvas.drawPath(path, shadow)
+            canvas.drawPath(path, line)
+        }
+
+        // ---- 번호 마커 · 동네 이름
+        val bold = Typeface.create("sans-serif", Typeface.BOLD)
+        val radius = 22f * s * (1f + (z - RouteMapMath.MIN_ZOOM) * 0.10f)
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f * s
+            color = Color.WHITE
+        }
+        val number = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (25f * s * (1f + (z - RouteMapMath.MIN_ZOOM) * 0.10f))
+            typeface = bold
+            textAlign = Paint.Align.CENTER
+            fontFeatureSettings = "tnum"
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF3F7FB.toInt()
+            textSize = 24f * s
+            typeface = bold
+        }
+        val labelBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB30C1118.toInt() }
+        report.rows.forEach { row ->
+            val anchor = row.fromPoint ?: row.toPoint ?: return@forEach
+            val cx = sx(anchor)
+            val cy = sy(anchor)
+            canvas.drawCircle(cx, cy, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = row.color })
+            canvas.drawCircle(cx, cy, radius, ring)
+            canvas.drawText(row.number.toString(), cx, cy + number.textSize * 0.36f, number)
+            // 동네 이름 — 확대했을 때만, 마커 오른쪽에 어두운 반투명 바탕으로
+            val name = row.from.ifBlank { row.to }
+            if (z >= 1.6f && name.isNotBlank()) {
+                val text = name
+                val tw = labelPaint.measureText(text)
+                val left = cx + radius + 8f * s
+                val top = cy - 18f * s
+                canvas.drawRoundRect(
+                    RectF(left - 6f * s, top, left + tw + 6f * s, top + 30f * s),
+                    8f * s, 8f * s, labelBg
+                )
+                canvas.drawText(text, left, top + 22f * s, labelPaint)
+            }
+            // 도착지 점
+            row.toPoint?.let { to ->
+                if (to != row.fromPoint) {
+                    val tx = sx(to)
+                    val ty = sy(to)
+                    canvas.drawCircle(tx, ty, 7f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = row.color })
+                    canvas.drawCircle(tx, ty, 7f * s, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 2.5f * s
+                        color = Color.WHITE
+                    })
+                }
+            }
+        }
+
+        // 출처 표기 (OSM 이용 정책)
+        if (hits > 0) {
+            val credit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xCCFFFFFF.toInt()
+                textSize = 20f * s
+                textAlign = Paint.Align.RIGHT
+            }
+            val label = "© OpenStreetMap"
+            val tw = credit.measureText(label)
+            canvas.drawRoundRect(
+                RectF(width - tw - 24f * s, height - 38f * s, width - 8f * s, height - 6f * s),
+                6f * s, 6f * s, Paint().apply { color = 0x8C0C1118.toInt() }
+            )
+            canvas.drawText(label, width - 16f * s, height - 13f * s, credit)
+        }
+    }
 
     /** 타일을 깔고 실제로 그린 장수를 돌려준다 */
     private fun drawTiles(canvas: Canvas, rect: RectF, fit: Fit, s: Float, tiles: TileSource): Int {
@@ -516,7 +772,8 @@ object ReportRenderer {
         var y = top + 22f * s
         canvas.drawText("출발 → 도착", pad + 72f * s, y, headPaint)
         headPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("대기", right - 190f * s, y, headPaint)
+        // v1.1.1 — 가운데 열은 이제 콜마다 적은 운행 시간이다 (예전에는 콜 사이 간격을 `대기` 로 썼다)
+        canvas.drawText("운행", right - 190f * s, y, headPaint)
         canvas.drawText("금액", right, y, headPaint)
         headPaint.textAlign = Paint.Align.LEFT
 
@@ -603,18 +860,22 @@ object ReportRenderer {
                 "· ${BizTime.clockLabel(row.timeMillis)}",
                 metaX, base + 44f * s, metaPaint
             )
-            if (index > 0) {
-                val wait = "· 대기 ${BizTime.formatDuration(row.waitMinutes)}"
+            // 앞 콜의 운행 시간으로 실제 빈 시간이 계산됐을 때만 `· 대기 12분` (v1.1.1)
+            row.waitLabel?.let { label ->
                 val timeWidth = metaPaint.measureText("· ${BizTime.clockLabel(row.timeMillis)}")
-                canvas.drawText(wait, metaX + timeWidth + 6f * s, base + 44f * s, metaPaint)
+                canvas.drawText("· $label", metaX + timeWidth + 6f * s, base + 44f * s, metaPaint)
             }
 
-            // 대기 · 금액
-            canvas.drawText(
-                if (index == 0) "—" else BizTime.formatDuration(row.waitMinutes),
-                right - 190f * s, base, memoPaint
-            )
+            // 운행 · 금액 — 운행은 적어 둔 콜만 `41분`, 아니면 `—`
+            canvas.drawText(row.driveLabel, right - 190f * s, base, memoPaint)
             canvas.drawText(String.format(Locale.KOREA, "%,d", row.gross), right, base, amountPaint)
+            // 팁은 금액 아래 작은 줄로 — `+팁 10,000` (팁이 있는 콜만)
+            row.tipLabel?.let { label ->
+                canvas.drawText(label, right, base + 44f * s, Paint(metaPaint).apply {
+                    textAlign = Paint.Align.RIGHT
+                    color = PROFIT
+                })
+            }
 
             rowTop += ROW_HEIGHT * s
         }
@@ -631,8 +892,16 @@ object ReportRenderer {
         }
         val totalBase = rowTop + 62f * s
         canvas.drawText("합계", pad, totalBase, totalPaint)
+        // 합계 옆 — 콜 수 · 운행 시간 (적은 콜이 있으면 합계, 없으면 운행활동) · 지출
+        val totalParts = StringBuilder()
+        totalParts.append("콜 ${report.calls}건 · ")
+        totalParts.append(
+            if (report.hasDurations) "총 운행 ${BizTime.formatDuration(report.recordedDriveMinutes)}"
+            else "운행활동 ${BizTime.formatDuration(report.spanMinutes)}"
+        )
+        if (report.expenses > 0) totalParts.append(" · 지출 ${won(report.expenses)}")
         canvas.drawText(
-            "콜 ${report.calls}건 · ${BizTime.formatDuration(report.spanMinutes)}",
+            totalParts.toString(),
             pad + 84f * s, totalBase, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEXT_SUB
                 textSize = 24f * s
@@ -640,14 +909,25 @@ object ReportRenderer {
                 fontFeatureSettings = "tnum"
             }
         )
+        // 합계의 운행 칸 — 운행 시간을 적은 콜이 없으면 `—`
         canvas.drawText(
-            if (report.calls == 0) "—" else BizTime.formatDuration(report.waitMinutes),
+            if (report.hasDurations) BizTime.formatDuration(report.recordedDriveMinutes) else "—",
             right - 190f * s, totalBase, Paint(memoPaint).apply { color = TEXT_MAIN; typeface = bold }
         )
+        // 금액 칸 = 총매출 합계 (행 금액과 같은 기준) — 팁은 아래 줄에 따로
         canvas.drawText(
             String.format(Locale.KOREA, "%,d", report.gross),
             right, totalBase, Paint(amountPaint).apply { color = 0xFFFFC24B.toInt() }
         )
+        if (report.tips > 0) {
+            canvas.drawText(
+                "+팁 " + String.format(Locale.KOREA, "%,d", report.tips),
+                right, totalBase + 34f * s, Paint(metaPaint).apply {
+                    textAlign = Paint.Align.RIGHT
+                    color = PROFIT
+                }
+            )
+        }
 
         return rowTop + 100f * s
     }
@@ -655,6 +935,31 @@ object ReportRenderer {
     // ------------------------------------------------------------ 작은 도구들
 
     private fun won(value: Int): String = String.format(Locale.KOREA, "%,d원", value)
+
+    /**
+     * 한 줄이 카드 폭을 넘치면 글자 크기를 줄여 그린다 — 요약 줄이 길어져도 잘리지 않게 (v1.1.1).
+     * @param minSize 이보다 작게는 줄이지 않는다 (그래도 넘치면 그대로 그린다)
+     */
+    private fun drawFitted(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        paint: Paint,
+        maxWidth: Float,
+        minSize: Float
+    ) {
+        val original = paint.textSize
+        if (maxWidth > 0f && original > minSize) {
+            var size = original
+            while (size > minSize && paint.measureText(text) > maxWidth) {
+                size -= 1f
+                paint.textSize = size
+            }
+        }
+        canvas.drawText(text, x, y, paint)
+        paint.textSize = original
+    }
 
     private fun platformColor(platformId: String): Int = Platforms.byId(platformId).brandColor.toInt()
 

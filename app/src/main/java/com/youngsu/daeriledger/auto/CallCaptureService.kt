@@ -143,14 +143,21 @@ class CallCaptureService : AccessibilityService() {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_SCROLLED -> Unit
+            AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            // v1.1.1 — 0.1~0.2초 만에 떴다 사라지는 콜 팝업도 놓치지 않게 창 변화까지 받는다.
+            //  같은 화면은 ScreenDebounce(250ms)가 막아 주므로 바뀐 새 콜만 더 빨리 읽힌다
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> Unit
             else -> return
         }
 
         // 이벤트가 난 앱이 대리 앱이 아니어도, 화면에 대리 앱 창(플로팅 콜 팝업)이 떠 있을 수 있다.
         // 그 경우는 창이 새로 생기거나 바뀔 때(상태 변경)만 살핀다 — 글자 입력마다 모든 창을 훑지 않게.
         val eventIsCallApp = settings.isWatchedApp(eventPackage, appLabelOf(eventPackage))
-        if (!eventIsCallApp && event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (!eventIsCallApp && event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            return
+        }
 
         val now = System.currentTimeMillis()
         // 대리 앱 창을 **앱별로 묶어** 모두 읽는다 — 로지 D1·D2·D3 를 함께 띄워도 셋 다 본다 (v1.0.45)

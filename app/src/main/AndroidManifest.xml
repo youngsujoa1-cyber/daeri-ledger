@@ -77,6 +77,11 @@
             android:parentActivityName=".ui.MainActivity" />
 
         <activity
+            android:name=".ui.report.RouteMapActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.report.DayReportActivity" />
+
+        <activity
             android:name=".ui.guide.AccessibilityGuideActivity"
             android:exported="false"
             android:parentActivityName=".ui.MainActivity" />

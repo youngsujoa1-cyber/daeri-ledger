@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 
 /**
  * 콜 화면 파서 — 여러 대리 앱의 콜 카드 모양을 흉내 낸 글자 목록으로 규칙을 고정한다.
@@ -107,8 +108,12 @@ class CallScreenParserTest {
         val call = CallScreenParser.parse(
             listOf("정자동 → 역삼역", "12.4km", "약 28분", "요금 없음", "수락")
         )
-        assertEquals("정자동", call?.fromPlace)
-        assertEquals(0, call?.amount)
+        // v1.1.1 — 요금 0 인 카드는 `떴던 콜`에도 쌓지 않는다. 금액 판정만 확인한다
+        assertNull(call)
+        assertEquals(
+            0,
+            CallScreenParser.detectAmount(listOf("정자동 → 역삼역", "12.4km", "약 28분", "요금 없음", "수락"))
+        )
     }
 
     @Test
@@ -325,7 +330,13 @@ class CallScreenParserTest {
         val dated = CallScreenParser.parse(
             listOf("12월01일 09:00", "출발", "정자동", "도착", "역삼역", "5시간기준", "1", "2태강빌딩", "요금 없음")
         )
-        assertEquals(0, dated?.amount)
+        assertNull(dated)
+        assertEquals(
+            0,
+            CallScreenParser.detectAmount(
+                listOf("12월01일 09:00", "출발", "정자동", "도착", "역삼역", "5시간기준", "1", "2태강빌딩")
+            )
+        )
     }
 
     @Test
@@ -1139,12 +1150,10 @@ class CallScreenParserTest {
             "3.1", "굿/[예약 3일20:30]후불/12.3목)20:30/분당서현동.만강본", "3.5/의왕내손동.인덕원센트럴자",
             "3.7", "150Ⓚ즉후/고정수행(월-금)일일기사/9:00출"
         )
+        // v1.1.1 — 요금이 0 인 예약 목록 행은 `떴던 콜`에도 쌓지 않는다 (가짜 0원 콜 방지).
+        //  예약 시각 배지는요금이 있는 콜에서 보존된다.
         val calls = CallScreenParser.parseAll(screen)
-        assertTrue(calls.isNotEmpty())
-        assertEquals("서현동", com.youngsu.daeriledger.data.PlaceNormalizer.shortArea(calls[0].fromPlace))
-        assertEquals("백현동", com.youngsu.daeriledger.data.PlaceNormalizer.shortArea(calls[0].toPlace))
-        // 예약 콜 목록은 잡은 콜이 아니다
-        assertEquals(CallStatus.DROPPED, calls[0].status)
+        assertTrue("요금 0 예약 목록을 잡았어요: $calls", calls.isEmpty())
     }
 
     @Test
@@ -1637,6 +1646,101 @@ class CallScreenParserTest {
         ).forEach { text ->
             assertEquals("결제 표시가 없어요: $text", PaymentType.CASH, CallScreenParser.detectPayment(listOf(text)))
         }
+    }
+
+    @Test
+    fun `v1_1_1 - 콜마너 예약콜 조회 화면은 아직 출발 전이라 잡지 않는다`() {
+        // 실기기 제보 — `요금 0` · `운행 상태  예약` · `12.16수)19:30/…`
+        val screen = listOf(
+            "이천농협설봉지점  잔액 : 146,329원",
+            "예약콜 리스트", "정렬옵션",
+            "12.16수)19:30/",
+            "출발지  정자동 파밀리온",
+            "도착지  역삼역",
+            "요금    0",
+            "운행 상태", "예약",
+            "더 보기"
+        )
+        // **잡은 콜로는 올리지 않는다** — 떴던 콜로만 남겨 두고, `운행시작` 화면을 읽을 때 등록한다
+        val parsed = CallScreenParser.parseAll(screen)
+        assertTrue("예약콜을 잡은 콜로 올렸어요: $parsed", parsed.all { !it.status.isDriven })
+
+        // `운행 상태 예약` 이 한 줄로 와도 잡은 콜이 아니다
+        val oneLine = CallScreenParser.parseAll(
+            listOf("운행 상태  예약", "출발지  정자동", "도착지  역삼역", "요금  30,000")
+        )
+        assertTrue("예약콜을 잡은 콜로 올렸어요: $oneLine", oneLine.all { !it.status.isDriven })
+
+        // 같은 날 예약 시각이 30분 넘게 뒤면 보류, 곧 출발이면 그대로 잡는다
+        val now = java.time.LocalDateTime.of(2026, 12, 12, 14, 0)
+        assertTrue(CallScreenParser.isReservedAhead(listOf("[예약 12일19:30] 수지구청역 → 송파동남로18"), now))
+        assertTrue(!CallScreenParser.isReservedAhead(listOf("[예약 12일14:10] 수지구청역 → 송파동남로18"), now))
+        assertTrue(!CallScreenParser.isReservedAhead(listOf("수지구청역 → 송파동남로18"), now))
+        // `운행시작` 으로 바뀌면 그때는 잡은 콜
+        val started = CallScreenParser.parseAll(
+            listOf("운행 상태  운행시작", "출발지  정자동", "도착지  역삼역", "요금  30,000")
+        )
+        assertTrue("운행시작인데 잡은 콜이 아니에요", started.any { it.status.isDriven })
+        // 예약 배지(`예약)`)만 있고 상태가 `운행시작` 이면 실시간 콜 — 그대로 잡는다
+        assertNotNull(
+            CallScreenParser.parse(
+                listOf("예약)", "출발지  정자동", "도착지  역삼역", "요금  30,000", "운행 상태  운행시작 >")
+            )
+        )
+    }
+
+    @Test
+    fun `v1_1_1 - 로지 배차 탭의 예약콜(요금 0)은 잡지 않는다`() {
+        val today = LocalDate.of(2026, 12, 12)
+        val screen = listOf(
+            "배차",
+            "출발지 : [예약 5일8:30]즉후/수지구청역",
+            "도착지 : [22:0]송파동남로18",
+            "요금 : 0"
+        )
+        assertTrue("요금 0 예약콜을 잡았어요", CallScreenParser.parseAll(screen).isEmpty())
+        assertNull(CallScreenParser.parse(screen))
+
+        // 다른 날 예약(19일)은 요금이 있어도 잡지 않는다
+        assertTrue(
+            CallScreenParser.reservedOnOtherDay(
+                listOf(
+                    "출발지 : [예약 19일8:30]즉후/수지구청역",
+                    "도착지 : [22:0]송파동남로18",
+                    "요금 : 65,000"
+                ),
+                today
+            )
+        )
+        // `12/16(수)` · `12.16수)` 모양도 같은 규칙
+        assertTrue(
+            CallScreenParser.reservedOnOtherDay(
+                listOf("출발지 : [예약]수지구청역 12/16(수) 19:30", "요금 65,000"), today
+            )
+        )
+        assertTrue(
+            CallScreenParser.reservedOnOtherDay(
+                listOf("12.16수)19:30/ 수지구청역 → 송파동남로18", "요금 65,000"), today
+            )
+        )
+        // 오늘·어제(야간 영업일) 예약과 일반 콜은 막지 않는다
+        assertTrue(!CallScreenParser.reservedOnOtherDay(listOf("[예약 12일8:30] 수지구청역 → 송파동남로18"), today))
+        assertTrue(!CallScreenParser.reservedOnOtherDay(listOf("[예약 11일23:30] 수지구청역 → 송파동남로18"), today))
+        assertTrue(!CallScreenParser.reservedOnOtherDay(listOf("수지구청역 → 송파동남로18 65,000"), today))
+
+        // 요금 0 이어도 **떴던 콜**이면 콜이 아니다
+        assertTrue(
+            CallScreenParser.parseAll(
+                listOf("로지D1", "수지구청역 → 송파동남로18", "예상요금 0원", "수락", "거절")
+            ).isEmpty()
+        )
+        // 반면 배차 표의 0원은 **법인 후불 콜**일 수 있어 잡는다
+        val zeroAssigned = CallScreenParser.parse(
+            listOf("배차", "출발지", "도착지", "요금", "수지구청역", "송파동남로18", "0", "운행 시작")
+        )
+        assertNotNull(zeroAssigned)
+        assertEquals(CallStatus.ASSIGNED, zeroAssigned?.status)
+        assertEquals(0, zeroAssigned?.amount)
     }
 
     @Test

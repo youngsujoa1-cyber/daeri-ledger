@@ -151,17 +151,31 @@ class SeenCallStore(context: Context) {
         return id
     }
 
-    /** 이미 있는 콜의 상태만 올린다 (떴던 콜 → 배차 → 운행 완료) */
+    /**
+     * 이미 있는 콜의 상태만 올린다 (떴던 콜 → 배차 → 운행 완료).
+     *
+     * @param atMillis 이 상태를 처음 읽은 시각 (v1.1.1) — 배차·운행 완료로 올라갈 때
+     *   `assigned_at`·`completed_at` 을 한 번만 채워, 자동 운행 시간 계산의 근거로 쓴다.
+     *   0 이면 시각을 안 남긴다(예전 호출과 같다).
+     */
     fun updateStatus(
         id: Long,
         status: CallStatus,
         amount: Int = -1,
-        payment: PaymentType? = null
+        payment: PaymentType? = null,
+        atMillis: Long = 0L
     ) {
+        val current = if (atMillis > 0L) byId(id) else null
         val v = ContentValues().apply {
             put(LedgerDb.C_STATUS, status.id)
             if (amount >= 0) put(LedgerDb.C_AMOUNT, amount)
             if (payment != null) put(LedgerDb.C_SEEN_PAYMENT, payment.id)
+            if (atMillis > 0L && current != null) {
+                if (status.isDriven && current.assignedAt <= 0L) put(LedgerDb.C_ASSIGNED_AT, atMillis)
+                if (status == CallStatus.COMPLETED && current.completedAt <= 0L) {
+                    put(LedgerDb.C_COMPLETED_AT, atMillis)
+                }
+            }
         }
         db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
         // 떴던 콜 → 배차로 넘어가면 `잡은 콜` 칸으로 자리를 옮기므로 두 칸 모두 다시 맞춘다 (v1.0.46)
@@ -975,6 +989,34 @@ class SeenCallStore(context: Context) {
         put(LedgerDb.C_RIDE_ID, call.rideId)
         put(LedgerDb.C_DISMISSED, if (call.dismissed) 1 else 0)
         put(LedgerDb.C_RAW, call.rawSnippet)
+        put(LedgerDb.C_ASSIGNED_AT, call.assignedAt)
+        put(LedgerDb.C_COMPLETED_AT, call.completedAt)
+        // v1.1.1 — 배차·완료 시점의 실제 GPS (있을 때만)
+        if (call.fromLat == null) putNull(LedgerDb.C_FROM_LAT) else put(LedgerDb.C_FROM_LAT, call.fromLat)
+        if (call.fromLng == null) putNull(LedgerDb.C_FROM_LNG) else put(LedgerDb.C_FROM_LNG, call.fromLng)
+        if (call.toLat == null) putNull(LedgerDb.C_TO_LAT) else put(LedgerDb.C_TO_LAT, call.toLat)
+        if (call.toLng == null) putNull(LedgerDb.C_TO_LNG) else put(LedgerDb.C_TO_LNG, call.toLng)
+    }
+
+    /** GPS 좌표만 따로 채운다 — 배차/완료 순간의 마지막 알려진 위치 (v1.1.1) */
+    fun updateGps(
+        id: Long,
+        fromLat: Double? = null,
+        fromLng: Double? = null,
+        toLat: Double? = null,
+        toLng: Double? = null
+    ) {
+        val v = ContentValues()
+        if (fromLat != null && fromLng != null) {
+            v.put(LedgerDb.C_FROM_LAT, fromLat)
+            v.put(LedgerDb.C_FROM_LNG, fromLng)
+        }
+        if (toLat != null && toLng != null) {
+            v.put(LedgerDb.C_TO_LAT, toLat)
+            v.put(LedgerDb.C_TO_LNG, toLng)
+        }
+        if (v.size() == 0) return
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
     }
 
     private fun Cursor.mapCalls(): List<SeenCall> {
@@ -999,6 +1041,18 @@ class SeenCallStore(context: Context) {
         autoEntered = getInt(getColumnIndexOrThrow(LedgerDb.C_AUTO_ENTERED)) == 1,
         rideId = getLong(getColumnIndexOrThrow(LedgerDb.C_RIDE_ID)),
         dismissed = getInt(getColumnIndexOrThrow(LedgerDb.C_DISMISSED)) == 1,
-        rawSnippet = getString(getColumnIndexOrThrow(LedgerDb.C_RAW)).orEmpty()
+        rawSnippet = getString(getColumnIndexOrThrow(LedgerDb.C_RAW)).orEmpty(),
+        // v1.1.1 — 배차·완료 시각. 예전에 모은 줄은 0(모름)으로 읽힌다
+        assignedAt = getLong(getColumnIndexOrThrow(LedgerDb.C_ASSIGNED_AT)),
+        completedAt = getLong(getColumnIndexOrThrow(LedgerDb.C_COMPLETED_AT)),
+        fromLat = getDoubleOrNull(LedgerDb.C_FROM_LAT),
+        fromLng = getDoubleOrNull(LedgerDb.C_FROM_LNG),
+        toLat = getDoubleOrNull(LedgerDb.C_TO_LAT),
+        toLng = getDoubleOrNull(LedgerDb.C_TO_LNG)
     )
+
+    private fun Cursor.getDoubleOrNull(column: String): Double? {
+        val index = getColumnIndexOrThrow(column)
+        return if (isNull(index)) null else getDouble(index)
+    }
 }

@@ -1,0 +1,96 @@
+package com.youngsu.daeriledger.ui.report
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import com.youngsu.daeriledger.data.LedgerRepository
+import com.youngsu.daeriledger.databinding.ActivityRouteMapBinding
+import com.youngsu.daeriledger.report.DayReportCalc
+import com.youngsu.daeriledger.report.ReportPlaceResolver
+import com.youngsu.daeriledger.report.RouteMapMath
+import com.youngsu.daeriledger.settings.AppSettings
+import com.youngsu.daeriledger.util.BizTime
+import java.time.LocalDate
+import java.util.concurrent.Executors
+
+/**
+ * **동선 지도 전체화면** — 하루 운행 리포트의 지도 칸을 탭하면 열린다 (v1.1.1).
+ *
+ * 리포트 카드 안의 지도는 한 장의 그림이라 손가락으로 키울 수 없다. 여기서는 좌표로 다시 그리기 때문에
+ * 두 손가락으로 확대(1x~8x)·한 손가락으로 이동해도 경로선·번호 마커·동네 이름이 선명하고,
+ * 확대할수록 더 자세한 OSM 타일을 받아 지도 글자도 깨지지 않는다 ([RouteMapView]).
+ */
+class RouteMapActivity : AppCompatActivity() {
+
+    companion object {
+        private const val EXTRA_DAY = "day"
+
+        fun intent(context: Context, day: LocalDate): Intent =
+            Intent(context, RouteMapActivity::class.java).putExtra(EXTRA_DAY, BizTime.dayKey(day))
+    }
+
+    private lateinit var binding: ActivityRouteMapBinding
+    private lateinit var repo: LedgerRepository
+    private lateinit var settings: AppSettings
+    private lateinit var day: LocalDate
+
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "route-map-load") }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityRouteMapBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.updatePadding(top = bars.top, bottom = bars.bottom)
+            insets
+        }
+
+        repo = LedgerRepository(this)
+        settings = AppSettings.get(this)
+        day = intent.getStringExtra(EXTRA_DAY)
+            ?.let { BizTime.parseDay(it) }
+            ?: BizTime.businessDayOfNow(settings.cutoffHour)
+
+        binding.titleText.text = "${BizTime.dayTitle(day)} 동선 지도"
+        binding.backButton.setOnClickListener { finish() }
+        binding.resetButton.setOnClickListener { binding.routeMap.reset() }
+        binding.routeMap.onZoomChanged = { zoom ->
+            binding.zoomText.text = RouteMapMath.zoomLabel(zoom)
+        }
+
+        load()
+    }
+
+    override fun onDestroy() {
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun load() {
+        val targetDay = day
+        val cutoff = settings.cutoffHour
+        worker.execute {
+            val rides = repo.ridesForDay(targetDay)
+            val resolver = ReportPlaceResolver(applicationContext, repo.allSpots())
+            resolver.prime(rides, cutoff)
+            val report = DayReportCalc.build(
+                day = targetDay,
+                rides = rides,
+                cutoffHour = cutoff,
+                coordsOf = resolver::coordsOf,
+                pointOf = resolver::resolve
+            )
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                binding.routeMap.show(report)
+            }
+        }
+    }
+}

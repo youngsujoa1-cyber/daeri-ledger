@@ -59,6 +59,9 @@ class AppSettings private constructor(context: Context) {
 
         // ---- 미니 플로팅 아이콘 (다른 앱 위에 표시)
         private const val KEY_FLOAT_ON = "float_icon_enabled"
+
+        /** 어플 스티커를 처음 켜는 안내(앱 고르기)를 마쳤는지 — v1.1.1 */
+        private const val KEY_STICKER_ONBOARDED = "sticker_onboarding_done"
         private const val KEY_FLOAT_SIZE = "float_icon_size_dp"
         private const val KEY_FLOAT_ALPHA = "float_icon_alpha"
         private const val KEY_FLOAT_X = "float_icon_x"
@@ -440,10 +443,30 @@ class AppSettings private constructor(context: Context) {
 
     // ============================================ 미니 플로팅 아이콘 (다른 앱 위에 표시)
 
-    /** 미니 아이콘을 띄울지 — 켜면 다른 앱 위에 작게 떠 있는다 */
+    /** 미니 아이콘을 띄울지 — 켜면 다른 앱 위에 작게 떠 있는다. **신규 기기는 기본 꺼짐** */
     var floatIconEnabled: Boolean
         get() = prefs.getBoolean(KEY_FLOAT_ON, false)
         set(value) = prefs.edit().putBoolean(KEY_FLOAT_ON, value).apply()
+
+    /**
+     * **어플 스티커를 처음 켜는 안내를 마쳤는지** (v1.1.1).
+     *
+     * false 면 `오늘` 탭 칩이나 설정에서 스티커를 처음 켜는 순간
+     * `스티커 앱 고르기` 화면을 한 번 띄워, 원하는 콜 앱만 골라 체크한 뒤 켜진다
+     * ([com.youngsu.daeriledger.ui.StickerSetup]). 안내를 띄우는 즉시 true 로 남겨
+     * 두 번 다시 가로막지 않는다 — 이후에는 설정 → 어플 스티커 → 스티커 앱 고르기에서 고친다.
+     */
+    var stickerOnboardingDone: Boolean
+        get() = prefs.getBoolean(KEY_STICKER_ONBOARDED, false)
+        set(value) = prefs.edit().putBoolean(KEY_STICKER_ONBOARDED, value).apply()
+
+    /**
+     * 이미 스티커를 켜 쓰고 있던 기기(업데이트)는 안내를 다시 받지 않는다.
+     * 앱이 시작될 때 한 번 불러, 새로 생긴 안내 플래그가 비어 있어도 이미 고른 목록을 그대로 쓴다.
+     */
+    fun markStickerOnboardingDoneForExistingUser() {
+        if (floatIconEnabled && !stickerOnboardingDone) stickerOnboardingDone = true
+    }
 
     /**
      * 스티커 지름(dp) — 기본 40dp. 32~68dp 사이를 슬라이더로 정한다 (v1.0.35).

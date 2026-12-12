@@ -10,6 +10,7 @@ import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.SeenCall
 import com.youngsu.daeriledger.data.SeenCallStore
 import com.youngsu.daeriledger.data.ServiceType
+import com.youngsu.daeriledger.location.LastKnownGps
 import com.youngsu.daeriledger.settings.AppSettings
 
 /**
@@ -130,6 +131,10 @@ class CallIntake(
             newViaBadge = parsed.hasViaBadge
         )
 
+        // v1.1.1 — 배차·완료 화면을 읽은 순간의 **마지막 알려진 위치**를 장부 좌표로 남긴다.
+        //  권한이 없거나 위치가 없으면 null — 그래도 지명 지오코딩으로 리포트는 계속 동작한다.
+        val gps = if (parsed.status.isDriven) LastKnownGps.read(appContext) else null
+
         var call: SeenCall
         val storedNew: Boolean
         /** 이번 화면에서 콜 상태가 실제로 앞으로 갔는지 — 같은 화면을 다시 읽어 알림을 반복하지 않으려고 */
@@ -151,9 +156,27 @@ class CallIntake(
             // v1.0.69 — **결제 칸이 없는 화면**(목록·배차 표)으로 다시 읽었을 때는 먼저 읽은 값을 지우지 않는다
             //  (`후불` 이라고 적힌 배차 상세를 본 뒤 결제 칸이 없는 목록을 다시 읽어도 현금으로 뒤집히지 않게)
             val nextPayment = if (parsed.paymentKnown) parsed.payment else duplicate.payment
+            // v1.1.1 — 배차·운행 완료 시각을 한 번만 남겨 운행 시간을 계산할 근거로 쓴다
+            val nextAssignedAt = duplicate.assignedAt.takeIf { it > 0L }
+                ?: if (nextStatus.isDriven) now else 0L
+            val nextCompletedAt = duplicate.completedAt.takeIf { it > 0L }
+                ?: if (nextStatus == CallStatus.COMPLETED) now else 0L
+            // 배차 시점 위치는 한 번만, 완료 시점 위치는 완료로 올라올 때 한 번만 채운다
+            val nextFromGps = if (duplicate.fromLat != null && duplicate.fromLng != null) {
+                duplicate.fromLat to duplicate.fromLng
+            } else if (gps != null && nextStatus.isDriven) gps else null
+            val nextToGps = if (duplicate.toLat != null && duplicate.toLng != null) {
+                duplicate.toLat to duplicate.toLng
+            } else if (gps != null && nextStatus == CallStatus.COMPLETED) gps else null
             val changed = nextStatus != duplicate.status || nextAmount != duplicate.amount ||
                 nextPayment != duplicate.payment
-            if (changed) store.updateStatus(duplicate.id, nextStatus, nextAmount, nextPayment)
+            if (changed) store.updateStatus(duplicate.id, nextStatus, nextAmount, nextPayment, atMillis = now)
+            if (nextFromGps != null && (duplicate.fromLat == null || duplicate.fromLng == null)) {
+                store.updateGps(duplicate.id, fromLat = nextFromGps.first, fromLng = nextFromGps.second)
+            }
+            if (nextToGps != null && (duplicate.toLat == null || duplicate.toLng == null)) {
+                store.updateGps(duplicate.id, toLat = nextToGps.first, toLng = nextToGps.second)
+            }
             // v1.0.68 — 경유콜이 화면마다 다르게 읽혀 구간이 보태졌으면 그 줄의 경로도 바로 고친다
             //  (`석촌동 → 성곡동` 으로 들어온 같은 65,000원 콜이 `석촌동 → 성곡동 → 안산원시동` 으로 정리된다)
             val routeRepaired = store.updateRouteIfChanged(
@@ -165,6 +188,12 @@ class CallIntake(
             if (nextPayment != duplicate.payment) {
                 repaired = repairEnteredPayment(duplicate.copy(payment = nextPayment)) || repaired
             }
+            // v1.1.1 — 운행을 마친 콜이면 배차→완료 사이 시간을 계산해 **이미 장부에 들어간 기록**의
+            //  운행 시간을 채운다(적어 둔 값이 있으면 그대로 둔다). 계산이 안 되면 아무것도 안 한다
+            if (nextStatus == CallStatus.COMPLETED) {
+                val minutes = CallDuration.from(nextAssignedAt, nextCompletedAt)
+                if (minutes > 0) repaired = fillEnteredDuration(duplicate, minutes) || repaired
+            }
             // 상태가 앞으로 갔으면(배차 → 운행 완료) 무시했던 콜도 다시 확인 대상으로 올린다
             val reopened = duplicate.dismissed && nextStatus != duplicate.status
             if (reopened) store.markDismissed(duplicate.id, false)
@@ -173,7 +202,13 @@ class CallIntake(
                 amount = nextAmount,
                 payment = nextPayment,
                 dismissed = duplicate.dismissed && !reopened,
-                programLabel = label.ifBlank { duplicate.programLabel }
+                programLabel = label.ifBlank { duplicate.programLabel },
+                assignedAt = nextAssignedAt,
+                completedAt = nextCompletedAt,
+                fromLat = nextFromGps?.first,
+                fromLng = nextFromGps?.second,
+                toLat = nextToGps?.first,
+                toLng = nextToGps?.second
             )
             storedNew = false
             statusChanged = changed
@@ -187,7 +222,7 @@ class CallIntake(
             //  자동 등록이 켜져 있으면 그 콜은 이미 장부에 들어가 있다. 목록 줄만 지웠는데 화면을 다시 읽을 때마다
             //  `잡은 콜` 에 또 세우지 않고, 이미 있는 운행 기록만 돌려준다 (장부에 두 번 들어가지도 않는다).
             //  자동 등록이 꺼져 있으면 장부에 아직 없으므로 그대로 새 줄로 세운다 — 사용자가 등록 여부를 정한다.
-            if (parsed.status.isDriven && parsed.amount > 0 && settings.autoEntryEnabled) {
+            if (parsed.status.isDriven && parsed.amount >= 0 && settings.autoEntryEnabled) {
                 findEnteredRide(parsed, programId, now)?.let { existing ->
                     val ghost = SeenCall(
                         capturedAt = now,
@@ -220,7 +255,16 @@ class CallIntake(
                 hasViaBadge = parsed.hasViaBadge,
                 status = parsed.status,
                 packageName = packageName,
-                rawSnippet = parsed.snippet
+                rawSnippet = parsed.snippet,
+                // 처음 본 화면이 이미 배차·운행 완료이면 그 시각을 시작점으로만 남긴다
+                //  (배차 시각을 모르므로 운행 시간은 0 — 지어내지 않는다)
+                assignedAt = if (parsed.status.isDriven) now else 0L,
+                completedAt = if (parsed.status == CallStatus.COMPLETED) now else 0L,
+                // 배차 화면을 처음 읽은 순간의 위치 = 출발지 GPS, 완료 화면이면 도착지 GPS 도
+                fromLat = gps?.takeIf { parsed.status.isDriven }?.first,
+                fromLng = gps?.takeIf { parsed.status.isDriven }?.second,
+                toLat = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.first,
+                toLng = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.second
             )
             val id = store.insert(call)
             call = call.copy(id = id)
@@ -241,7 +285,8 @@ class CallIntake(
         //  · 선택(운행 완료 시 자동 등록): 설정에서 켠 경우에만 바로 넣고 알림을 띄운다
         var ride: Ride? = null
         var pendingNow = false
-        if (call.status.isDriven && call.amount > 0 && !call.autoEntered && !call.dismissed) {
+        // v1.1.1 — 법인 후불 `0원` 콜도 잡은 콜이면 장부에 넣는다 (금액 0 허용)
+        if (call.status.isDriven && call.amount >= 0 && !call.autoEntered && !call.dismissed) {
             pendingNow = statusChanged
             if (settings.autoEntryEnabled) {
                 ride = enterRide(call)
@@ -267,7 +312,7 @@ class CallIntake(
 
         // 대표 카드 고르기 — 잡은 콜(요금 있음) > 잡은 콜 > 새로 저장 > 나머지
         val priority = when {
-            call.status.isDriven && call.amount > 0 -> 4
+            call.status.isDriven && call.amount >= 0 -> 4
             call.status.isDriven -> 3
             storedNew -> 2
             else -> 1
@@ -434,11 +479,27 @@ class CallIntake(
         return true
     }
 
+    /**
+     * 이미 장부에 들어간 기록의 **운행 시간(분)** 을 자동 계산값으로 채운다 (v1.1.1).
+     * 적어 둔 값이 있으면 덮어쓰지 않고, 바뀐 것이 없으면 `false`.
+     */
+    private fun fillEnteredDuration(call: SeenCall, minutes: Int): Boolean {
+        if (!call.autoEntered || call.rideId <= 0L) return false
+        val ride = repo.rideById(call.rideId) ?: return false
+        val filled = CallDuration.fill(ride.durationMinutes, minutes)
+        if (filled == ride.durationMinutes) return false
+        repo.saveRide(ride.copy(durationMinutes = filled))
+        return true
+    }
+
     private fun enterRide(call: SeenCall, now: Long = System.currentTimeMillis()): Ride? {
-        if (call.amount <= 0) return null
+        // v1.1.1 — 요금 0(법인 후불)도 그대로 넣는다. 음수만 막는다
+        if (call.amount < 0) return null
         // 판단 기준 시각은 **이 콜이 잡힌 시각**이다 — 화면을 읽은 지 한참 뒤에 눌러도 같은 결과가 나오게
         val at = call.capturedAt.takeIf { it > 0L } ?: now
         val terms = termsFor(call.programId)
+        // v1.1.1 — 배차 시각과 완료 시각을 둘 다 알 때만 운행 시간을 채운다 (모르면 0)
+        val minutes = CallDuration.from(call.assignedAt, call.completedAt)
         val draft = AutoRideBuilder.build(
             terms = terms,
             amount = call.amount,
@@ -447,7 +508,12 @@ class CallIntake(
             viaPlace = call.viaPlace,
             toPlace = call.toPlace,
             cutoffHour = settings.cutoffHour,
-            payment = call.payment
+            payment = call.payment,
+            durationMinutes = minutes,
+            fromLat = call.fromLat,
+            fromLng = call.fromLng,
+            toLat = call.toLat,
+            toLng = call.toLng
         )
         // ---- 같은 콜이 이미 장부에 들어갔으면 새로 넣지 않는다 (v1.0.40)
         //  · 콜 앱 화면에 따라 같은 콜의 주소가 `신현동` / `경기 광주시 신현동 504-13` 처럼 다르게 읽혀
@@ -486,6 +552,13 @@ class CallIntake(
             settings.lastPlatformId = call.programId
             settings.lastServiceType = ServiceType.DAERI.id
             if (call.id > 0L) store.markAutoEntered(call.id, existing.id)
+            // 이미 들어가 있던 기록에도 운행 시간이 비어 있으면 채운다 (이미 적었으면 그대로)
+            val filled = CallDuration.fill(existing.durationMinutes, minutes)
+            if (filled != existing.durationMinutes) {
+                val updated = existing.copy(durationMinutes = filled)
+                repo.saveRide(updated)
+                return updated
+            }
             return existing
         }
         val saved = repo.insertRideReturning(draft)

@@ -101,7 +101,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="18dp"
-        android:text="운행 = 첫 콜부터 마지막 콜까지 · 대기 = 콜 사이 20분 이상 빈 시간"
+        android:text="총수입 = 총매출 + 팁 · 운행 = 콜마다 적은 운행 시간 · 운행활동 = 첫 콜~마지막 콜 · 지도를 탭하면 크게 볼 수 있어요"
         android:textColor="@color/text_tertiary"
         android:textSize="11sp" />
 

@@ -1533,6 +1533,167 @@ fun main() {
     expect("리포트: 빈 날 총매출", emptyReport.gross, 0)
     expect("리포트: 빈 날 시간당", emptyReport.hourlyNet, 0)
 
+    // ================================================================ v1.1.1
+    // 리포트 — 운행 시간(durationMinute)·팁·지출, 대기 분리, 동선 지도 확대, 스티커 처음 켜기
+    fun rideWith(
+        at: LocalTime,
+        gross: Int,
+        tip: Int = 0,
+        duration: Int = 0,
+        net: Int = -1
+    ) = Ride(
+        businessDay = rd,
+        timeMillis = BizTime.millisOf(rd, at),
+        platformId = "kakao",
+        service = ServiceType.DAERI,
+        payment = PaymentType.CASH,
+        gross = gross,
+        feePercent = 20.0,
+        feeAmount = if (net < 0) 0 else gross - net,
+        tip = tip,
+        insuranceAmount = 0,
+        fromPlace = "사우동",
+        toPlace = "야탑동",
+        durationMinutes = duration
+    )
+
+    val timedReport = DayReportCalc.build(
+        rd,
+        listOf(
+            rideWith(LocalTime.of(19, 0), 28_000, duration = 41),
+            rideWith(LocalTime.of(19, 50), 39_200, duration = 40),
+            rideWith(LocalTime.of(20, 45), 40_000, duration = 30)
+        )
+    )
+    expect("리포트: 운행 시간 있음", timedReport.hasDurations, true)
+    expect("리포트: 적은 운행 합계", timedReport.recordedDriveMinutes, 111L)
+    expect("리포트: 실제 대기(9+15)", timedReport.waitMinutes, 24L)
+    expect("리포트: 둘째 줄 대기 표시", timedReport.rows[1].waitLabel, "대기 9분")
+    expect("리포트: 첫 줄 대기 없음", timedReport.rows.first().waitLabel, null)
+    expect("리포트: 운행 칸 41분", timedReport.rows.first().driveLabel, "41분")
+    expect("리포트: 안 적은 칸 —", DayReportCalc.build(rd, listOf(rideWith(LocalTime.of(19, 0), 28_000))).rows.first().driveLabel, "—")
+    expect("리포트: 요약 줄(적은 날)", timedReport.statsLine().contains("실제 대기 24분"), true)
+
+    // 운행 시간이 하나도 없는 날 — 예전처럼 `대기` 를 겹쳐 적지 않는다
+    val legacyReport = DayReportCalc.build(
+        rd,
+        listOf(rideWith(LocalTime.of(19, 5), 28_000), rideWith(LocalTime.of(21, 10), 24_800))
+    )
+    expect("리포트: 요약 줄(안 적은 날)", legacyReport.statsLine(), "콜 2건  ·  운행활동 2시간 5분  ·  시간당 " + String.format(java.util.Locale.KOREA, "%,d", legacyReport.hourlyNet) + "원")
+    expect("리포트: 겹친 대기 문구 없음", legacyReport.statsLine().contains("대기"), false)
+
+    // 총수입 = 총매출 + 팁 (오늘 화면과 같은 기준), 팁은 행마다 따로
+    val tipReport = DayReportCalc.build(
+        rd,
+        listOf(
+            Ride(
+                businessDay = rd, timeMillis = BizTime.millisOf(rd, LocalTime.of(19, 5)),
+                platformId = "kakao", service = ServiceType.DAERI, payment = PaymentType.CASH,
+                gross = 50_000, feePercent = 20.0, feeAmount = 4_000, tip = 10_000,
+                insuranceAmount = 0, fromPlace = "사우동", toPlace = "야탑동"
+            )
+        ),
+        expenses = 8_000
+    )
+    expect("리포트: 총수입(팁 포함)", tipReport.income, 60_000)
+    expect("리포트: 팁 합계", tipReport.tips, 10_000)
+    expect("리포트: 보조 줄", tipReport.incomeLine(), "실수익 56,000원 · 팁 10,000원 · 지출 8,000원")
+    expect("리포트: 지출 뺀 돈", tipReport.takeHome, 48_000)
+    expect("리포트: 행 팁 표시", tipReport.rows.first().tipLabel, "+팁 10,000")
+    expect("리포트: 팁 없는 행", DayReportCalc.build(rd, listOf(rideWith(LocalTime.of(19, 0), 28_000))).rows.first().tipLabel, null)
+
+    // 장부에 저장된 GPS 는 지명 지오코딩보다 먼저
+    val gpsRide = rideWith(LocalTime.of(19, 0), 28_000).copy(fromLat = 37.4520, fromLng = 126.9900)
+    val askedGps = ArrayList<String>()
+    val gpsReport = DayReportCalc.build(
+        rd,
+        listOf(gpsRide),
+        coordsOf = { r, slot -> if (slot == DayReportCalc.Slot.FROM) r.fromGps?.let { x -> com.youngsu.daeriledger.report.GeoPoint(x.first, x.second) } else null },
+        pointOf = { n -> askedGps.add(n); null }
+    )
+    expect("리포트: GPS 우선", gpsReport.rows.first().fromPoint?.lat, 37.4520)
+    expect("리포트: GPS 있으면 지명 안 묻는다", askedGps, listOf("야탑동"))
+
+    // 동명이인 지명 고르기 — 정자동→중동(부천), 역북동→남사(용인), 석촌동→원시→성곡동(안산)
+    val pp = com.youngsu.daeriledger.report.PlacePick
+    fun PlacePickCandidate(lat: Double, lng: Double) = com.youngsu.daeriledger.report.PlacePick.Candidate(lat, lng)
+    val 정자동 = PlacePickCandidate(37.3661, 127.1086)
+    val 용인중동 = PlacePickCandidate(37.2795, 127.1880)
+    val 부천중동 = PlacePickCandidate(37.5035, 126.7660)
+    val 부천상동 = PlacePickCandidate(37.5050, 126.7520)
+    val 역북동 = PlacePickCandidate(37.2340, 127.1900)
+    val 용인남사 = PlacePickCandidate(37.1410, 127.1560)
+    val 경남남사 = PlacePickCandidate(35.4200, 127.8800)
+    expect(
+        "지명: 다음 콜 힌트로 부천 중동",
+        pp.choose(listOf(용인중동, 부천중동), 정자동.lat, 정자동.lng, 부천상동.lat, 부천상동.lng, 35_000),
+        부천중동
+    )
+    expect(
+        "지명: 3.5만 이상이면 중거리 우선",
+        pp.choose(listOf(용인중동, 부천중동), 정자동.lat, 정자동.lng, null, null, 42_400),
+        부천중동
+    )
+    expect(
+        "지명: 싼 콜은 가까운 후보",
+        pp.choose(listOf(용인중동, 부천중동), 정자동.lat, 정자동.lng, null, null, 18_000),
+        용인중동
+    )
+    expect(
+        "지명: 경남 300km 후보 탈락",
+        pp.choose(listOf(경남남사, 용인남사), 역북동.lat, 역북동.lng, null, null, 31_000),
+        용인남사
+    )
+    expect(
+        "지명: 권역 밖뿐이면 null",
+        pp.choose(listOf(경남남사), 역북동.lat, 역북동.lng, null, null, 25_000),
+        null
+    )
+    expect("지명: 접미사 생략 변형", pp.nameVariants("원시"), listOf("원시", "원시동", "원시읍", "원시면"))
+    expect("지명: 접미사 있으면 원문", pp.nameVariants("성곡동"), listOf("성곡동"))
+    expect("지명: 시군 붙이기", pp.qualified("용인시", "남사"), "용인시 남사")
+    expect("지명: 거리(정자동→부천 중동 km)", pp.distanceKm(정자동.lat, 정자동.lng, 부천중동.lat, 부천중동.lng).toInt() in 30..40, true)
+    expect("지명: 지도 배율에서 300km 아웃라이어 제외", pp.coreIndices(listOf(정자동, 부천중동, 용인중동, 경남남사)).size, 3)
+    val 석촌동 = PlacePickCandidate(37.5050, 127.1120)
+    val 안산원시동 = PlacePickCandidate(37.3180, 126.8100)
+    val 안산성곡동 = PlacePickCandidate(37.3300, 126.7900)
+    val 수원원시 = PlacePickCandidate(37.2600, 127.0300)
+    val 부천성곡동 = PlacePickCandidate(37.5100, 126.7800)
+    val pair = pp.choosePair(
+        listOf(수원원시, 안산원시동), listOf(부천성곡동, 안산성곡동),
+        석촌동.lat, 석촌동.lng, null, null, 65_000
+    )
+    expect("지명: 경유–도착 같은 권역 짝", pair?.first, 안산원시동)
+    expect("지명: 경유–도착 같은 권역 짝(도착)", pair?.second, 안산성곡동)
+
+    // 동선 지도 뷰어 계산
+    val rm = com.youngsu.daeriledger.report.RouteMapMath
+    expect("지도: 배율 하한", rm.clampZoom(0.1f), 1f)
+    expect("지도: 배율 상한", rm.clampZoom(50f), 8f)
+    expect("지도: 2배에서 타일 줌 +1", rm.tileZoom(12, 2f), 13)
+    expect("지도: 8배에서 타일 줌 +3", rm.tileZoom(12, 8f), 15)
+    expect("지도: 타일 배율 1배", rm.tileScale(12, 1f, 12), 1f)
+    expect("지도: 1배에서는 이동 불가", rm.clampPan(300f, 1000f, 1f), 0f)
+    expect("지도: 2배에서는 500px 까지", rm.clampPan(900f, 1000f, 2f), 500f)
+    expect("지도: 배율 표시", rm.zoomLabel(2.5f), "250%")
+
+    // 어플 스티커 처음 켜기
+    val ss = com.youngsu.daeriledger.ui.StickerSetup
+    fun StickerSetupStep(onboarded: Boolean, stickerCount: Int) = ss.step(onboarded, stickerCount)
+    expect("스티커: 처음이면 앱 고르기", StickerSetupStep(onboarded = false, stickerCount = 0), com.youngsu.daeriledger.ui.StickerSetup.Step.OPEN_PICKER)
+    expect("스티커: 안내 뒤 앱 없으면 다시", StickerSetupStep(onboarded = true, stickerCount = 0), com.youngsu.daeriledger.ui.StickerSetup.Step.NEED_APPS)
+    expect("스티커: 고르고 나면 켜기", StickerSetupStep(onboarded = true, stickerCount = 2), com.youngsu.daeriledger.ui.StickerSetup.Step.TURN_ON)
+    expect("스티커: 고른 앱 없으면 못 켠다", com.youngsu.daeriledger.ui.StickerSetup.canTurnOn(0), false)
+    expect("스티커: 켜기 단추 글자", com.youngsu.daeriledger.ui.StickerSetup.confirmLabel(3), "스티커 켜기 · 3개")
+
+    // 자동 운행 시간
+    val cd = com.youngsu.daeriledger.auto.CallDuration
+    val base = 1_766_000_000_000L
+    expect("운행시간: 41분", cd.from(base, base + 41 * 60_000L), 41)
+    expect("운행시간: 한쪽 모르면 0", cd.from(0L, base + 30 * 60_000L), 0)
+    expect("운행시간: 6시간 초과는 0", cd.from(base, base + 400 * 60_000L), 0)
+    expect("운행시간: 적은 값 보존", cd.fill(41, 30), 41)
+
     println(if (failures == 0) "ALL CHECKS PASSED" else "$failures CHECK(S) FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }

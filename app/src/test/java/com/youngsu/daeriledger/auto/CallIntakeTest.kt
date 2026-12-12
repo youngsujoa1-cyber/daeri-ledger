@@ -64,6 +64,33 @@ class CallIntakeTest {
     }
 
     @Test
+    fun `v1_1_1 - 법인 후불 0원 배차 콜도 잡은 콜로 장부에 들어간다`() {
+        // 로지 배차 탭·콜마너 운행 시작 상세 — 법인콜은 요금이 `0` 으로 보인다
+        val zeroAssigned = listOf(
+            "로지분할", "배차",
+            "출발지", "도착지", "요금",
+            "청/후)경기 광주시 삼동", "경기 용인시 수지구 성복동 성복역", "0",
+            "후불", "운행 시작"
+        )
+        settings.autoEntryEnabled = true
+        val result = intake.handleScreen(roji, zeroAssigned, now = 2_000_000L)
+        assertNotNull("0원 배차 콜을 놓쳤어요", result)
+        assertEquals(CallStatus.ASSIGNED, result!!.call.status)
+        val ride = result.ride
+        assertNotNull("0원 콜이 장부에 안 들어갔어요", ride)
+        assertEquals(0, ride!!.gross)
+        assertEquals(0, ride.net)
+        assertEquals(PaymentType.CARD, ride.payment)
+    }
+
+    @Test
+    fun `v1_1_1 - 떼던 콜 목록의 0원 콜은 여전히 잡지 않는다`() {
+        val zeroDropped = listOf("로지D1", "정자동 → 역삼역", "예상요금 0원", "수락", "거절")
+        assertNull(intake.handleScreen(roji, zeroDropped, now = 3_000_000L))
+        assertEquals(0, store.count())
+    }
+
+    @Test
     fun `기본값은 확인 후 등록 - 배차 콜도 장부에 들어가지 않고 대기로 쌓인다`() {
         val result = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)
         assertNotNull(result)
@@ -173,13 +200,15 @@ class CallIntakeTest {
     }
 
     @Test
-    fun `자동 등록이 켜져 있어도 금액이 없으면 넣지 않는다`() {
+    fun `자동 등록이 켜져 있어도 떼던 콜의 0원은 넣지 않는다`() {
         settings.autoEntryEnabled = true
-        // 요금 표시가 없는 배차 화면 — 장부에 넣으면 0원 기록이 되므로 넣지 않는다
-        val screen = listOf("로지D1", "출발", "정자동", "도착", "역삼역", "배차완료")
-        val result = intake.handleScreen(roji, screen, now = 1_000_000L)!!
-        assertNull(result.ride)
+        // v1.1.1 — 0원 콜은 **배차·운행 중 상태일 때만** 법인 후불로 살린다.
+        //  떴던 콜(수락/거절)의 0원은 장부·목록 어디에도 넣지 않는다
+        val screen = listOf("로지D1", "출발", "정자동", "도착", "역삼역", "예상요금 0원", "수락", "거절")
+        val result = intake.handleScreen(roji, screen, now = 1_000_000L)
+        assertNull(result)
         assertEquals(0, repo.counts().first)
+        assertEquals(0, store.count())
     }
 
     @Test
@@ -337,8 +366,8 @@ class CallIntakeTest {
             "로지분할", "오더", "배차", "완료",
             "분당야탑동490 → 2태강빌딩", "근처기사님수", "거부오더", "보기", "수락"
         )
-        val first = intake.handleScreen(roji, noPrice, now = 1_000_000L, appLabel = "로지분할")!!
-        assertEquals(0, first.call.amount)
+        // v1.1.1 — 요금 0 인 오더 목록은 잡지 않는다 (떴던 콜에도 안 쌓임)
+        assertNull(intake.handleScreen(roji, noPrice, now = 1_000_000L, appLabel = "로지분할"))
 
         val second = intake.handleScreen(
             roji, rojiAssigned("40,000원"), now = 1_000_000L + 20 * 60_000L, appLabel = "로지분할"

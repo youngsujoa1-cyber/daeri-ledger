@@ -755,8 +755,11 @@ object CallScreenParser {
             val hasClue = window.any { clean(it) in ALL_LABELS } ||
                 window.any { clean(it) in ACCEPT_WORDS } ||
                 hasStatusWord(window)
-            if (amount <= 0 && !hasClue) return@forEach
-            // 카드가 하나뿐인 화면은 **화면 전체**를 그 카드의 글자로 본다 — 콜마너처럼
+            // v1.1.1 — **요금이 0 이하인 행은 콜이 아니다** (사용자 제보: 로지 배차 탭의 예약콜 `요금 0`).
+            //  단, **실제 배차·운행 중 상태**면 법인 후불 `0원` 콜일 수 있어 살린다 (상태 판정 뒤에 거른다).
+            // v1.1.1 — **예약 날짜가 오늘(어제 야간 포함)이 아닌 예약콜**은 배차 탭에 떠 있어도 잡지 않는다
+            //  (`[예약 5일8:30]` · `[예약 19일8:30]` · `12/16(수)` · `12.16수)`)
+            if (reservedOnOtherDay(draft.ownLines.ifEmpty { window })) return@forEach            // 카드가 하나뿐인 화면은 **화면 전체**를 그 카드의 글자로 본다 — 콜마너처럼
             // `고객전화`·`길안내` 단추가 구간에서 멀리 떨어져 있어도 배차를 알아본다 (v1.0.38)
             // 결제 수단은 **이 카드의 글자**에서만 가른다 — 다른 카드의 `카드`·`현금` 표시나
             // 화면 아래 단추(`콜카드 설정`)에 흔들리지 않게 (v1.0.55)
@@ -779,6 +782,16 @@ object CallScreenParser {
                 else -> statusFor(statusText, allowDetail = tabbedDetailCard)
             }
             val paymentRead = readPayment(paymentTexts)
+            // v1.1.1 — 예약 콜은 배차 화면에 떠 있어도 **지금 넣지 않는다** — 손님을 만나 `운행시작`
+            //  으로 바뀔 때(또는 예약 시각이 지난 뒤) 장부에 들어간다. 그전에는 `떴던 콜` 로만 남는다.
+            val reservedAhead = status.isDriven && isReservedAhead(draft.ownLines.ifEmpty { window })
+            val finalStatus = if (reservedAhead) CallStatus.DROPPED else status
+            // v1.1.1 — 요금 0 콜은 **배차·운행 중 상태일 때만** 살린다 (법인 후불 `0원`).
+            //  떴던 콜·오더 목록·예약 콜의 `0원` 은 가짜 콜이 되므로 그대로 거른다.
+            if (amount <= 0 && !finalStatus.isDriven) return@forEach
+            // v1.1.1 — **예약 날짜가 오늘(어제 야간 포함)이 아닌 예약콜**은 `잡은 콜`·자동 등록에서 뺀다.
+            //  `떴던 콜` 목록에는 남길 수 있다 (예약 시각 배지를 보여 주기 위해).
+            if (finalStatus.isDriven && reservedOnOtherDay(draft.ownLines.ifEmpty { window })) return@forEach
             val cardTexts = if (draft.assignedTable) draft.ownLines else window
             out.add(
                 ParsedCall(
@@ -788,7 +801,7 @@ object CallScreenParser {
                     amount = amount,
                     payment = paymentRead.type,
                     paymentKnown = paymentRead.marked,
-                    status = status,
+                    status = finalStatus,
                     // `snippet`(300자)으로 잘리기 전 **카드 원문 전체**에서 경유 배지를 미리 판정한다 (v1.0.70)
                     hasViaBadge = PlaceNormalizer.hasViaBadge(from) ||
                         PlaceNormalizer.hasViaBadge(to) ||
@@ -842,6 +855,101 @@ object CallScreenParser {
 
     /** 콜마너 상세·조회 화면의 상태 줄 이름표 */
     private const val TRIP_STATUS_LABEL = "운행 상태"
+
+    /**
+     * **예약 날짜가 오늘이 아닌 예약콜**인지 (v1.1.1 — 사용자 제보: 로지 `배차` 탭).
+     *
+     * 로지 배차 탭에는 과거·미래 예약콜이 `출발지 : [예약 5일8:30]즉후/...` · `12/16(수)` · `12.16수)` 처럼
+     * 남아 있다. 배차 탭에 보인다는 이유로 잡으면 아직 일어나지 않은 운행이 장부에 들어간다.
+     *
+     * - `[예약 N일…]` — 일(day)만 있으므로 **오늘·어제와 같은 날일 때만** 통과
+     * - `12/16(수)` · `12.16수)` — 월·일이 있으면 그 날과 견준다
+     * - `예약` 글자만 있고 날짜를 못 읽으면 막지 않는다 (오늘 예약일 수 있다)
+     */
+    internal fun reservedOnOtherDay(
+        texts: List<String>,
+        today: java.time.LocalDate = java.time.LocalDate.now()
+    ): Boolean {
+        val compacted = compact(texts.joinToString(" "))
+        if (compacted.isEmpty()) return false
+        val yesterday = today.minusDays(1)
+        fun sameDay(day: Int) = day == today.dayOfMonth || day == yesterday.dayOfMonth
+        val hasReserve = compacted.contains("예약")
+
+        // 1) `[예약 5일8:30]` · `예약 19일8:30`
+        if (hasReserve) {
+            val dayOnly = Regex("예약\\s*(\\d{1,2})\\s*일").find(compacted)
+            if (dayOnly != null) {
+                val day = dayOnly.groupValues[1].toIntOrNull()
+                if (day != null) return !sameDay(day)
+            }
+        }
+        // 2) `12/16(수)` · `12.16수)` — 월·일 + 요일
+        val withWeekday = Regex(
+            "(\\d{1,2})\\s*[./]\\s*(\\d{1,2})\\s*[(（]?\\s*[월화수목금토일]\\s*[)）]?"
+        ).find(compacted)
+        if (withWeekday != null) {
+            val month = withWeekday.groupValues[1].toIntOrNull() ?: 0
+            val day = withWeekday.groupValues[2].toIntOrNull() ?: 0
+            if (month in 1..12 && day in 1..31) {
+                val sameMonth = month == today.monthValue || month == yesterday.monthValue
+                return !(sameMonth && sameDay(day))
+            }
+        }
+        // 3) `예약` + `12/16` — 요일이 없어도 월·일이 읽히면 견준다
+        if (hasReserve) {
+            val monthDay = Regex("(\\d{1,2})\\s*[./]\\s*(\\d{1,2})").find(compacted)
+            if (monthDay != null) {
+                val month = monthDay.groupValues[1].toIntOrNull() ?: 0
+                val day = monthDay.groupValues[2].toIntOrNull() ?: 0
+                if (month in 1..12 && day in 1..31) {
+                    return !(month == today.monthValue && sameDay(day))
+                }
+            }
+        }
+        return false
+    }
+
+    /** `운행 상태` 값이 **예약** — 아직 출발 전인 미래 콜 (v1.1.1) */
+    private val TRIP_RESERVED_WORDS = listOf("예약")
+
+    /**
+     * 화면의 `운행 상태` 값 중 **예약**이 있는지 (v1.1.1).
+     * `예약)` 배지·`예약콜 리스트` 같은 다른 글자가 아니라 **`운행 상태` 줄의 값**만 본다.
+     */
+    private fun hasReservedStatusRow(lines: List<String>): Boolean =
+        tripStatusValues(lines).any { value ->
+            TRIP_RESERVED_WORDS.any { word -> value.contains(word) }
+        }
+
+    /**
+     * **아직 오지 않은 예약 콜**인지 — `잡은 콜`·자동 등록을 보류한다 (v1.1.1).
+     *
+     * - 콜마너 상세의 `운행 상태  예약` — 손님을 만나 `운행시작` 으로 바뀔 때 장부에 넣는다
+     * - 로지 `[예약 5일8:30]` 처럼 예약 시각이 **지금보다 30분 넘게 뒤**일 때 (같은 날짜일 때만)
+     *
+     * 보류한 콜은 [CallStatus.DROPPED] 로 남아 `떴던 콜` 목록에 보이고, `운행시작` 화면을 읽으면
+     * 같은 콜이 [CallStatus.ASSIGNED] 로 올라가 그때 장부에 들어간다.
+     */
+    internal fun isReservedAhead(
+        texts: List<String>,
+        now: java.time.LocalDateTime = java.time.LocalDateTime.now()
+    ): Boolean {
+        if (hasReservedStatusRow(texts)) return true
+        val compacted = compact(texts.joinToString(" "))
+        if (!compacted.contains("예약")) return false
+        val time = Regex("예약\\s*(?:\\d{1,2}\\s*일)?\\s*(\\d{1,2})\\s*:\\s*(\\d{2})").find(compacted)
+            ?: return false
+        val hour = time.groupValues[1].toIntOrNull() ?: return false
+        val minute = time.groupValues[2].toIntOrNull() ?: return false
+        if (hour !in 0..23 || minute !in 0..59) return false
+        // `예약 N일` — 오늘 날짜가 아니면 [reservedOnOtherDay] 가 따로 본다
+        val day = Regex("예약\\s*(\\d{1,2})\\s*일").find(compacted)
+            ?.groupValues?.get(1)?.toIntOrNull()
+        if (day != null && day != now.dayOfMonth) return false
+        val target = java.time.LocalTime.of(hour, minute)
+        return target.isAfter(now.toLocalTime().plusMinutes(30))
+    }
 
     /**
      * **공지사항 창의 제목·머리** (v1.0.66 — 실기기 2026-12-08 캡처 `51508`).

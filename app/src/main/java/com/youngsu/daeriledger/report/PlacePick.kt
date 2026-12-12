@@ -1,0 +1,241 @@
+package com.youngsu.daeriledger.report
+
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * 동/읍/면 이름만 있는 지명(`남사`, `역북동`)을 좌표로 바꿀 때 **후보 고르기** (v1.1.1).
+ *
+ * 사용자 제보: `역북동 → 남사`(용인 남사읍) 콜에서 `남사` 를 기기 Geocoder 로 찾았더니
+ * **경상남도 남사** 같은 동명이인 좌표가 잡혀 지도가 한반도 전체로 축소됐다.
+ *
+ * 그래서 후보를 여러 개 받아 **이미 알고 있는 좌표(같은 콜의 출발지·같은 날 다른 콜)에 가장 가까운 것**을
+ * 고르고, 그래도 [MAX_REACH_KM] 보다 멀면 그 지명은 그리지 않는다(엉뚱한 점 하나로 지도가 망가지지 않게).
+ * 안드로이드에 기대지 않는 순수 계산이라 `tools/logic-check` 에서 그대로 확인한다.
+ */
+object PlacePick {
+
+    /** 기준점에서 이보다 먼 후보는 '다른 지방의 동명이인'으로 본다 (km) */
+    const val MAX_REACH_KM = 120.0
+
+    /** 이만큼 비싼 콜이면 장거리 운행이라 먼 좌표도 사실일 수 있다 (원) */
+    const val LONG_FARE_WON = 100_000
+
+    /** 장거리 콜에서 허용하는 거리 (km) — 서울→부산도 들어온다 */
+    const val LONG_REACH_KM = 400.0
+
+    /** 이만큼 비싼 콜이면 중거리 운행으로 본다 (원) — 3.5만 원 이상 */
+    const val MID_FARE_WON = 35_000
+
+    /** 출발지에서 이 안쪽이면 '근거리 후보' — 비싼 콜에서 뒤로 미룬다 (km) */
+    const val NEAR_KM = 12.0
+
+    data class Candidate(val lat: Double, val lng: Double)
+
+    /** 두 좌표 사이 거리 (km) — 하버사인 */
+    fun distanceKm(aLat: Double, aLng: Double, bLat: Double, bLng: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(bLat - aLat)
+        val dLng = Math.toRadians(bLng - aLng)
+        val h = sin(dLat / 2).pow(2) +
+            cos(Math.toRadians(aLat)) * cos(Math.toRadians(bLat)) * sin(dLng / 2).pow(2)
+        return 2 * r * Math.asin(sqrt(h.coerceIn(0.0, 1.0)))
+    }
+
+    /**
+     * 후보 중 기준점에 가장 가까운 것.
+     * 기준점이 없으면 먼저 온 후보(Geocoder 는 관련도 순으로 준다)를 그대로 쓴다.
+     * 후보가 비었으면 null.
+     */
+    fun nearest(candidates: List<Candidate>, refLat: Double?, refLng: Double?): Candidate? {
+        if (candidates.isEmpty()) return null
+        if (refLat == null || refLng == null) return candidates.first()
+        return candidates.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }
+    }
+
+    /** 이 콜에서 허용하는 거리 — 요금이 크면 장거리 운행으로 보고 넓힌다 */
+    fun reachKm(fareWon: Int): Double =
+        if (fareWon >= LONG_FARE_WON) LONG_REACH_KM else MAX_REACH_KM
+
+    /**
+     * 후보 고르기 — **가장 가까운 후보를 무조건 고르지 않는다** (사용자 지적, v1.1.1).
+     *
+     * 1. **비현실적인 초장거리만 제외** — 요금이 장거리([LONG_FARE_WON])가 아닌데 출발지·당일 중심에서
+     *    [MAX_REACH_KM] 를 넘는 후보는 버린다 (`남사` → 경남 300km)
+     * 2. **다음 콜 출발지 힌트 우선** — 남은 후보 중 다음 콜의 출발지에 가장 가까운 것을 고른다
+     *    (`정자동 → 중동` 다음 콜이 부천 `상동`이면 용인 중동(10km)이 아니라 부천 중동)
+     * 3. 힌트가 없으면 기준점(출발지·당일 중심)에 가장 가까운 후보 — 단 같은 권역 안에서만
+     *
+     * 후보가 모두 권역 밖이면 `null` — 부른 쪽이 시·군·읍/면을 붙여 다시 찾는다.
+     */
+    fun choose(
+        candidates: List<Candidate>,
+        refLat: Double?,
+        refLng: Double?,
+        hintLat: Double?,
+        hintLng: Double?,
+        fareWon: Int = 0
+    ): Candidate? {
+        val usable = candidates.filter { plausible(it.lat, it.lng) }
+        if (usable.isEmpty()) return null
+        if (refLat == null || refLng == null) return usable.first()
+        val reach = reachKm(fareWon)
+        var near = usable.filter { distanceKm(it.lat, it.lng, refLat, refLng) <= reach }
+        if (near.isEmpty()) return null
+        // 3.5만 원 이상 콜이면 출발지에서 12km 안쪽 동명이인(예: 용인 중동)보다 20~60km 중거리(부천 중동)를 먼저 본다
+        if (fareWon >= MID_FARE_WON) {
+            val farther = near.filter { distanceKm(it.lat, it.lng, refLat, refLng) >= NEAR_KM }
+            if (farther.isNotEmpty()) near = farther
+        }
+        if (hintLat != null && hintLng != null) {
+            // 다음 콜 출발지와 "훨씬" 가까운 후보가 있으면 그것 — 1km 차이로 뒤집히지 않게 5km 여유
+            val byHint = near.minByOrNull { distanceKm(it.lat, it.lng, hintLat, hintLng) }!!
+            val byRef = near.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }!!
+            val hintDistance = distanceKm(byHint.lat, byHint.lng, hintLat, hintLng)
+            val refDistance = distanceKm(byRef.lat, byRef.lng, refLat, refLng)
+            if (hintDistance + 5.0 < refDistance) return byHint
+            return byRef
+        }
+        return near.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }
+    }
+
+    /** `남사` → `남사읍` 처럼 접미사를 붙여 다시 찾을 이름 — 이미 붙어 있으면 null */
+    fun withAreaSuffix(name: String): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val suffixes = listOf("읍", "면", "동", "리", "가")
+        if (suffixes.any { trimmed.endsWith(it) }) return null
+        return trimmed + "읍"
+    }
+
+    /**
+     * 행정 접미사가 생략된 2~4글자 지명(`원시`, `남사`)에 붙여 볼 접미사들 —
+     * `원시` 를 Geocoder 가 수원으로 잡는 경우가 있어 `원시동`·`원시읍`·`원시면` 도 함께 찾는다.
+     */
+    fun nameVariants(name: String): List<String> {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val suffixes = listOf("동", "읍", "면", "리", "역", "가")
+        // `원시` 처럼 짧은 지명이 `시` 로 끝나도 시(市)가 아닐 수 있다 — 3글자 이상일 때만 시·구로 본다
+        val hasSuffix = suffixes.any { trimmed.endsWith(it) } ||
+            (trimmed.length >= 3 && (trimmed.endsWith("시") || trimmed.endsWith("구")))
+        if (hasSuffix || trimmed.length !in 2..4) return listOf(trimmed)
+        return listOf(trimmed, trimmed + "동", trimmed + "읍", trimmed + "면")
+    }
+
+    /**
+     * **한 콜 안의 경유지–도착지 함께 고르기** (v1.1.1).
+     *
+     * `석촌동 → 원시 → 성곡동` 은 실제로 안산 단원구 원시동·성곡동인데, 후보를 따로 고르면
+     * `수원 원시` + `부천 성곡동` 처럼 서로 다른 시로 쪼개질 수 있다. 두 후보가 **가까이 묶이는**
+     * 짝이 있으면(예: 둘 다 안산, 3km) 그 짝을 먼저 쓴다.
+     *
+     * @return (경유, 도착) 짝. 조건에 맞는 짝이 없으면 null — 부른 쪽이 하나씩 고른다
+     */
+    fun choosePair(
+        viaCandidates: List<Candidate>,
+        toCandidates: List<Candidate>,
+        refLat: Double?,
+        refLng: Double?,
+        hintLat: Double?,
+        hintLng: Double?,
+        fareWon: Int = 0,
+        maxPairKm: Double = 40.0
+    ): Pair<Candidate, Candidate>? {
+        val vias = viaCandidates.filter { plausible(it.lat, it.lng) }
+        val tos = toCandidates.filter { plausible(it.lat, it.lng) }
+        if (vias.isEmpty() || tos.isEmpty()) return null
+        val reach = reachKm(fareWon)
+        fun withinReach(c: Candidate) = refLat == null || refLng == null ||
+            distanceKm(c.lat, c.lng, refLat, refLng) <= reach
+        var best: Pair<Candidate, Candidate>? = null
+        var bestScore = Double.MAX_VALUE
+        vias.forEach { via ->
+            if (!withinReach(via)) return@forEach
+            tos.forEach { to ->
+                if (!withinReach(to)) return@forEach
+                val pairKm = distanceKm(via.lat, via.lng, to.lat, to.lng)
+                if (pairKm > maxPairKm) return@forEach
+                // 짝이 가까울수록 좋고, 같으면 다음 콜 출발지·기준점에 가까운 쪽
+                val hintKm = if (hintLat != null && hintLng != null) {
+                    distanceKm(to.lat, to.lng, hintLat, hintLng) / 100.0
+                } else 0.0
+                val score = pairKm + hintKm
+                if (score < bestScore) {
+                    bestScore = score
+                    best = via to to
+                }
+            }
+        }
+        return best
+    }
+
+    /**
+     * 기준점 주변만 훑는 **1차 검색 범위**(위·경도 ±도). ±1.0도면 남북 약 111km·동서 약 88km —
+     * 같은 시·군 안의 동/읍/면은 거의 들어온다.
+     */
+    const val BOX_DEGREES = 1.0
+
+    /**
+     * 같은 날 좌표들의 **중심(기준점)** — 이미 찾은 좌표가 여럿이면 그 평균을 쓴다.
+     * 하나도 없으면 null.
+     */
+    fun center(points: List<Candidate>): Candidate? {
+        if (points.isEmpty()) return null
+        return Candidate(points.sumOf { it.lat } / points.size, points.sumOf { it.lng } / points.size)
+    }
+
+    /**
+     * 지도 배율을 정할 때 **혼자 멀리 떨어진 좌표(오인식)를 뺀 나머지**의 위치 목록.
+     *
+     * 점이 3개 이상이고, 중앙값에서 [MAX_REACH_KM] 넘게 떨어진 점이 있으면 그 점만 빼고 배율을 정한다.
+     * 그래야 동명이인으로 한 점이 튀어도 지도가 한반도 전체로 축소되지 않는다. 남는 점이 2개 미만이면
+     * 원래 목록을 그대로 돌려준다(그 점들만 있는 날일 수 있다).
+     */
+    fun coreIndices(points: List<Candidate>, maxKm: Double = MAX_REACH_KM): List<Int> {
+        if (points.size < 3) return points.indices.toList()
+        val lat = median(points.map { it.lat })
+        val lng = median(points.map { it.lng })
+        val kept = points.indices.filter { i ->
+            distanceKm(points[i].lat, points[i].lng, lat, lng) <= maxKm
+        }
+        return if (kept.size >= 2) kept else points.indices.toList()
+    }
+
+    private fun median(values: List<Double>): Double {
+        val sorted = values.sorted()
+        val middle = sorted.size / 2
+        return if (sorted.size % 2 == 0) (sorted[middle - 1] + sorted[middle]) / 2.0 else sorted[middle]
+    }
+
+    /** 두 이름이 같은 동네인지 견줄 때 쓰는 글자 — 공백 제거 */
+    fun squeeze(text: String?): String = text?.replace(" ", "")?.trim().orEmpty()
+
+    /** `용인시` + `남사` → `용인시 남사` (이미 들어 있으면 그대로) */
+    fun qualified(region: String?, name: String): String? {
+        val r = squeeze(region)
+        val n = squeeze(name)
+        if (n.isEmpty()) return null
+        if (r.isEmpty()) return null
+        if (n.contains(r) || r.contains(n)) return name
+        return "$region $name"
+    }
+
+    /** 위경도가 정상 범위인지 — Geocoder 가 0,0 을 줄 때가 있다 */
+    fun plausible(lat: Double, lng: Double): Boolean =
+        !lat.isNaN() && !lng.isNaN() && abs(lat) <= 90.0 && abs(lng) <= 180.0 && !(lat == 0.0 && lng == 0.0)
+
+    /** 각도(라디안) — 테스트·디버그용 최소 계산 (현재는 안 쓴다) */
+    @Suppress("unused")
+    fun bearingDegrees(aLat: Double, aLng: Double, bLat: Double, bLng: Double): Double {
+        val dLng = Math.toRadians(bLng - aLng)
+        val y = sin(dLng) * cos(Math.toRadians(bLat))
+        val x = cos(Math.toRadians(aLat)) * sin(Math.toRadians(bLat)) -
+            sin(Math.toRadians(aLat)) * cos(Math.toRadians(bLat)) * cos(dLng)
+        return (Math.toDegrees(atan2(y, x)) + 360) % 360
+    }
+}

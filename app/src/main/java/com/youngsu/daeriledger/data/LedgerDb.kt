@@ -24,8 +24,11 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     예전에 모은 콜은 `cash`(현금)로 남는다 (v1.0.55).
          * v7: 떴던 콜에 경유콜 표시(via_badge) 칸 추가 — 300자로 잘린 원문 밖에 있던 `경)` 배지도 남긴다 (v1.0.70).
          *     예전에 모은 콜은 `0`(표시 없음)으로 남는다.
+         * v8: 운행에 운행 시간(duration_minutes) 칸 추가 — 하루 운행 리포트가 `운행 41분 · 대기 12분` 처럼
+         *     콜마다 쓴 시간과 기다린 시간을 나눠 보여 준다 (v1.1.1). 예전 11,876건은 `0`(안 적음)으로 남고,
+         *     떴던 콜에는 배차 시각(assigned_at)·운행 완료 시각(completed_at)을 남겨 자동 운행 시간 계산에 쓴다.
          */
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
 
         const val T_RIDES = "rides"
         const val T_EXPENSES = "expenses"
@@ -54,6 +57,15 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         const val C_AREA = "area"
         const val C_SETTLED = "settled"
         const val C_CREATED = "created_at"
+
+        /** 운행 시간(분) — v8. 0 이면 안 적은 기록 */
+        const val C_DURATION = "duration_minutes"
+
+        /** 운행의 실제 GPS 좌표 — v8. 자동 콜카드가 남긴 값이 없으면 NULL */
+        const val C_FROM_LAT = "from_lat"
+        const val C_FROM_LNG = "from_lng"
+        const val C_TO_LAT = "to_lat"
+        const val C_TO_LNG = "to_lng"
         const val C_CATEGORY = "category"
         const val C_AMOUNT = "amount"
 
@@ -70,6 +82,10 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         const val C_RAW = "raw_snippet"
         const val C_SEEN_PAYMENT = "payment"
         const val C_SEEN_VIA_BADGE = "via_badge"
+
+        /** 떴던 콜 — 배차된 시각·운행을 마친 시각 (v8). 자동 운행 시간 계산의 근거 */
+        const val C_ASSIGNED_AT = "assigned_at"
+        const val C_COMPLETED_AT = "completed_at"
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -98,7 +114,12 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 $C_MEMO TEXT NOT NULL DEFAULT '',
                 $C_SPOT TEXT NOT NULL DEFAULT '',
                 $C_SETTLED INTEGER NOT NULL DEFAULT 1,
-                $C_CREATED INTEGER NOT NULL DEFAULT 0
+                $C_CREATED INTEGER NOT NULL DEFAULT 0,
+                $C_DURATION INTEGER NOT NULL DEFAULT 0,
+                $C_FROM_LAT REAL,
+                $C_FROM_LNG REAL,
+                $C_TO_LAT REAL,
+                $C_TO_LNG REAL
             )
             """.trimIndent()
         )
@@ -152,6 +173,34 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 6) addSeenCallPaymentColumn(db)
         // v6 → v7: 떴던 콜에 경유콜 표시 칸만 더한다. 예전 줄은 `0`(표시 없음)으로 남는다 (v1.0.70).
         if (oldVersion < 7) addSeenCallViaBadgeColumn(db)
+        // v7 → v8: 운행에 운행 시간(분) 칸, 떴던 콜에 배차·운행 완료 시각 칸만 더한다 (v1.1.1).
+        //  ALTER TABLE ADD COLUMN 이라 기존 11,876건은 다시 쓰지 않고 새 칸만 `0` 으로 채워진다.
+        if (oldVersion < 8) addDurationColumns(db)
+    }
+
+    /**
+     * v8 — 운행 시간(분) 칸과 떴던 콜의 배차·완료 시각 칸.
+     * 이미 있으면 건너뛰어, 같은 업그레이드를 두 번 올려도 안전하다.
+     */
+    private fun addDurationColumns(db: SQLiteDatabase) {
+        if (!hasColumn(db, T_RIDES, C_DURATION)) {
+            db.execSQL("ALTER TABLE $T_RIDES ADD COLUMN $C_DURATION INTEGER NOT NULL DEFAULT 0")
+        }
+        if (!hasColumn(db, T_SEEN_CALLS, C_ASSIGNED_AT)) {
+            db.execSQL("ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_ASSIGNED_AT INTEGER NOT NULL DEFAULT 0")
+        }
+        if (!hasColumn(db, T_SEEN_CALLS, C_COMPLETED_AT)) {
+            db.execSQL("ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_COMPLETED_AT INTEGER NOT NULL DEFAULT 0")
+        }
+        // 실제 GPS 좌표 — 자동 콜카드가 남기면 지도가 지오코딩 없이 정확히 찍힌다
+        for (column in listOf(C_FROM_LAT, C_FROM_LNG, C_TO_LAT, C_TO_LNG)) {
+            if (!hasColumn(db, T_RIDES, column)) {
+                db.execSQL("ALTER TABLE $T_RIDES ADD COLUMN $column REAL")
+            }
+            if (!hasColumn(db, T_SEEN_CALLS, column)) {
+                db.execSQL("ALTER TABLE $T_SEEN_CALLS ADD COLUMN $column REAL")
+            }
+        }
     }
 
     /**
@@ -178,7 +227,13 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 $C_DISMISSED INTEGER NOT NULL DEFAULT 0,
                 $C_RAW TEXT NOT NULL DEFAULT '',
                 $C_SEEN_PAYMENT TEXT NOT NULL DEFAULT 'cash',
-                $C_SEEN_VIA_BADGE INTEGER NOT NULL DEFAULT 0
+                $C_SEEN_VIA_BADGE INTEGER NOT NULL DEFAULT 0,
+                $C_ASSIGNED_AT INTEGER NOT NULL DEFAULT 0,
+                $C_COMPLETED_AT INTEGER NOT NULL DEFAULT 0,
+                $C_FROM_LAT REAL,
+                $C_FROM_LNG REAL,
+                $C_TO_LAT REAL,
+                $C_TO_LNG REAL
             )
             """.trimIndent()
         )

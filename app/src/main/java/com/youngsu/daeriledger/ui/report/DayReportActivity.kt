@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -72,6 +73,28 @@ class DayReportActivity : AppCompatActivity() {
         binding.shareWideButton.setOnClickListener { share() }
         binding.saveButton.setOnClickListener { save() }
 
+        // v1.1.1 — 카드 안 지도 칸을 탭하면 전체화면 동선 지도(확대·이동)를 연다.
+        //  지도가 아닌 곳을 누를 때는 스크롤이 그대로 되도록 DOWN 을 소비하지 않는다.
+        binding.reportImage.setOnTouchListener { _, event ->
+            val image = bitmap ?: return@setOnTouchListener false
+            if (binding.reportImage.width <= 0) return@setOnTouchListener false
+            val k = binding.reportImage.width.toFloat() / image.width
+            val inside = ReportRenderer.mapBounds(image.width)
+                .contains(event.x / k, event.y / k)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> inside
+                MotionEvent.ACTION_UP -> {
+                    if (inside) {
+                        startActivity(RouteMapActivity.intent(this, day))
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> inside
+            }
+        }
+
         build()
     }
 
@@ -93,13 +116,19 @@ class DayReportActivity : AppCompatActivity() {
         worker.execute {
             val rides = repo.ridesForDay(targetDay)
             val yesterday = repo.ridesForDay(targetDay.minusDays(1))
+            // 그날 지출 합계도 카드 보조 줄(`실수익 · 팁 · 지출`)에 함께 보여 준다 (v1.1.1)
+            val expenses = repo.expensesForDay(targetDay).sumOf { it.amount }
             val resolver = ReportPlaceResolver(applicationContext, repo.allSpots())
+            // v1.1.1 — 출발지를 먼저 찾고, 도착지는 다음 콜 출발지를 힌트로 삼아 동명이인을 걸러 낸다
+            resolver.prime(rides, cutoff)
             val report = DayReportCalc.build(
                 day = targetDay,
                 rides = rides,
                 yesterday = yesterday,
                 compareUntilMillis = if (isToday) now else null,
                 cutoffHour = cutoff,
+                expenses = expenses,
+                coordsOf = resolver::coordsOf,
                 pointOf = resolver::resolve
             )
             val rendered = runCatching {

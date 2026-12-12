@@ -49,7 +49,7 @@ class BackupManager(
         sb.append(
             listOf(
                 "종류", "영업일", "시각", "플랫폼", "구분", "결제", "총매출", "팁·경유비",
-                "수수료(%)", "수수료", "보험료", "순수익", "출발", "경유", "도착", "콜밭", "내용", "정산"
+                "수수료(%)", "수수료", "보험료", "순수익", "출발", "경유", "도착", "콜밭", "내용", "정산", "운행(분)"
             ).joinToString(",")
         ).append(lineBreak)
 
@@ -73,7 +73,9 @@ class BackupManager(
                     r.toPlace,
                     r.spot,
                     r.memo,
-                    if (r.isUnpaid) "미수" else "완료"
+                    if (r.isUnpaid) "미수" else "완료",
+                    // v1.1.1 — 콜마다 적은 운행 시간(분). 안 적었으면 빈 칸
+                    if (r.durationMinutes > 0) r.durationMinutes.toString() else ""
                 ).joinToString(",") { escape(it) }
             ).append(lineBreak)
         }
@@ -97,7 +99,8 @@ class BackupManager(
                     "",
                     "",
                     e.memo,
-                    "-"
+                    "-",
+                    ""
                 ).joinToString(",") { escape(it) }
             ).append(lineBreak)
         }
@@ -169,6 +172,12 @@ class BackupManager(
                 put("spot", r.spot)
                 put("settled", r.settled)
                 put("createdAt", r.createdAt)
+                // v1.1.1 — 운행 시간(분). 예전 백업에는 없는 칸이라 복원할 때 없으면 0
+                put("durationMinutes", r.durationMinutes)
+                r.fromLat?.let { put("fromLat", it) }
+                r.fromLng?.let { put("fromLng", it) }
+                r.toLat?.let { put("toLat", it) }
+                r.toLng?.let { put("toLng", it) }
             })
         }
         root.put("rides", rideArr)
@@ -257,7 +266,13 @@ class BackupManager(
                 memo = o.optString("memo"),
                 spot = o.optString("spot"),
                 settled = o.optBoolean("settled", true),
-                createdAt = o.optLong("createdAt")
+                createdAt = o.optLong("createdAt"),
+                // v1.1.1 이전 백업에는 운행 시간이 없다 — 없으면 0(안 적은 기록)으로 읽힌다
+                durationMinutes = o.optInt("durationMinutes", 0),
+                fromLat = if (o.has("fromLat")) o.optDouble("fromLat") else null,
+                fromLng = if (o.has("fromLng")) o.optDouble("fromLng") else null,
+                toLat = if (o.has("toLat")) o.optDouble("toLat") else null,
+                toLng = if (o.has("toLng")) o.optDouble("toLng") else null
             )
             val key = rideKey(ride)
             if (!replace && key in rideKeys) { skipped++; continue }

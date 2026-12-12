@@ -54,12 +54,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 한 앱 — Pro 의 자동 콜카드·떴던 콜·어플 스티커를 합친 첫 업데이트 (v1.1.0)
+        // 대리장부 v1.1.1 — 하루 리포트 운행시간·팁·지출 표기, 운행 시간(분) 입력(DB v8), 스티커 첫 실행 안내
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 41
-        versionName = "1.1.0"
+        versionCode = 42
+        versionName = "1.1.1"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

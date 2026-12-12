@@ -44,6 +44,7 @@ object AutoRideBuilder {
      *   [PaymentType.CARD](후불), `현금`·`선불`·`계좌` 이거나 표시가 없으면 [PaymentType.CASH] (v1.0.55 · v1.0.58 · v1.0.65).
      *   기본값은 지금까지처럼 [PaymentType.CASH] 라서 예전 테스트·호출과 그대로 호환된다.
      *   카카오T 는 이 값이 [PaymentType.CASH] 면 역산하지 않는다 (화면 금액이 총 요금).
+     * @param durationMinutes 자동으로 계산한 운행 시간(분, v1.1.1). 모르면 0 — [CallDuration] 이 정한다
      */
     fun build(
         terms: Terms,
@@ -54,7 +55,12 @@ object AutoRideBuilder {
         toPlace: String,
         cutoffHour: Int,
         memo: String = "",
-        payment: PaymentType = PaymentType.CASH
+        payment: PaymentType = PaymentType.CASH,
+        durationMinutes: Int = 0,
+        fromLat: Double? = null,
+        fromLng: Double? = null,
+        toLat: Double? = null,
+        toLng: Double? = null
     ): Ride {
         val rule = Payout.insuranceRuleFor(
             platformId = terms.programId,
@@ -82,13 +88,19 @@ object AutoRideBuilder {
             feePercent = terms.feePercent,
             feeAmount = breakdown.fee,
             tip = breakdown.tipGross,
-            insuranceAmount = breakdown.insurance,
+            // v1.1.1 — 요금 0(법인 후불)인 콜은 보험료도 떼지 않는다 — 금액 없는 기록이 마이너스 순수익이 되지 않게
+            insuranceAmount = if (amount <= 0) 0 else breakdown.insurance,
             fromPlace = PlaceNormalizer.shortArea(fromPlace),
             viaPlace = PlaceNormalizer.shortArea(viaPlace),
             toPlace = PlaceNormalizer.shortArea(toPlace),
             memo = memo,
             settled = true,
-            createdAt = 0L
+            createdAt = 0L,
+            durationMinutes = durationMinutes.coerceAtLeast(0),
+            fromLat = fromLat,
+            fromLng = fromLng,
+            toLat = toLat,
+            toLng = toLng
         )
     }
 }

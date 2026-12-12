@@ -378,7 +378,8 @@ class SeenCallsAdapter(
                 }
             )
             b.routeRow.setRoute(shortRoute(call))
-            b.amountText.text = if (shownAmount > 0) Money.won(shownAmount) else "-"
+            // v1.1.1 — 법인 후불 `0원` 콜도 금액 간이 비지 않게 `0원` 으로 보여 준다 (사용자 제보: `여주가남읍 → 반포동`)
+            b.amountText.text = Money.won(shownAmount.coerceAtLeast(0))
             val program = call.programLabel.ifBlank { "대리 앱" }
             b.programText.text = "$program · 대리"
             b.autoBadge.visibility = if (call.autoEntered) View.VISIBLE else View.GONE

@@ -6,13 +6,16 @@
   - 어떤 앱을 읽을지는 서비스 코드에서 설정값으로 거른다 (packageNames 를 비워 둔다)
   - flagRetrieveInteractiveWindows: 분할 화면(로지분할·콜마너분할)이나 플로팅 콜 팝업처럼
     활성 창이 아닌 창의 글자도 windows 목록에서 함께 읽으려면 필요하다 (v1.0.34)
+  - notificationTimeout 30ms · typeWindowsChanged (v1.1.1): 0.1~0.2초 만에 떴다 사라지는
+    콜 팝업/카드를 놓치지 않게 창 변화 이벤트까지 30ms 안에 받는다.
+    같은 화면은 ScreenDebounce 가 250ms 막아 주므로 바뀐 새 콜만 더 빨리 읽힌다
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled|typeWindowsChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_description"
-    android:notificationTimeout="120"
+    android:notificationTimeout="30"
     android:settingsActivity="com.youngsu.daeriledger.ui.MainActivity"
     android:summary="@string/accessibility_summary" />

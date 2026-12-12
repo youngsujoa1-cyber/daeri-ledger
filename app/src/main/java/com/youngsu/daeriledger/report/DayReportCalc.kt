@@ -20,16 +20,19 @@ data class GeoPoint(val lat: Double, val lng: Double)
  * 낮 12시(cutoff)를 하루의 시작으로 옮겨 세고, 지도 마커 번호·표 순번이 이 순서를 따른다.
  *
  * ## 시간 계산 규칙 (사용자에게 카드에 그대로 보이는 값)
- * - **총 운행시간** = 그 영업일 **첫 콜 시각 → 마지막 콜 시각** (일한 시간)
- * - **대기시간** = 연속한 콜 사이가 [WAIT_GAP_MINUTES]분 이상 벌어진 구간의 합
- *   (콜이 없어 길에서 기다린 시간. 앱에는 콜별 운행 소요시간이 없어 이렇게 센다)
- * - **운행시간(콜에 매달린 시간)** = 총 운행시간 − 대기시간 — 카드에서는 두 값만 보여 준다
- * - **시간당 수입** = 실수익 ÷ (총 운행시간, 최소 1시간)
+ * - **총 운행시간** = 콜마다 적어 둔 운행 시간(`durationMinutes`)의 합 — 적어 둔 콜이 있을 때
+ *   (없는 예전 기록은 그날 **첫 콜 시각 → 마지막 콜 시각**을 `운행활동` 으로 부른다)
+ * - **대기시간** = 운행 시간을 적은 콜들 사이의 **앞 콜이 끝난 뒤부터 다음 콜까지** 빈 시간의 합
+ *   (콜에 쓴 시간을 빼고 남은 시간. 적어 둔 콜이 하나도 없을 때만 예전처럼 20분 이상 벌어진 구간의 합)
+ * - **시간당 수입** = 실수익 ÷ (첫 콜 → 마지막 콜, 최소 1시간)
  */
 object DayReportCalc {
 
-    /** 이만큼 벌어지면 '기다린 시간'으로 센다 — 20분 (짧은 틈은 다음 콜 준비로 본다) */
+    /** 운행 시간을 안 적은 기록에서, 이만큼 벌어지면 '기다린 시간'으로 센다 — 20분 */
     const val WAIT_GAP_MINUTES = 20L
+
+    /** 지도에서 어느 칸의 좌표인지 — 장부에 저장된 실제 GPS 를 고를 때 쓴다 (v1.1.1) */
+    enum class Slot { FROM, VIA, TO }
 
     /** 리포트 카드에 그대로 들어가는 한 줄 */
     data class Row(
@@ -43,10 +46,19 @@ object DayReportCalc {
         /** 출발 → 도착 (경유가 있으면 사이에) */
         val route: String,
         val gross: Int,
+        /** 팁·경유비 (수수료 떼기 전 총액) — 그날 합계가 아니라 이 콜의 팁 */
+        val tip: Int = 0,
         val net: Int,
         val timeMillis: Long,
-        /** 직전 콜이 끝난 뒤 이 콜까지 기다린 시간(분). 첫 콜은 0 */
+        /** 이 콜의 운행 시간(분) — 0 이면 안 적은 콜 */
+        val durationMinutes: Int = 0,
+        /**
+         * 직전 콜이 끝난 뒤 이 콜까지 기다린 시간(분).
+         * 앞 콜에 운행 시간이 적혀 있을 때만 [waitComputed] 가 true 이고, 그때가 진짜 빈 시간이다.
+         */
         val waitMinutes: Long,
+        /** 이 줄의 대기가 앞 콜의 운행 시간으로 계산된 실제 빈 시간인지 */
+        val waitComputed: Boolean = false,
         /** 지도에 그릴 색 — 번호마다 고정(같은 날 다시 열어도 같은 색) */
         val color: Int,
         val fromPoint: GeoPoint? = null,
@@ -55,6 +67,21 @@ object DayReportCalc {
     ) {
         /** 지도에 이 콜을 그릴 수 있는지 — 출발·도착 중 하나라도 좌표가 있으면 */
         val drawable: Boolean get() = fromPoint != null || toPoint != null
+
+        /** 표의 `운행` 칸 — 적어 둔 시간이 있으면 `41분`, 없으면 `—` */
+        val driveLabel: String
+            get() = if (durationMinutes > 0) BizTime.formatDuration(durationMinutes.toLong()) else "—"
+
+        /**
+         * 표 아래 보조 줄에 붙일 `· 대기 12분` — 앞 콜의 운행 시간으로 계산된 실제 빈 시간만.
+         * 운행 시간이 없는 예전 기록에서는 `null` 이라 시각만 깔끔히 보인다 (v1.1.1).
+         */
+        val waitLabel: String?
+            get() = if (waitComputed && waitMinutes > 0) "대기 " + BizTime.formatDuration(waitMinutes) else null
+
+        /** 금액 칸 아래에 붙일 `+팁 10,000` — 팁이 있는 콜만 (v1.1.1) */
+        val tipLabel: String?
+            get() = if (tip > 0) "+팁 " + String.format(java.util.Locale.KOREA, "%,d", tip) else null
     }
 
     data class Report(
@@ -64,10 +91,20 @@ object DayReportCalc {
         val gross: Int,
         val tips: Int,
         val net: Int,
+        /** 그 영업일 지출 합계 — 오늘 화면과 같은 기준 (v1.1.1) */
+        val expenses: Int = 0,
         /** 첫 콜 → 마지막 콜 (분) */
         val spanMinutes: Long,
-        /** 콜 사이 20분 이상 빈 시간의 합 (분) */
+        /**
+         * 실제 대기 (분).
+         * 운행 시간을 적은 콜이 있으면 `총 운행시간 − (마지막 콜을 뺀) 운행 시간 합계`,
+         * 없으면 예전처럼 콜 사이 20분 이상 빈 시간의 합.
+         */
         val waitMinutes: Long,
+        /** 콜마다 적어 둔 운행 시간의 합 (분) — 안 적은 콜은 0 */
+        val recordedDriveMinutes: Long = 0L,
+        /** 운행 시간을 적은 콜이 하나라도 있는지 — 카드 문구가 이 값으로 갈린다 */
+        val hasDurations: Boolean = false,
         /** 실수익 기준 시간당 수입 */
         val hourlyNet: Int,
         /** 어제와의 차이(총수입 기준). 어제 기록이 없으면 null → 카드에 비교 줄을 그리지 않는다 */
@@ -77,8 +114,52 @@ object DayReportCalc {
     ) {
         val calls: Int get() = rows.size
         val isEmpty: Boolean get() = rows.isEmpty()
-        /** 콜에 매달린 시간 = 총 운행시간 − 대기시간 */
-        val driveMinutes: Long get() = (spanMinutes - waitMinutes).coerceAtLeast(0L)
+
+        /** 총수입 = 총매출 + 팁·경유비 — 오늘 화면·기록 카드의 큰 숫자와 같은 기준 */
+        val income: Int get() = gross + tips
+
+        /** 지출까지 뺀 순수익 — 오늘 화면의 `순수익 − 지출` 과 같은 값 */
+        val takeHome: Int get() = net - expenses
+
+        /**
+         * 카드 위쪽에 보여 주는 **운행 시간** —
+         * 운행 시간을 적은 콜이 있으면 그 합계, 없으면 첫 콜~마지막 콜에서 대기를 뺀 시간.
+         */
+        val driveMinutes: Long
+            get() = if (hasDurations) recordedDriveMinutes else (spanMinutes - waitMinutes).coerceAtLeast(0L)
+
+        /**
+         * 카드의 한 줄 요약.
+         * - 운행 시간을 안 적은 날: `콜 6건 · 운행활동 6시간 55분 · 시간당 21,000원`
+         *   (예전처럼 `대기` 를 같이 적어 `운행 6시간 55분 · 대기 6시간 55분` 이 겹쳐 보이던 문구를 뺐다)
+         * - 적은 콜이 있는 날: `콜 6건 · 총 운행 4시간 12분 · 실제 대기 55분 · 시간당 21,000원`
+         */
+        fun statsLine(): String {
+            val head = "콜 ${calls}건"
+            val pay = "시간당 " + String.format(java.util.Locale.KOREA, "%,d", hourlyNet) + "원"
+            return if (hasDurations) {
+                "$head  ·  총 운행 ${BizTime.formatDuration(recordedDriveMinutes)}" +
+                    "  ·  실제 대기 ${BizTime.formatDuration(waitMinutes)}" +
+                    "  ·  $pay"
+            } else {
+                "$head  ·  운행활동 ${BizTime.formatDuration(spanMinutes)}  ·  $pay"
+            }
+        }
+
+        /**
+         * 금액 아래 보조 줄 — `실수익 274,946원 · 팁 10,000원 · 지출 8,000원`.
+         * 팁·지출이 0 이면 그 항목은 빼고, 숫자는 오늘 화면(총수입·순수익·지출)과 같은 기준이다.
+         */
+        fun incomeLine(): String {
+            val won = { value: Int ->
+                String.format(java.util.Locale.KOREA, "%,d", value) + "원"
+            }
+            val parts = ArrayList<String>(3)
+            parts.add("실수익 " + won(net))
+            if (tips > 0) parts.add("팁 " + won(tips))
+            if (expenses > 0) parts.add("지출 " + won(expenses))
+            return parts.joinToString(" · ")
+        }
 
         /** 어제 비교 줄 — 예) `어제 같은 시각보다 +122,500원` */
         fun deltaLabel(): String? {
@@ -95,6 +176,8 @@ object DayReportCalc {
      * @param yesterday 전날 기록
      * @param compareUntilMillis 오늘을 볼 때 **지금 시각** — 어제도 그 시각까지만 세어 비교한다.
      *   지난 날을 볼 때는 null (어제 하루 전체와 비교)
+     * @param expenses 그 영업일 지출 합계 (앱 화면 보조 줄에 쓴다)
+     * @param coordsOf 장부에 저장된 **실제 GPS 좌표** — 있으면 지명 지오코딩보다 먼저 쓴다 (v1.1.1)
      * @param pointOf 이름 → 좌표 (지도에 그릴 좌표). 없으면 null
      */
     fun build(
@@ -103,6 +186,8 @@ object DayReportCalc {
         yesterday: List<Ride> = emptyList(),
         compareUntilMillis: Long? = null,
         cutoffHour: Int = 12,
+        expenses: Int = 0,
+        coordsOf: ((Ride, Slot) -> GeoPoint?)? = null,
         pointOf: (String) -> GeoPoint? = { null }
     ): Report {
         // 정렬은 '영업일 안에서의 시각' 기준 — 장부는 새벽 콜을 그 영업일 날짜로 저장하기 때문에
@@ -111,16 +196,28 @@ object DayReportCalc {
         val sorted = rides.sortedBy { shiftMinutes(it.timeMillis, cutoffHour) }
         val palette = ReportPalette.COLORS
 
-        var waitTotal = 0L
+        var legacyWaitTotal = 0L
+        var recordedDrive = 0L
+        var driveBeforeLast = 0L
         val rows = ArrayList<Row>(sorted.size)
         var previousMinute = 0L
         sorted.forEachIndexed { index, ride ->
             val minute = shiftMinutes(ride.timeMillis, cutoffHour)
             val gap = if (index == 0) 0L else (minute - previousMinute).coerceAtLeast(0L)
-            if (index > 0 && gap >= WAIT_GAP_MINUTES) waitTotal += gap
-            val fromPoint = ride.fromPlace.takeIf { it.isNotBlank() }?.let(pointOf)
-            val viaPoint = ride.viaPlace.takeIf { it.isNotBlank() }?.let(pointOf)
-            val toPoint = ride.toPlace.takeIf { it.isNotBlank() }?.let(pointOf)
+            // v1.1.1 — 앞 콜에 운행 시간이 적혀 있으면 '앞 콜이 끝난 뒤'부터 빈 시간을 센다.
+            //  적혀 있지 않으면 예전처럼 콜 사이 간격을 그대로 쓴다(표 보조 줄에는 안 보인다).
+            val previousDuration = if (index == 0) 0 else sorted[index - 1].durationMinutes
+            val waitComputed = index > 0 && previousDuration > 0
+            val wait = if (waitComputed) (gap - previousDuration).coerceAtLeast(0L) else gap
+            if (index > 0 && !waitComputed && gap >= WAIT_GAP_MINUTES) legacyWaitTotal += gap
+            recordedDrive += ride.durationMinutes.toLong()
+            if (index < sorted.size - 1) driveBeforeLast += ride.durationMinutes.toLong()
+            val fromPoint = coordsOf?.invoke(ride, Slot.FROM)
+                ?: ride.fromPlace.takeIf { it.isNotBlank() }?.let(pointOf)
+            val viaPoint = coordsOf?.invoke(ride, Slot.VIA)
+                ?: ride.viaPlace.takeIf { it.isNotBlank() }?.let(pointOf)
+            val toPoint = coordsOf?.invoke(ride, Slot.TO)
+                ?: ride.toPlace.takeIf { it.isNotBlank() }?.let(pointOf)
             rows.add(
                 Row(
                     number = index + 1,
@@ -131,9 +228,12 @@ object DayReportCalc {
                     to = ride.toPlace,
                     route = ride.routeLabel,
                     gross = ride.gross,
+                    tip = ride.tip,
                     net = ride.net,
                     timeMillis = ride.timeMillis,
-                    waitMinutes = if (index == 0) 0L else gap,
+                    durationMinutes = ride.durationMinutes,
+                    waitMinutes = if (index == 0) 0L else wait,
+                    waitComputed = waitComputed,
                     color = palette[index % palette.size],
                     fromPoint = fromPoint,
                     toPoint = toPoint,
@@ -147,6 +247,14 @@ object DayReportCalc {
             val first = shiftMinutes(sorted.first().timeMillis, cutoffHour)
             val last = shiftMinutes(sorted.last().timeMillis, cutoffHour)
             (last - first).coerceAtLeast(0L)
+        }
+        // 운행 시간을 적은 콜이 있으면 실제 대기 = 첫 콜~마지막 콜 − (마지막 콜을 뺀) 운행 시간 합계.
+        //  적은 콜이 하나도 없으면 예전처럼 20분 이상 빈 구간의 합이다.
+        val hasDurations = sorted.any { it.durationMinutes > 0 }
+        val waitTotal = if (hasDurations) {
+            (span - driveBeforeLast).coerceAtLeast(0L)
+        } else {
+            legacyWaitTotal
         }
         val gross = sorted.sumOf { it.gross.toLong() }
         val tips = sorted.sumOf { it.tip.toLong() }
@@ -169,8 +277,11 @@ object DayReportCalc {
             gross = gross.toInt(),
             tips = tips.toInt(),
             net = net.toInt(),
+            expenses = expenses.coerceAtLeast(0),
             spanMinutes = span,
             waitMinutes = waitTotal,
+            recordedDriveMinutes = recordedDrive,
+            hasDurations = hasDurations,
             hourlyNet = hourlyNet.toInt(),
             deltaVsYesterday = delta,
             comparedSameClock = compareUntilMillis != null

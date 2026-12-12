@@ -42,8 +42,9 @@ class LedgerRepository(context: Context) {
                 ${LedgerDb.C_SERVICE}, ${LedgerDb.C_PAYMENT}, ${LedgerDb.C_GROSS},
                 ${LedgerDb.C_FEE_PERCENT}, ${LedgerDb.C_FEE_AMOUNT}, ${LedgerDb.C_TIP},
                 ${LedgerDb.C_INSURANCE}, ${LedgerDb.C_FROM}, ${LedgerDb.C_VIA}, ${LedgerDb.C_TO}, ${LedgerDb.C_MEMO},
-                ${LedgerDb.C_SPOT}, ${LedgerDb.C_SETTLED}, ${LedgerDb.C_CREATED}
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ${LedgerDb.C_SPOT}, ${LedgerDb.C_SETTLED}, ${LedgerDb.C_CREATED}, ${LedgerDb.C_DURATION},
+                ${LedgerDb.C_FROM_LAT}, ${LedgerDb.C_FROM_LNG}, ${LedgerDb.C_TO_LAT}, ${LedgerDb.C_TO_LNG}
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """.trimIndent()
         val database = db
         val now = System.currentTimeMillis()
@@ -70,6 +71,11 @@ class LedgerRepository(context: Context) {
                     st.bindString(15, ride.spot)
                     st.bindLong(16, if (ride.settled) 1L else 0L)
                     st.bindLong(17, if (ride.createdAt == 0L) now else ride.createdAt)
+                    st.bindLong(18, ride.durationMinutes.toLong())
+                    bindOrNull(st, 19, ride.fromLat)
+                    bindOrNull(st, 20, ride.fromLng)
+                    bindOrNull(st, 21, ride.toLat)
+                    bindOrNull(st, 22, ride.toLng)
                     st.executeInsert()
                     count++
                 }
@@ -99,6 +105,21 @@ class LedgerRepository(context: Context) {
         put(LedgerDb.C_SPOT, ride.spot)
         put(LedgerDb.C_SETTLED, if (ride.settled) 1 else 0)
         put(LedgerDb.C_CREATED, if (ride.createdAt == 0L) System.currentTimeMillis() else ride.createdAt)
+        // v1.1.1 — 운행 시간(분). 0 이면 안 적은 기록이다 (DB v8)
+        put(LedgerDb.C_DURATION, ride.durationMinutes.coerceAtLeast(0))
+        // 실제 GPS 좌표(자동 콜카드) — 없으면 NULL 로 둔다
+        putOrNull(LedgerDb.C_FROM_LAT, ride.fromLat)
+        putOrNull(LedgerDb.C_FROM_LNG, ride.fromLng)
+        putOrNull(LedgerDb.C_TO_LAT, ride.toLat)
+        putOrNull(LedgerDb.C_TO_LNG, ride.toLng)
+    }
+
+    private fun ContentValues.putOrNull(key: String, value: Double?) {
+        if (value == null) putNull(key) else put(key, value)
+    }
+
+    private fun bindOrNull(st: android.database.sqlite.SQLiteStatement, index: Int, value: Double?) {
+        if (value == null) st.bindNull(index) else st.bindDouble(index, value)
     }
 
     /** 여러 저장을 한 트랜잭션으로 묶는다 — 중간에 실패하면 전부 되돌린다 (중첩 호출 가능) */
@@ -757,8 +778,20 @@ class LedgerRepository(context: Context) {
         memo = getString(getColumnIndexOrThrow(LedgerDb.C_MEMO)),
         spot = getString(getColumnIndexOrThrow(LedgerDb.C_SPOT)),
         settled = getInt(getColumnIndexOrThrow(LedgerDb.C_SETTLED)) == 1,
-        createdAt = getLong(getColumnIndexOrThrow(LedgerDb.C_CREATED))
+        createdAt = getLong(getColumnIndexOrThrow(LedgerDb.C_CREATED)),
+        // v1.1.1 — 운행 시간(분). v7 이하에서 올라온 기록은 0 으로 읽힌다
+        durationMinutes = getInt(getColumnIndexOrThrow(LedgerDb.C_DURATION)),
+        // 실제 GPS 좌표 — 없으면 NULL(0.0 이 아닌 null 로 읽어야 지도가 엉던 자리에 찍지 않는다)
+        fromLat = getDoubleOrNull(LedgerDb.C_FROM_LAT),
+        fromLng = getDoubleOrNull(LedgerDb.C_FROM_LNG),
+        toLat = getDoubleOrNull(LedgerDb.C_TO_LAT),
+        toLng = getDoubleOrNull(LedgerDb.C_TO_LNG)
     )
+
+    private fun Cursor.getDoubleOrNull(column: String): Double? {
+        val index = getColumnIndexOrThrow(column)
+        return if (isNull(index)) null else getDouble(index)
+    }
 
     private fun Cursor.toExpense(): Expense = Expense(
         id = getLong(getColumnIndexOrThrow(LedgerDb.C_ID)),

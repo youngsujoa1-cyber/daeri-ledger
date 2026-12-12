@@ -23,6 +23,9 @@ import com.youngsu.daeriledger.databinding.ActivityWatchAppsBinding
 import com.youngsu.daeriledger.databinding.ItemWatchAppBinding
 import com.youngsu.daeriledger.databinding.ItemWatchHeaderBinding
 import com.youngsu.daeriledger.settings.AppSettings
+import com.youngsu.daeriledger.ui.StickerSetup
+import com.youngsu.daeriledger.ui.StickerToggle
+import com.youngsu.daeriledger.util.toast
 
 /**
  * **스티커 앱 고르기** — 화면에 플로팅 아이콘으로 띄울 앱을 고른다.
@@ -34,9 +37,32 @@ import com.youngsu.daeriledger.settings.AppSettings
  * - `[추가]`/`[제거]` 는 `stickerApps` 만 바꾼다 — 콜 감지와는 무관하다
  * - 대리장부 가족 앱(`com.youngsu.*`)은 목록에 올리지 않는다 (스티커로도 띄우지 않는다)
  *
+ * **v1.1.1 — 처음 켜는 안내 모드.** 홈 칩·설정에서 스티커를 처음 켜면 이 화면이 안내 모드로 열린다
+ * ([EXTRA_ONBOARDING]). 그때는 아래에 `스티커 켜기 · N개` 단추가 생기고, 고른 앱이 하나라도 있으면
+ * 단추 하나로 스티커가 켜지고 화면이 닫힌다 — 다시 설정으로 돌아가 한 번 더 누를 필요가 없다.
+ *
  * 개인 테스트 APK 라서 `QUERY_ALL_PACKAGES` 로 설치된 앱 전체를 볼 수 있다.
  */
 class WatchAppsActivity : AppCompatActivity() {
+
+    companion object {
+        private const val TYPE_HEADER = 0
+        private const val TYPE_APP = 1
+
+        /** 처음 켜는 안내 모드로 열기 — 고르고 `스티커 켜기` 단추로 바로 켠다 (v1.1.1) */
+        private const val EXTRA_ONBOARDING = "sticker_onboarding"
+
+        /** 스티커 앱 고르기 — `FloatingIconService` 가 이 목록(`stickerApps`)만 본다 */
+        fun stickerIntent(context: android.content.Context): Intent =
+            Intent(context, WatchAppsActivity::class.java)
+
+        /** 처음 켜는 안내 모드 — 원하는 앱만 고르고 바로 스티커를 켠다 */
+        fun onboardingIntent(context: android.content.Context): Intent =
+            stickerIntent(context).putExtra(EXTRA_ONBOARDING, true)
+
+        /** 예전 이름 — 이제 스티커 앱 고르기 하나뿐이라 같은 화면을 연다 */
+        fun intent(context: android.content.Context): Intent = stickerIntent(context)
+    }
 
     private lateinit var binding: ActivityWatchAppsBinding
     private lateinit var settings: AppSettings
@@ -46,6 +72,9 @@ class WatchAppsActivity : AppCompatActivity() {
     )
 
     private var allApps: List<InstalledApp> = emptyList()
+
+    /** 처음 켜는 안내 모드인지 — 아래 `스티커 켜기` 단추를 보여 준다 (v1.1.1) */
+    private var onboarding = false
 
     /** 설치된 앱 하나 — 아이콘은 그릴 때 읽는다 (목록이 커도 느려지지 않게) */
     data class InstalledApp(
@@ -73,8 +102,15 @@ class WatchAppsActivity : AppCompatActivity() {
         }
 
         settings = AppSettings.get(this)
+        onboarding = intent.getBooleanExtra(EXTRA_ONBOARDING, false)
         binding.screenTitle.text = "스티커 앱 고르기"
-        binding.screenSubtitle.text = "화면에 띄울 앱을 고르세요 · 콜 감지와 따로예요"
+        binding.screenSubtitle.text = if (onboarding) {
+            "띄울 앱을 고르고 아래 `스티커 켜기` 를 누르세요 · 콜 감지와 따로예요"
+        } else {
+            "화면에 띄울 앱을 고르세요 · 콜 감지와 따로예요"
+        }
+        binding.onboardingButton.visibility = if (onboarding) View.VISIBLE else View.GONE
+        binding.onboardingButton.setOnClickListener { finishOnboarding() }
 
         binding.appsRecycler.layoutManager = LinearLayoutManager(this)
         binding.appsRecycler.adapter = adapter
@@ -123,6 +159,20 @@ class WatchAppsActivity : AppCompatActivity() {
         return apps.sortedWith(compareBy({ it.system }, { it.label }))
     }
 
+    /**
+     * 처음 켜는 안내 모드의 `스티커 켜기` — 고른 앱으로 스티커를 바로 켜고 화면을 닫는다 (v1.1.1).
+     * `다른 앱 위에 표시` 권한이 없으면 그 설정 화면을 열어 두고 닫는다 — 허용하고 돌아오면 스티커가 뜬다.
+     */
+    private fun finishOnboarding() {
+        if (!StickerSetup.canTurnOn(settings.stickerApps.size)) {
+            toast("스티커로 띄울 앱을 하나 이상 골라 주세요")
+            return
+        }
+        StickerToggle.enable(this, settings)
+        setResult(RESULT_OK)
+        finish()
+    }
+
     private fun add(app: InstalledApp) {
         settings.stickerApps = settings.stickerApps + app.packageName
         refresh()
@@ -147,6 +197,12 @@ class WatchAppsActivity : AppCompatActivity() {
         val others = installed.filterNot { settings.isStickerApp(it.packageName, it.label) }
 
         binding.summaryText.text = "스티커 앱 ${selected.size}개 · 전체 ${installed.size}개"
+        if (onboarding) {
+            val picked = settings.stickerApps.size
+            binding.onboardingButton.text = StickerSetup.confirmLabel(picked)
+            binding.onboardingButton.isEnabled = StickerSetup.canTurnOn(picked)
+            binding.onboardingButton.alpha = if (StickerSetup.canTurnOn(picked)) 1f else 0.5f
+        }
         adapter.submit(selected, others)
     }
 
@@ -226,17 +282,5 @@ class WatchAppsActivity : AppCompatActivity() {
 
         private fun iconFor(context: android.content.Context, packageName: String): Drawable? =
             runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
-    }
-
-    companion object {
-        private const val TYPE_HEADER = 0
-        private const val TYPE_APP = 1
-
-        /** 스티커 앱 고르기 — `FloatingIconService` 가 이 목록(`stickerApps`)만 본다 */
-        fun stickerIntent(context: android.content.Context): Intent =
-            Intent(context, WatchAppsActivity::class.java)
-
-        /** 예전 이름 — 이제 스티커 앱 고르기 하나뿐이라 같은 화면을 연다 */
-        fun intent(context: android.content.Context): Intent = stickerIntent(context)
     }
 }

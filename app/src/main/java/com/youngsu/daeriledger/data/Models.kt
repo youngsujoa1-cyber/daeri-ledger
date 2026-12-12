@@ -166,12 +166,38 @@ data class Ride(
     val memo: String = "",
     val spot: String = "",
     val settled: Boolean = true,
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    /**
+     * 운행에 걸린 시간(분) — 0 이면 안 적은 것 (v1.1.1 · DB v8).
+     *
+     * 하루 운행 리포트가 `운행 41분 · 대기 12분` 처럼 콜마다 쓴 시간과 기다린 시간을
+     * 나눠 보여 주려면 필요하다. 예전 기록은 0 으로 남고, 그때는 리포트가 예전처럼
+     * 첫 콜~마지막 콜 사이 간격만으로 대기를 센다.
+     */
+    val durationMinutes: Int = 0,
+    /**
+     * **실제 GPS 좌표** — 자동 콜카드가 배차·완료 시점의 마지막 위치를 남긴 것 (v1.1.1 · DB v8).
+     * 있으면 리포트 지도가 지오코딩 없이 그 자리에 정확히 찍힌다. 모르면 null.
+     */
+    val fromLat: Double? = null,
+    val fromLng: Double? = null,
+    val toLat: Double? = null,
+    val toLng: Double? = null
 ) {
+    /** 출발지 GPS 가 있으면 그 좌표 */
+    val fromGps: Pair<Double, Double>?
+        get() = if (fromLat != null && fromLng != null) fromLat to fromLng else null
+
+    /** 도착지 GPS 가 있으면 그 좌표 */
+    val toGps: Pair<Double, Double>?
+        get() = if (toLat != null && toLng != null) toLat to toLng else null
     val total: Int get() = gross + tip
     val net: Int get() = total - feeAmount - insuranceAmount
     val platformLabel: String get() = Platforms.label(platformId)
     val isUnpaid: Boolean get() = payment == PaymentType.UNPAID && !settled
+    /** 운행 시간을 적어 둔 콜인지 — 리포트 표에 `41분` 과 `—` 를 가르는 기준 */
+    val hasDuration: Boolean get() = durationMinutes > 0
+
     /** 경로 — 적어 둔 곳만 순서대로. 경유가 있으면 출발 → 경유 → 도착 */
     val routeLabel: String
         get() = listOf(fromPlace, viaPlace, toPlace)

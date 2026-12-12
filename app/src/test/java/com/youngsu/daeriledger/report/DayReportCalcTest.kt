@@ -5,6 +5,7 @@ import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.ServiceType
 import com.youngsu.daeriledger.util.BizTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -29,11 +30,14 @@ class DayReportCalcTest {
         gross: Int,
         net: Int = gross,
         tip: Int = 0,
+        duration: Int = 0,
         platform: String = "kakao",
         from: String = "사우동",
         via: String = "",
         to: String = "야탑동",
-        onDay: LocalDate = day
+        onDay: LocalDate = day,
+        fromGps: Pair<Double, Double>? = null,
+        toGps: Pair<Double, Double>? = null
     ) = Ride(
         businessDay = onDay,
         timeMillis = BizTime.millisOf(onDay, at),
@@ -48,7 +52,12 @@ class DayReportCalcTest {
         fromPlace = from,
         viaPlace = via,
         toPlace = to,
-        createdAt = 0L
+        createdAt = 0L,
+        durationMinutes = duration,
+        fromLat = fromGps?.first,
+        fromLng = fromGps?.second,
+        toLat = toGps?.first,
+        toLng = toGps?.second
     )
 
     @Test
@@ -269,6 +278,147 @@ class DayReportCalcTest {
         val report = DayReportCalc.build(day, listOf(ride(LocalTime.of(19, 5), 28_000)))
         assertEquals(1, report.calls)
         assertTrue(!report.rows[0].drawable)
+    }
+
+    @Test
+    fun `운행 시간을 적은 콜이 있으면 대기는 앞 콜이 끝난 뒤부터 센다`() {
+        // 19:00 콜 41분 → 19:41 종료, 19:50 다음 콜 → 9분 대기 (19:41~19:50)
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(LocalTime.of(19, 0), 28_000, duration = 41),
+                ride(LocalTime.of(19, 50), 39_200, duration = 40),
+                ride(LocalTime.of(20, 45), 40_000, duration = 30)
+            )
+        )
+        assertTrue(report.hasDurations)
+        assertEquals(111L, report.recordedDriveMinutes)
+        assertEquals(111L, report.driveMinutes)
+        // 첫 콜 19:00 → 마지막 콜 20:45 = 105분, 마지막 콜을 뺀 운행 81분 → 실제 대기 24분 (9 + 15)
+        assertEquals(105L, report.spanMinutes)
+        assertEquals(24L, report.waitMinutes)
+        assertNull(report.rows.first().waitLabel)
+        assertEquals("대기 9분", report.rows[1].waitLabel)
+        assertEquals("대기 15분", report.rows[2].waitLabel)
+    }
+
+    @Test
+    fun `운행 시간이 없으면 예전처럼 콜 사이 간격으로 대기를 세고 보조 줄은 비운다`() {
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(LocalTime.of(19, 5), 28_000),
+                ride(LocalTime.of(19, 46), 39_200),
+                ride(LocalTime.of(21, 10), 24_800)
+            )
+        )
+        assertFalse(report.hasDurations)
+        assertEquals(0L, report.recordedDriveMinutes)
+        assertEquals(125L, report.waitMinutes)
+        assertNull(report.rows[1].waitLabel)
+        assertEquals("2시간 5분", BizTime.formatDuration(report.waitMinutes))
+    }
+
+    @Test
+    fun `표의 운행 칸은 적은 콜만 분으로 보여 주고 아니면 -`() {
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(LocalTime.of(19, 5), 28_000, duration = 41),
+                ride(LocalTime.of(19, 50), 30_000)
+            )
+        )
+        assertEquals("41분", report.rows[0].driveLabel)
+        assertEquals("—", report.rows[1].driveLabel)
+        assertEquals(41L, report.recordedDriveMinutes)
+    }
+
+    @Test
+    fun `상단 요약 줄은 운행 시간이 없으면 대기를 빼고 운행활동으로 적는다`() {
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(LocalTime.of(19, 5), 28_000),
+                ride(LocalTime.of(21, 10), 24_800)
+            )
+        )
+        val line = report.statsLine()
+        assertTrue(line, line.contains("운행활동 2시간 5분"))
+        assertTrue(line, !line.contains("대기"))
+    }
+
+    @Test
+    fun `운행 시간이 있으면 총 운행과 실제 대기를 따로 적는다`() {
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(LocalTime.of(19, 5), 28_000, duration = 60),
+                ride(LocalTime.of(20, 30), 24_800, duration = 30)
+            )
+        )
+        val line = report.statsLine()
+        assertTrue(line, line.contains("총 운행 1시간 30분"))
+        assertTrue(line, line.contains("실제 대기 25분"))
+    }
+
+    @Test
+    fun `총수입은 팁을 포함하고 팁 줄이 따로 보인다`() {
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(LocalTime.of(19, 5), 50_000, net = 46_000, tip = 10_000),
+                ride(LocalTime.of(20, 5), 30_000, net = 24_000)
+            )
+        )
+        // 오늘 화면과 같은 기준 — 큰 숫자는 총매출 + 팁
+        assertEquals(90_000, report.income)
+        assertEquals(10_000, report.tips)
+        assertEquals("실수익 80,000원 · 팁 10,000원", report.incomeLine())
+        // 표의 금액은 총매출, 팁은 아래 줄에 따로
+        assertEquals(50_000, report.rows[0].gross)
+        assertEquals("+팁 10,000", report.rows[0].tipLabel)
+        assertNull(report.rows[1].tipLabel)
+    }
+
+    @Test
+    fun `지출이 있으면 보조 줄에 지출까지 적고 순수익에서 뺀다`() {
+        val report = DayReportCalc.build(
+            day,
+            listOf(ride(LocalTime.of(19, 5), 50_000, net = 46_000, tip = 10_000)),
+            expenses = 8_000
+        )
+        assertEquals(8_000, report.expenses)
+        assertEquals(56_000, report.net)
+        assertEquals(48_000, report.takeHome)
+        assertEquals("실수익 56,000원 · 팁 10,000원 · 지출 8,000원", report.incomeLine())
+    }
+
+    @Test
+    fun `장부에 저장된 GPS 는 지명 지오코딩보다 먼저 쓴다`() {
+        val asked = ArrayList<String>()
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(
+                    LocalTime.of(19, 5), 28_000,
+                    fromGps = 37.4520 to 126.9900,
+                    toGps = 37.4113 to 127.1280
+                ),
+                ride(LocalTime.of(20, 0), 20_000, from = "모란", to = "정자동")
+            ),
+            coordsOf = { r, slot ->
+                when (slot) {
+                    DayReportCalc.Slot.FROM -> r.fromGps?.let { GeoPoint(it.first, it.second) }
+                    DayReportCalc.Slot.TO -> r.toGps?.let { GeoPoint(it.first, it.second) }
+                    DayReportCalc.Slot.VIA -> null
+                }
+            },
+            pointOf = { name -> asked.add(name); null }
+        )
+        assertEquals(37.4520, report.rows[0].fromPoint!!.lat, 0.00001)
+        assertEquals(127.1280, report.rows[0].toPoint!!.lng, 0.00001)
+        // GPS 가 없는 콜만 지명으로 찾는다
+        assertEquals(listOf("모란", "정자동"), asked)
     }
 
     @Test
