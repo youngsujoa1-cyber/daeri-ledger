@@ -789,6 +789,20 @@ object CallScreenParser {
             // v1.1.1 — 요금 0 콜은 **배차·운행 중 상태일 때만** 살린다 (법인 후불 `0원`).
             //  떴던 콜·오더 목록·예약 콜의 `0원` 은 가짜 콜이 되므로 그대로 거른다.
             if (amount <= 0 && !finalStatus.isDriven) return@forEach
+            // v1.1.3 — 요금 0 콜은 **내가 잡은 콜을 그리는 자리에서 읽혔을 때만** 살린다.
+            //  오더 목록·일반 화면의 `0원` 카드가 배차·운행 단어와 섞여 `ASSIGNED` 로 잡히면
+            //  장부에 `가남읍 → 금당리천우한우가실분 0원` 같은 가짜 콜이 들어간다 (실기기 제보 `52594`).
+            if (amount <= 0 &&
+                !isZeroFareAssignedCall(
+                    draft = draft,
+                    window = window,
+                    lines = lines,
+                    statusText = statusText,
+                    orderListScreen = orderListScreen,
+                    tabbedDetailCard = tabbedDetailCard,
+                    singleCard = drafts.size == 1
+                )
+            ) return@forEach
             // v1.1.1 — **예약 날짜가 오늘(어제 야간 포함)이 아닌 예약콜**은 `잡은 콜`·자동 등록에서 뺀다.
             //  `떴던 콜` 목록에는 남길 수 있다 (예약 시각 배지를 보여 주기 위해).
             if (finalStatus.isDriven && reservedOnOtherDay(draft.ownLines.ifEmpty { window })) return@forEach
@@ -811,6 +825,72 @@ object CallScreenParser {
             )
         }
         return out
+    }
+
+    /**
+     * **요금 0 콜을 법인 후불 콜로 살릴지** (v1.1.3 — 실기기 제보 2026-12-12 `52594`).
+     *
+     * v1.1.1 은 `amount <= 0` 이어도 상태가 `배차`·`운행 중` 이면 살렸다. 그런데 콜마너 오더 목록·
+     * 일반 화면은 잡은 콜 단추(`고객전화`·`출도경로`·`운행 중`)를 함께 그려, **대기 콜의 `0원` 카드**가
+     * `ASSIGNED` 로 올라가 장부에 자동 등록됐다 (`가남읍 → 금당리천우한우가실분 0원`, 17:00).
+     * 그래서 요금 0 은 **내가 잡은 콜을 그리는 자리**(배차 표 행·실시간 배차 상세 창·콜마너 배차 상세·
+     * 접수 상세·탭 상세)에서 읽혔고, 같은 글자에 `0원`·`후불`·`법인` 표시나 배차 상태가 있을 때만 콜로 본다.
+     * (요금이 있는 콜은 이 조건을 받지 않는다 — 지금까지 규칙 그대로다.)
+     */
+    private fun isZeroFareAssignedCall(
+        draft: Draft,
+        window: List<String>,
+        lines: List<String>,
+        statusText: List<String>,
+        orderListScreen: Boolean,
+        tabbedDetailCard: Boolean,
+        singleCard: Boolean
+    ): Boolean {
+        // 1) 오더(대기) 목록 화면·대기 단추(`수락`·`받기`·`거부오더`·`자동배차`)가 있는 화면은 절대 아니다
+        if (orderListScreen) return false
+        if (hasWaitingMarker(statusText)) return false
+        // 2) 내가 잡은 콜을 그리는 자리에서 읽혔을 때만
+        //   표 행·실시간 배차 상세 창·접수 상세·탭 상세·**한 건짜리 배차 상세 화면**·**칸 이름표로 읽은 카드**
+        //   (카카오T `출발 정자동 / 도착 역삼역 / 배차완료` 처럼 요금이 아직 0 인 법인콜 — v1.0.51 보호)
+        val labeledSeat = singleCard &&
+            window.any { clean(it) in FROM_LABELS } && window.any { clean(it) in TO_LABELS }
+        val fromAssignedSeat = draft.assignedTable || draft.liveDetail ||
+            isAcceptedDetail(statusText) || isSejongDetail(statusText) || tabbedDetailCard ||
+            (singleCard && isDispatchDetailScreen(lines)) || labeledSeat
+        if (!fromAssignedSeat) return false
+        // 3) `0원`·`후불`·`법인` 표시나 배차·운행 중 상태가 함께 보여야 한다
+        //   (배차 표 행은 [tableStatus] 가 이미 배차·완료·취소를 가려 준다 — 요금을 못 읽은 행도 살린다)
+        return draft.assignedTable || hasZeroFareMark(statusText) ||
+            hasWord(statusText, ASSIGNED_WORDS) || hasWord(statusText, DETAIL_WORDS)
+    }
+
+    /**
+     * **콜마너 배차 상세 화면의 머리 칸** (v1.1.3) — `지사명`·`고객명`·`적요`·`경로거리`·`배차 취소`.
+     *
+     * 콜마너 상세는 이 칸들을 늘 그리지만 오더 목록(`잔액`·`전체 ~ 조회`·`최신`)에는 없다.
+     * 요금 줄을 접근성이 읽지 못해 금액이 0 으로 비는 상세 화면(실기기 2026-12-06 13:08)을
+     * 오더 목록의 0원 카드와 가른다.
+     */
+    private fun isDispatchDetailScreen(lines: List<String>): Boolean =
+        lines.any { line ->
+            val text = clean(line)
+            DISPATCH_DETAIL_MARKS.any { text.contains(it) }
+        }
+
+    /** 콜마너 배차 상세에만 있는 칸·단추 이름 */
+    private val DISPATCH_DETAIL_MARKS = listOf(
+        "지사명", "고객명", "적요", "경로거리", "경로 거리", "배차 취소", "배차취소"
+    )
+
+    /**
+     * **요금 0 을 법인 후불로 밝히는 표시** (v1.1.3) — `요금 0원`·`현금 0원`·`예상 후불요금 : 0원`·`후불`·`법인`.
+     * 요금 칸이 숫자 하나 `0` 으로만 오는 표 행(`출발지 | 도착지 | 요금` 아래 `0`)도 0원 표시다.
+     */
+    private fun hasZeroFareMark(texts: List<String>): Boolean = texts.any { line ->
+        val text = compact(line)
+        if (text.isEmpty()) return@any false
+        text.contains("0원") || text.contains("후불") || text.contains("법인") ||
+            text == "0" || text.endsWith("요금0") || text.endsWith(":0")
     }
 
     /**
@@ -3178,7 +3258,13 @@ object CallScreenParser {
         // v1.0.74 — 콜마너 배차 상세의 **거리 칸 이름** (실기기 2026-12-09 21:15)
         //  `경로거리 : 20.6km (예상소요시간 : 22분)` 이 도착지로 읽혀 `청담동 → 경로거리` 가짜 콜이 됐다.
         //  [isDistanceLabelLine] 이 줄 앞머리에서 막고, 여기서는 줄 가운데에 섞여 와도 막는다.
-        "경로거리", "경로 거리"
+        "경로거리", "경로 거리",
+        // v1.1.3 — **야간 메시지 수신 설정·안내 문구** (실기기 제보 2026-12-12 `52594`)
+        //  로지의 `PM 09: → AM 08:00 메시지 수신` 안내가 `PM 09:` → `AM 08:00 메시지 수신`
+        //  0원 배차 콜로 읽혀 하루 리포트에 `콜 3건` 중 한 건으로 들어갔다.
+        //  `메시지 수신`·`수신거부` 같은 설정 글자는 어떤 모양(줄·화살표·표)으로 와도 장소가 아니다.
+        "메시지 수신", "메시지수신", "수신거부", "수신 거부", "수신 설정", "수신설정",
+        "야간 알림", "야간알림"
     )
 
     /**
@@ -3313,6 +3399,18 @@ object CallScreenParser {
         }
     }
 
+    /**
+     * **시각 표기만 있는 칸 — 장소가 아니다** (v1.1.3 — 실기기 제보 `52594`).
+     *
+     * 로지의 야간 메시지 수신 안내 `PM 09: → AM 08:00 메시지 수신` 이 출발지 `PM 09:` ·
+     * 도착지 `AM 08:00 메시지 수신` 으로 읽혔다. 시각은 지명이 아니므로 어떤 앱에서 와도 장소로 쓰지 않는다.
+     * (`PM마트`·`오전동` 처럼 시각 표기 뒤에 글자가 붙은 지명은 그대로 둔다 — 숫자로 시작해야 걸린다.)
+     */
+    private val TIME_ONLY_TEXT = Regex(
+        """^(?:AM|PM|오전|오후)\s*\d{1,2}(?::\d{1,2}|시)?\s*(?:부터|까지)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
     /** 사람이 읽는 장소처럼 보이는지 — 숫자·금액·상태 낱말·UI 이름표만 있는 줄은 장소가 아니다 */
     private fun isPlaceLike(text: String): Boolean {
         if (text.length < 2 || text.length > 40) return false
@@ -3320,6 +3418,8 @@ object CallScreenParser {
         if (isSentenceLike(text)) return false
         // 거리·소요시간 이름표(`경로거리 : 9.3km` · `예상소요시간 : 22분`)는 장소가 아니다 (v1.0.74)
         if (isDistanceLabelLine(text)) return false
+        // 시각 표기만 있는 칸(`PM 09:` · `AM 08:00` · `오후 8시`)은 장소가 아니다 (v1.1.3)
+        if (TIME_ONLY_TEXT.matches(text.trim())) return false
         // `K` 로 줄여 쓴 요금 표기(`50K` · `4.5K` · `현금35K`)도 장소가 아니다 (v1.0.74)
         if (FARE_K_TOKEN.matches(text)) return false
         if (text in ALL_LABELS) return false

@@ -3436,4 +3436,132 @@ class CallScreenParserTest {
         assertEquals(PaymentType.CARD, call.payment)
         assertEquals(CallStatus.ASSIGNED, call.status)
     }
+
+    // ============================================================ v1.1.3 — 가짜 0원 콜 차단
+    // 실기기 제보 2026-12-12 17:07 (`52594`) — 하루 리포트에 0원 콜 두 건이 끼었다.
+    //  · `PM 09: → AM 08:00 메시지 수신` (로지, 17:07) — 로지의 야간 메시지 수신 안내 문구
+    //  · `가남읍 → 금당리천우한우가실분` (콜마너, 17:00) — 오더 목록의 대기 콜
+
+    @Test
+    fun `v1_1_3 - 로지 메시지 수신 안내 문구는 0원 콜이 아니다`() {
+        // 제보 화면 그대로 — 야간 메시지 수신 설정 안내가 `PM 09: → AM 08:00 메시지 수신` 으로 읽혔다
+        val reported = listOf("로지D1", "배차", "PM 09: → AM 08:00 메시지 수신", "0원", "운행 중")
+        assertTrue(
+            "메시지 수신 안내를 콜로 잡았어요: ${CallScreenParser.parseAll(reported).joinToString { it.routeLabel }}",
+            CallScreenParser.parseAll(reported).isEmpty()
+        )
+        assertNull(CallScreenParser.parse(reported))
+
+        // 시각 표기(AM/PM·오전/오후 + 숫자)만 있는 칸은 장소가 아니다 — 요금이 있어도 마찬가지다
+        listOf(
+            "PM 09:", "AM 08:00", "PM 09:00", "AM 8", "오전 9:", "오후 8:00", "오후 8시",
+            "PM 09:30", "am 07", "pm 11:59"
+        ).forEach { time ->
+            assertNull("$time 은 장소가 아니에요", CallScreenParser.parse(listOf("$time → 정자동", "45,000원", "운행 중")))
+            assertNull("$time 은 장소가 아니에요", CallScreenParser.parse(listOf("정자동 → $time", "45,000원", "운행 중")))
+        }
+
+        // 수신 설정·안내 낱말이 섞인 칸도 장소가 아니다
+        listOf(
+            "AM 08:00 메시지 수신", "메시지 수신", "메시지수신", "수신거부", "수신 설정",
+            "수신설정", "야간알림", "야간 알림"
+        ).forEach { noise ->
+            assertNull("$noise 는 장소가 아니에요", CallScreenParser.parse(listOf("$noise → 정자동", "45,000원", "운행 중")))
+            assertNull("$noise 는 장소가 아니에요", CallScreenParser.parse(listOf("정자동 → $noise", "45,000원", "운행 중")))
+        }
+
+        // 진짜 콜은 그대로다 (`PM`·`수신` 이 들어간 지명을 막지 않는다)
+        val real = CallScreenParser.parse(listOf("로지D1", "PM마트 → 정자동", "45,000원", "운행 중"))
+        assertNotNull(real)
+        assertEquals("PM마트", real!!.fromPlace)
+        assertEquals(45_000, real.amount)
+    }
+
+    @Test
+    fun `v1_1_3 - 콜마너 오더 목록의 0원 카드는 배차 단어가 섞여도 잡지 않는다`() {
+        // 제보 화면 — 대기 오더(가남읍 → 금당리천우한우가실분) 카드가 아래 단추 `고객전화`·`운행 중`
+        //  글자와 함께 화면에 있어 `0원` 배차 콜로 장부에 자동 등록됐다.
+        listOf(
+            listOf(
+                "콜마너",
+                "위치 : 경기 용인시 수지구 풍덕천동  잔액 : 165,000원",
+                "전체", "~", "조회",
+                "가남읍 → 금당리천우한우가실분",
+                "요금 0",
+                "고객전화"
+            ),
+            listOf(
+                "콜마너",
+                "위치 : 경기 용인시 수지구 풍덕천동  잔액 : 165,000원",
+                "가남읍 → 금당리천우한우가실분",
+                "0원",
+                "운행 중"
+            ),
+            listOf(
+                "콜마너",
+                "가남읍 → 금당리천우한우가실분",
+                "요금 0원",
+                "출도경로"
+            ),
+            // 오더 목록(대기 콜) 화면의 0원은 표 행으로 읽혀도 잡지 않는다
+            listOf(
+                "콜마너",
+                "탐색",
+                "출발지", "도착지", "요금",
+                "가남읍", "금당리천우한우가실분", "0",
+                "운행 중"
+            )
+        ).forEach { screen ->
+            val dump = CallScreenParser.parseAll(screen).joinToString { "${it.routeLabel}=${it.amount}/${it.status.id}" }
+            assertTrue("오더 목록의 0원 카드를 잡았어요: $dump", CallScreenParser.parseAll(screen).isEmpty())
+            assertNull("오더 목록의 0원 카드를 잡았어요: $dump", CallScreenParser.parse(screen))
+        }
+    }
+
+    @Test
+    fun `v1_1_3 - 법인 후불 0원 콜은 잡은 콜 자리에서만 살린다`() {
+        // 로지 배차 탭 표 행 (v1.1.1 보호) — 표에 `0` + `운행 시작`
+        val roji = CallScreenParser.parse(
+            listOf("배차", "출발지", "도착지", "요금", "수지구청역", "송파동남로18", "0", "운행 시작")
+        )
+        assertNotNull("로지 배차 표의 0원 법인 콜을 놓쳤어요", roji)
+        assertEquals(CallStatus.ASSIGNED, roji!!.status)
+        assertEquals(0, roji.amount)
+
+        // 콜마너 배차 상세 (v1.0.66 보호) — `요금 0원` · `현금 0원` · `예상 후불요금 : 0원`
+        val callmaner = CallScreenParser.parseAll(callmanerDetailScreen(listOf("0원")).replaceAmountWithZero())
+        val dump = callmaner.joinToString { "${it.routeLabel}=${it.amount}/${it.status.id}/${it.payment}" }
+        assertEquals("콜마너 상세의 0원 법인 콜은 한 건이어야 해요: $dump", 1, callmaner.size)
+        assertEquals(0, callmaner.first().amount)
+        assertEquals(CallStatus.ASSIGNED, callmaner.first().status)
+
+        // 실시간 배차 상세 (배차·운행 중 단추) + 0원 → 살린다
+        val live = CallScreenParser.parseAll(
+            listOf(
+                "콜마너", "출발지", "즉후)분당금곡동", "도착지", "서울 강남구 개포동",
+                "요금", "0원", "현금", "0원", "예상 후불요금 : 0원",
+                "운행 상태", "운행시작 >", "고객전화", "배차 취소", "출도"
+            )
+        )
+        assertEquals("실시간 배차 상세의 0원 콜은 한 건이어야 해요: ${live.map { it.routeLabel }}", 1, live.size)
+        assertEquals(CallStatus.ASSIGNED, live.first().status)
+        assertEquals(0, live.first().amount)
+
+        // 금액이 있는 콜은 지금까지처럼 그대로 잡는다 (요금 0 조건이 다른 콜을 건드리지 않는다)
+        val paid = CallScreenParser.parse(
+            listOf("콜마너", "가남읍 → 금당리천우한우가실분", "90,000원", "운행 중")
+        )
+        assertNotNull(paid)
+        assertEquals(90_000, paid!!.amount)
+    }
+
+    /** 콜마너 상세 화면의 요금을 0원으로 바꾼 사본 — 법인 후불 `0원` 콜 재현 */
+    private fun List<String>.replaceAmountWithZero(): List<String> = map { line ->
+        when {
+            line.startsWith("40,000원") -> "0원"
+            line.startsWith("합계") -> "합계 : 0원"
+            line.startsWith("예상 후불요금") -> "예상 후불요금 : 0원"
+            else -> line
+        }
+    }
 }

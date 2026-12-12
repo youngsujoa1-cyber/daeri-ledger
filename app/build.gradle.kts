@@ -54,13 +54,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.2 — 동선 지도 열림/확대가 빨라짐(계산된 리포트 재사용·상위 타일로 먼저 채우기),
-        //  공유 글에 대리장부 내려받기 링크
+        // 대리장부 v1.1.3 — 요금 0 가짜 콜 차단(로지 `PM 09: → AM 08:00 메시지 수신` 안내,
+        //  콜마너 오더 목록의 `0원` 카드), 법인 후불 0원은 잡은 콜 자리에서만 살림
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 43
-        versionName = "1.1.2"
+        versionCode = 44
+        versionName = "1.1.3"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
