@@ -31,6 +31,8 @@ captures/
 __pycache__/
 *.pyc
 
-# JVM crash / replay logs
+# JVM 크래시 로그와 테스트·빌드 중 생기는 임시 폴더
 hs_err_pid*.log
 replay_pid*.log
+.test-tmp/
+.robolectric/

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 미니 아이콘의 새 콜 숫자 배지 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#E03A3A" />
+    <stroke
+        android:width="1.5dp"
+        android:color="#FF0B0F15" />
+</shape>

@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 오늘 탭 위쪽 `떴던 콜 / 잡은 콜` 배너 — 가로 반반 두 칸 (v1.0.50)
+     왼쪽 `떴던 콜 N건` → 떴던 콜 탭, 오른쪽 `잡은 콜 M건` → 잡은 콜 탭으로 바로 연다. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginHorizontal="18dp"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/bannerDroppedCard"
+        style="@style/Widget.Daeri.Card"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackground"
+        app:cardCornerRadius="16dp"
+        app:strokeColor="@color/accent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="11dp">
+
+            <TextView
+                android:id="@+id/droppedTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="떴던 콜 0건"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <com.youngsu.daeriledger.ui.widget.RouteRowLayout
+                android:id="@+id/droppedRouteRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                app:routeArrowColor="@color/text_tertiary"
+                app:routeGap="3dp"
+                app:routeTextBold="false"
+                app:routeTextColor="@color/text_secondary"
+                app:routeTextSize="11sp" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <Space
+        android:layout_width="8dp"
+        android:layout_height="1dp" />
+
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/bannerDrivenCard"
+        style="@style/Widget.Daeri.Card"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackground"
+        app:cardCornerRadius="16dp"
+        app:strokeColor="@color/profit">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="11dp">
+
+            <TextView
+                android:id="@+id/drivenTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="잡은 콜 0건"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <com.youngsu.daeriledger.ui.widget.RouteRowLayout
+                android:id="@+id/drivenRouteRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                app:routeArrowColor="@color/text_tertiary"
+                app:routeGap="3dp"
+                app:routeTextBold="false"
+                app:routeTextColor="@color/text_secondary"
+                app:routeTextSize="11sp" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+</LinearLayout>

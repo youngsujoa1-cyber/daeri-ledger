@@ -51,17 +51,17 @@
             android:layout_weight="1"
             android:orientation="vertical">
 
-            <!-- 윗줄 = 경로(어디서 어디로). 이 카드에서 제일 중요한 정보 -->
-            <TextView
-                android:id="@+id/routeText"
+            <!-- 윗줄 = 경로(어디서 어디로). 이 카드에서 제일 중요한 정보
+                 출발지가 길어도 도착지가 사라지지 않게 지명마다 칸을 나눠 긴 쪽만 말줄임한다 (v1.0.54) -->
+            <com.youngsu.daeriledger.ui.widget.RouteRowLayout
+                android:id="@+id/routeRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="강남역 → 역삼동"
-                android:textColor="@color/text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                app:routeArrowColor="@color/text_tertiary"
+                app:routeGap="4dp"
+                app:routeTextBold="true"
+                app:routeTextColor="@color/text_primary"
+                app:routeTextSize="15sp" />
 
             <!-- 아랫줄 = 어느 프로그램으로 잡았는지 (플랫폼 · 대리/탁송 · 결제) -->
             <LinearLayout

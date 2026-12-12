@@ -10,6 +10,8 @@ import com.youngsu.daeriledger.data.PlaceTarget
 import com.youngsu.daeriledger.data.Platforms
 import com.youngsu.daeriledger.data.PublicSpot
 import com.youngsu.daeriledger.data.ReviewGate
+import com.youngsu.daeriledger.report.DayReportCalc
+import com.youngsu.daeriledger.report.ReportPalette
 import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.RideSpotGate
 import com.youngsu.daeriledger.data.ServiceType
@@ -204,18 +206,19 @@ fun main() {
     val newIds = listOf(
         "daegusarang", "daegucitizen", "daegusejong", "trincall", "superdrive", "openmile", "byuldaeri"
     )
-    expect("프로그램 수", Platforms.ALL.size, 14)
+    // v1.1.0 — Pro 의 `호출앱(callapp)` 이 합쳐져 15종 (개인콜 바로 앞)
+    expect("프로그램 수", Platforms.ALL.size, 15)
     expect(
         "프로그램 순서",
         Platforms.ALL_IDS,
         listOf(
             "kakao", "tmap", "handle", "roji", "colmaner", "icon",
             "daegusarang", "daegucitizen", "daegusejong", "trincall", "superdrive", "openmile", "byuldaeri",
-            "personal"
+            "callapp", "personal"
         )
     )
     expect("아이콘 다음이 대구사랑", Platforms.ALL_IDS[Platforms.ALL_IDS.indexOf("icon") + 1], "daegusarang")
-    expect("개인콜 바로 앞이 별대리", Platforms.ALL_IDS[Platforms.ALL_IDS.indexOf("personal") - 1], "byuldaeri")
+    expect("개인콜 바로 앞이 호출앱", Platforms.ALL_IDS[Platforms.ALL_IDS.indexOf("personal") - 1], "callapp")
     expect("신규 7종 이름", newIds.map { Platforms.label(it) },
         listOf("대구사랑", "대구시민", "대구세종", "트리콜", "수퍼드라이버", "오픈마일", "별대리"))
     expect("프로그램 id 중복 없음", Platforms.ALL_IDS.distinct().size, Platforms.ALL.size)
@@ -1423,6 +1426,112 @@ fun main() {
     expect("리뷰: 3건 → 묻는다", ReviewGate.shouldAsk(3, false), true)
     expect("리뷰: 11,876건 가져온 기사님도 저장 한 번이면 묻는다", ReviewGate.shouldAsk(11_877, false), true)
     expect("리뷰: 이미 물어봤으면 3건이어도 안 묻는다", ReviewGate.shouldAsk(3, true), false)
+
+
+    // ================================================================ v1.1.0
+    // 하루 운행 리포트(요약 카드) — 카드에 보이는 시간 계산 규칙
+    //  총 운행시간 = 첫 콜 → 마지막 콜 · 대기 = 콜 사이 20분 이상 빈 시간 · 시간당 = 실수익 ÷ 운행시간
+    val rd = LocalDate.of(2026, 12, 11)
+    fun reportRide(
+        at: LocalTime,
+        gross: Int,
+        net: Int = gross,
+        tip: Int = 0,
+        onDay: LocalDate = rd,
+        from: String = "사우동",
+        to: String = "야탑동"
+    ) = Ride(
+        businessDay = onDay,
+        timeMillis = BizTime.millisOf(onDay, at),
+        platformId = "kakao",
+        service = ServiceType.DAERI,
+        payment = PaymentType.CASH,
+        gross = gross,
+        feePercent = 20.0,
+        feeAmount = if (net == gross) 0 else gross - net,
+        tip = tip,
+        insuranceAmount = 0,
+        fromPlace = from,
+        viaPlace = "",
+        toPlace = to
+    )
+
+    val dayReport = DayReportCalc.build(
+        rd,
+        listOf(
+            reportRide(LocalTime.of(19, 5), 28_000),
+            reportRide(LocalTime.of(19, 26), 39_200),
+            reportRide(LocalTime.of(19, 40), 24_800),
+            reportRide(LocalTime.of(20, 55), 40_000)
+        )
+    )
+    expect("리포트: 콜 수", dayReport.calls, 4)
+    expect("리포트: 총 운행시간(분)", dayReport.spanMinutes, 110L)
+    expect("리포트: 대기(20분 이상만)", dayReport.waitMinutes, 96L)
+    expect("리포트: 운행+대기=전체", dayReport.waitMinutes + dayReport.driveMinutes, dayReport.spanMinutes)
+    expect("리포트: 총매출", dayReport.gross, 132_000)
+    expect("리포트: 시간당(실수익÷운행, 분 단위 반올림 없음)", dayReport.hourlyNet, (132_000 / (110.0 / 60.0)).toInt())
+    expect("리포트: 첫 콜 대기 없음", dayReport.rows.first().waitMinutes, 0L)
+    expect("리포트: 번호는 시각 순서", dayReport.rows.map { it.number }, listOf(1, 2, 3, 4))
+    expect("리포트: 색은 번호 고정", dayReport.rows.map { it.color }, listOf(
+        ReportPalette.colorFor(1), ReportPalette.colorFor(2), ReportPalette.colorFor(3), ReportPalette.colorFor(4)
+    ))
+    expect("리포트: 13번째 색은 1번째와 같다", ReportPalette.colorFor(13), ReportPalette.colorFor(1))
+
+    // 콜 한 건이면 운행 0분, 시간당은 최소 1시간으로 나눈다
+    val oneCall = DayReportCalc.build(rd, listOf(reportRide(LocalTime.of(19, 5), 50_000, net = 40_000)))
+    expect("리포트: 한 건 운행시간", oneCall.spanMinutes, 0L)
+    expect("리포트: 한 건 시간당", oneCall.hourlyNet, 40_000)
+
+    // 어제 비교 — 어제가 없으면 줄을 그리지 않는다
+    expect("리포트: 어제 없으면 비교 없음", DayReportCalc.build(rd, listOf(reportRide(LocalTime.of(19, 5), 28_000))).deltaLabel(), null)
+    val yesterdayRides = listOf(
+        reportRide(LocalTime.of(19, 5), 100_000, onDay = rd.minusDays(1)),
+        reportRide(LocalTime.of(23, 30), 22_500, onDay = rd.minusDays(1))
+    )
+    val vsYesterday = DayReportCalc.build(rd, listOf(reportRide(LocalTime.of(19, 5), 344_900)), yesterdayRides)
+    expect("리포트: 지난 날은 어제 전체와 비교", vsYesterday.deltaLabel(), "어제보다 +222,400원")
+    val sameClock = DayReportCalc.build(
+        rd,
+        listOf(reportRide(LocalTime.of(19, 5), 120_000)),
+        yesterdayRides,
+        compareUntilMillis = BizTime.millisOf(rd, LocalTime.of(21, 0))
+    )
+    expect("리포트: 오늘은 어제 같은 시각까지", sameClock.deltaLabel(), "어제 같은 시각보다 +20,000원")
+
+    // 좌표는 적어 둔 지명만 찾는다 (지도 마커)
+    val askedNames = ArrayList<String>()
+    val withPoints = DayReportCalc.build(
+        rd,
+        listOf(reportRide(LocalTime.of(19, 5), 28_000), reportRide(LocalTime.of(20, 0), 20_000, from = "", to = "모란")),
+        pointOf = { name -> askedNames.add(name); if (name == "모란") null else com.youngsu.daeriledger.report.GeoPoint(37.4, 127.1) }
+    )
+    expect("리포트: 빈 지명은 좌표를 묻지 않는다", askedNames, listOf("사우동", "야탑동", "모란"))
+    expect("리포트: 좌표 있으면 그린다", withPoints.rows[0].drawable, true)
+    expect("리포트: 좌표 없으면 표에만", withPoints.rows[1].drawable, false)
+
+    // 자정을 넘긴 새벽 콜 — 영업일 순서(낮 12시 기준)로 줄 세운다
+    expect("리포트: 영업일 시각 12:00", DayReportCalc.shiftMinutes(BizTime.millisOf(rd, LocalTime.of(12, 0)), 12), 0L)
+    expect("리포트: 영업일 시각 19:05", DayReportCalc.shiftMinutes(BizTime.millisOf(rd, LocalTime.of(19, 5)), 12), 425L)
+    expect("리포트: 영업일 시각 00:53", DayReportCalc.shiftMinutes(BizTime.millisOf(rd, LocalTime.of(0, 53)), 12), 773L)
+    val nightReport = DayReportCalc.build(
+        rd,
+        listOf(
+            reportRide(LocalTime.of(2, 10), 40_000, from = "중동"),
+            reportRide(LocalTime.of(19, 5), 28_000, from = "사우동"),
+            reportRide(LocalTime.of(0, 53), 42_400, from = "고잔동")
+        ),
+        cutoffHour = 12
+    )
+    expect("리포트: 새벽 콜 순서", nightReport.rows.map { it.from }, listOf("사우동", "고잔동", "중동"))
+    expect("리포트: 새벽 콜 운행시간(19:05→02:10)", nightReport.spanMinutes, 425L)
+    expect("리포트: 자정 넘긴 대기", nightReport.rows[1].waitMinutes, 348L)
+
+    // 빈 날
+    val emptyReport = DayReportCalc.build(rd, emptyList())
+    expect("리포트: 빈 날 콜", emptyReport.calls, 0)
+    expect("리포트: 빈 날 총매출", emptyReport.gross, 0)
+    expect("리포트: 빈 날 시간당", emptyReport.hourlyNet, 0)
 
     println(if (failures == 0) "ALL CHECKS PASSED" else "$failures CHECK(S) FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)

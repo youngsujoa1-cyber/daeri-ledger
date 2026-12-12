@@ -9,9 +9,11 @@ import com.youngsu.daeriledger.R
 import com.youngsu.daeriledger.data.DaySummary
 import com.youngsu.daeriledger.data.Expense
 import com.youngsu.daeriledger.data.Ride
+import com.youngsu.daeriledger.data.SeenCall
 import com.youngsu.daeriledger.databinding.ItemEmptyBinding
 import com.youngsu.daeriledger.databinding.ItemExpenseBinding
 import com.youngsu.daeriledger.databinding.ItemRideBinding
+import com.youngsu.daeriledger.databinding.ItemSeenCallsBannerBinding
 import com.youngsu.daeriledger.databinding.ItemSectionHeaderBinding
 import com.youngsu.daeriledger.databinding.ItemTodayHeaderBinding
 import com.youngsu.daeriledger.databinding.ItemUnpaidBannerBinding
@@ -25,12 +27,24 @@ class TodayAdapter(
     private val onExpenseClick: (Expense) -> Unit,
     private val onUnpaidClick: () -> Unit,
     private val onAddExpense: () -> Unit,
-    private val onToggleOffDay: () -> Unit
+    private val onToggleOffDay: () -> Unit,
+    /** 오늘 탭 배너 왼쪽 `떴던 콜` 칸 — 떴던 콜 탭으로 연다 (v1.0.50) */
+    private val onDroppedCallsClick: () -> Unit = {},
+    /** 오늘 탭 배너 오른쪽 `잡은 콜` 칸 — 잡은 콜 탭으로 연다 (v1.0.50) */
+    private val onDrivenCallsClick: () -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private sealed interface Row {
         data object Header : Row
         data class Unpaid(val amount: Int, val count: Int) : Row
+
+        /** 오늘 탭 위쪽 `떴던 콜 / 잡은 콜` 반반 배너 — 칸마다 건수와 최근 콜을 따로 보여 준다 (Pro) */
+        data class SeenCalls(
+            val dropped: Int,
+            val driven: Int,
+            val droppedNewest: com.youngsu.daeriledger.data.SeenCall?,
+            val drivenNewest: com.youngsu.daeriledger.data.SeenCall?
+        ) : Row
         data class Section(val title: String, val action: String?) : Row
         data class RideRow(val ride: Ride) : Row
         data class ExpenseRow(val expense: Expense) : Row
@@ -51,7 +65,15 @@ class TodayAdapter(
         expenses: List<Expense>,
         goal: Int,
         cutoffHour: Int,
-        offDay: Boolean = false
+        offDay: Boolean = false,
+        /** 오늘 탭 위쪽 `떴던 콜` 배너에 쓸 값 — 기능이 꺼져 있으면 null */
+        seenCallDropped: Int? = null,
+        /** 위 배너의 `잡은 콜` 칸 — 칸마다 상한(25·10)이 따로 있으니 합치지 않고 따로 보여 준다 (v1.0.48) */
+        seenCallDriven: Int? = null,
+        /** 배너 왼쪽 `떴던 콜` 칸의 최근 콜 (v1.0.50) */
+        seenCallDroppedNewest: com.youngsu.daeriledger.data.SeenCall? = null,
+        /** 배너 오른쪽 `잡은 콜` 칸의 최근 콜 (v1.0.50) */
+        seenCallDrivenNewest: com.youngsu.daeriledger.data.SeenCall? = null
     ) {
         this.day = day
         this.summary = summary
@@ -61,6 +83,13 @@ class TodayAdapter(
 
         val list = ArrayList<Row>()
         list.add(Row.Header)
+        if (seenCallDropped != null) {
+            val dropped = seenCallDropped ?: 0
+            val driven = seenCallDriven ?: 0
+            if (dropped > 0 || driven > 0) {
+                list.add(Row.SeenCalls(dropped, driven, seenCallDroppedNewest, seenCallDrivenNewest))
+            }
+        }
         if (summary.unpaidNet > 0) {
             val unpaidCount = rides.count { it.isUnpaid }
             list.add(Row.Unpaid(summary.unpaidNet, unpaidCount))
@@ -99,6 +128,7 @@ class TodayAdapter(
     override fun getItemViewType(position: Int): Int = when (rows[position]) {
         Row.Header -> TYPE_HEADER
         is Row.Unpaid -> TYPE_UNPAID
+        is Row.SeenCalls -> TYPE_SEEN
         is Row.Section -> TYPE_SECTION
         is Row.RideRow -> TYPE_RIDE
         is Row.ExpenseRow -> TYPE_EXPENSE
@@ -110,6 +140,7 @@ class TodayAdapter(
         return when (viewType) {
             TYPE_HEADER -> HeaderHolder(ItemTodayHeaderBinding.inflate(inflater, parent, false))
             TYPE_UNPAID -> UnpaidHolder(ItemUnpaidBannerBinding.inflate(inflater, parent, false))
+            TYPE_SEEN -> SeenCallsHolder(ItemSeenCallsBannerBinding.inflate(inflater, parent, false))
             TYPE_SECTION -> SectionHolder(ItemSectionHeaderBinding.inflate(inflater, parent, false))
             TYPE_RIDE -> RideHolder(ItemRideBinding.inflate(inflater, parent, false))
             TYPE_EXPENSE -> ExpenseHolder(ItemExpenseBinding.inflate(inflater, parent, false))
@@ -121,6 +152,7 @@ class TodayAdapter(
         when (val row = rows[position]) {
             Row.Header -> (holder as HeaderHolder).bind()
             is Row.Unpaid -> (holder as UnpaidHolder).bind(row)
+            is Row.SeenCalls -> (holder as SeenCallsHolder).bind(row)
             is Row.Section -> (holder as SectionHolder).bind(row)
             is Row.RideRow -> (holder as RideHolder).bind(row.ride)
             is Row.ExpenseRow -> (holder as ExpenseHolder).bind(row.expense)
@@ -204,6 +236,25 @@ class TodayAdapter(
         }
     }
 
+    private inner class SeenCallsHolder(private val b: ItemSeenCallsBannerBinding) :
+        RecyclerView.ViewHolder(b.root) {
+        fun bind(row: Row.SeenCalls) {
+            // 가로 반반 두 칸 — 한쪽이 0건이어도 칸과 누를 곳은 그대로 둔다 (v1.0.50)
+            b.droppedTitle.text = "떴던 콜 ${row.dropped}건"
+            b.drivenTitle.text = "잡은 콜 ${row.driven}건"
+            b.droppedRouteRow.setRoute(routePartsOf(row.droppedNewest))
+            b.drivenRouteRow.setRoute(routePartsOf(row.drivenNewest))
+            b.bannerDroppedCard.setOnClickListener { onDroppedCallsClick() }
+            b.bannerDrivenCard.setOnClickListener { onDrivenCallsClick() }
+        }
+
+        /** 배너 칸의 최근 콜 경로 — 없으면 `아직 없어요` (지명마다 칸을 나눠 도착지가 가리지 않게, v1.0.54) */
+        private fun routePartsOf(call: SeenCall?): List<String> = call
+            ?.let { listOf(it.fromPlace, it.viaPlace, it.toPlace).filter { place -> place.isNotBlank() } }
+            ?.ifEmpty { null }
+            ?: listOf("아직 없어요")
+    }
+
     private inner class SectionHolder(private val b: ItemSectionHeaderBinding) :
         RecyclerView.ViewHolder(b.root) {
         fun bind(row: Row.Section) {
@@ -258,5 +309,6 @@ class TodayAdapter(
         private const val TYPE_RIDE = 3
         private const val TYPE_EXPENSE = 4
         private const val TYPE_EMPTY = 5
+        private const val TYPE_SEEN = 6
     }
 }

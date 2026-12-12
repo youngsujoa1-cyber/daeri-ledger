@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 어플 스티커의 크기를 보여 주는 바탕 — 콜 앱 화면 위에 떠 있는 느낌으로 어둡게 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="18dp" />
+    <gradient
+        android:angle="270"
+        android:endColor="#12202A33"
+        android:startColor="#1F1B2430"
+        android:type="linear" />
+    <stroke
+        android:width="1dp"
+        android:color="#33FFC24B" />
+</shape>

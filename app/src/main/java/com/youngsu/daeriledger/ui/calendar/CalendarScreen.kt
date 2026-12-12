@@ -54,6 +54,14 @@ class CalendarScreen(private val activity: MainActivity) : Screen {
             scrollToCalendar()
         }
         binding.addForDayButton.setOnClickListener { activity.openAddRide(selectedDay) }
+        // 하루 운행 리포트 — 그날 콜을 지도 경로·표로 묶은 한 장 (v1.1.0)
+        binding.reportButton.setOnClickListener {
+            if (activity.repo.ridesForDay(selectedDay).isEmpty()) {
+                activity.toast("그날은 운행 기록이 없어 리포트를 만들 수 없어요")
+            } else {
+                activity.openDayReport(selectedDay)
+            }
+        }
         binding.offDayToggle.setOnClickListener {
             val nowOff = activity.repo.toggleOffDay(selectedDay)
             refresh()

@@ -3,6 +3,9 @@ package com.youngsu.daeriledger.data
 /**
  * `백업 복원 / 타 앱 가져오기` 한 메뉴에서 고른 파일이 무엇인지 알아낸다 (v1.0.34).
  *
+ * **파일 형식 판별의 한 곳** — 화면에서 쓰는 [com.youngsu.daeriledger.util.BackupFileKind] 가
+ * 이름·앞부분 판별을 이 객체에 그대로 맡긴다 (v1.1.0 병합 때 Pro 쪽 판별 코드와 합침).
+ *
  * 파일 선택기는 Google Drive 파일 이름을 그대로 보여 주지만, 공급자에 따라
  * 이름이 `primary:대리장부-2026-12-04.json` 처럼 경로가 섞여 오기도 하고
  * 이름이 아예 비어 오기도 한다. 그래서 **확장자 먼저 → 파일 앞부분(매직 바이트)** 순서로 본다.
@@ -23,6 +26,7 @@ object BackupKind {
             name.endsWith(".db") -> Kind.DCB
             name.endsWith(".sqlite") -> Kind.DCB
             name.endsWith(".sqlite3") -> Kind.DCB
+            name.endsWith(".bak") -> Kind.DCB
             else -> Kind.UNKNOWN
         }
     }

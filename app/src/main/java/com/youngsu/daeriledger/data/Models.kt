@@ -35,6 +35,9 @@ enum class PaymentType(val id: String, val label: String, val short: String) {
  * chargesPerCallInsurance = false 는 건당 보험료가 자동으로 빠지지 않는 플랫폼이다(v1.0.20).
  * chargesEmploymentTax = false 는 매출의 고용·산재·세금(3.3%)도 붙지 않는 플랫폼이다(v1.0.33).
  * 카카오T·티맵은 건당 보험료 0원이고 매출의 3.3% 세금만 빠지고, 개인콜은 건당 보험료도 세금도 붙지 않는다.
+ * cashShownAsGross = true 는 **현금 콜에서는** 화면 금액이 수수료를 떼기 전 총 요금이라는 뜻이다(v1.0.65).
+ * 카카오T 는 후불(자동결제·카드)일 때만 수수료를 뗀 금액이 보이고, 현금 콜은 손님에게 받는 50,000원이 그대로 총 요금이다.
+ * 그래서 현금 콜은 ÷(1−수수료율) 역산을 하지 않고 화면 금액을 총매출로 잡는다.
  */
 data class PlatformDef(
     val id: String,
@@ -43,7 +46,8 @@ data class PlatformDef(
     val defaultNetShown: Boolean,
     val brandColor: Long,
     val chargesPerCallInsurance: Boolean = true,
-    val chargesEmploymentTax: Boolean = true
+    val chargesEmploymentTax: Boolean = true,
+    val cashShownAsGross: Boolean = false
 )
 
 object Platforms {
@@ -52,7 +56,11 @@ object Platforms {
      * `아이콘` 과 `개인콜` 사이에 v1.0.32 에서 넣은 7종이 들어간다.
      */
     val ALL: List<PlatformDef> = listOf(
-        PlatformDef("kakao", "카카오T", 20.0, true, 0xFFF9E000, chargesPerCallInsurance = false),
+        // 카카오T 현금 콜은 화면 금액이 손님에게 그대로 받는 총 요금이라 역산하지 않는다 (v1.0.65)
+        PlatformDef(
+            "kakao", "카카오T", 20.0, true, 0xFFF9E000,
+            chargesPerCallInsurance = false, cashShownAsGross = true
+        ),
         PlatformDef("tmap", "티맵", 20.0, true, 0xFF2E7DF6, chargesPerCallInsurance = false),
         PlatformDef("handle", "핸들", 20.0, true, 0xFF00C2A8),
         PlatformDef("roji", "로지", 20.0, false, 0xFFFF6B3D),
@@ -66,6 +74,9 @@ object Platforms {
         PlatformDef("superdrive", "수퍼드라이버", 20.0, false, 0xFFF5A623),
         PlatformDef("openmile", "오픈마일", 20.0, false, 0xFF20C4C4),
         PlatformDef("byuldaeri", "별대리", 20.0, false, 0xFFE0559B),
+        // 호출앱기사(`CALL APP DRIVER`) — v1.0.35 에서 자동 인식 대상에 넣으면서 프로그램으로도 등록.
+        // 수수료율은 확실하지 않아 다른 콜 앱처럼 총매출 20% 로 두고, 설정에서 고칠 수 있게 한다.
+        PlatformDef("callapp", "호출앱", 20.0, false, 0xFF2B7FFF),
         // 개인콜은 플랫폼이 아니라 손님과 직접 한 콜 — 건당 보험료도 고용·산재·세금(3.3%)도 붙지 않는다 (v1.0.33)
         PlatformDef(
             "personal", "개인콜", 0.0, false, 0xFFB7C4D2,
@@ -91,6 +102,12 @@ object Platforms {
 
     /** 이 플랫폼이 고용·산재·세금(3.3%)을 떼는지 — 개인콜만 안 떼고, 나머지는 설정값대로 뗀다(v1.0.33). */
     fun chargesEmploymentTax(id: String?): Boolean = byId(id).chargesEmploymentTax
+
+    /**
+     * 이 플랫폼이 **현금 콜일 때만** 화면 금액을 총 요금으로 보여 주는지 (v1.0.65).
+     * 카카오T 현금 콜의 50,000원은 손님에게 받는 총 요금이라 ÷0.8 역산을 하지 않는다.
+     */
+    fun cashShownAsGross(id: String?): Boolean = byId(id).cashShownAsGross
 
     /** 저장된 체크 상태 정리 — 모르는 id 는 버리고, 모두 꺼져 있으면 기본 7종으로 되돌린다. */
     fun normalizeEnabled(ids: Set<String>?): Set<String> {

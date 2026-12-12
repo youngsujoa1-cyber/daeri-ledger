@@ -1,11 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- 콜밭: 가까운 순 정렬용 (거부해도 지역 필터로 동작) -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- 공용 콜밭 제보·조회 (Firebase Firestore REST) -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 떴던 콜 알림 · 미니 플로팅 아이콘 (Pro) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 앱 고르기 화면(콜 감지·스티커)에서 설치된 앱 전체를 보여 주기 위해 (개인 테스트 APK) -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
 
     <queries>
         <intent>
@@ -55,6 +65,65 @@
             android:name=".ui.unpaid.UnpaidActivity"
             android:exported="false"
             android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.settings.WatchAppsActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.report.DayReportActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.guide.AccessibilityGuideActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.seen.SeenCallsActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <!-- 콜 앱 화면 읽기 — 사용자가 Android 설정에서 직접 켜야 동작한다 -->
+        <service
+            android:name=".auto.CallCaptureService"
+            android:exported="true"
+            android:label="@string/accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- `잡은 콜` 알림의 [장부 등록] / [취소됨·무시] 단추 -->
+        <receiver
+            android:name=".auto.PendingCallActionReceiver"
+            android:exported="false" />
+
+        <!-- 다른 앱 위에 작게 떠 있는 미니 아이콘 -->
+        <service
+            android:name=".overlay.FloatingIconService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_call_capture_icon" />
+        </service>
+        <!-- 하루 운행 리포트 PNG 공유 — cache/reports 만 내보낸다 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

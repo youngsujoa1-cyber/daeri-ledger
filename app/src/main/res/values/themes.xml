@@ -133,6 +133,12 @@
         <item name="android:height">30dp</item>
     </style>
 
+    <style name="TextAppearance.Daeri.TabLabel" parent="TextAppearance.Material3.TitleSmall">
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
     <style name="TextAppearance.Daeri.NavLabel" parent="TextAppearance.Material3.LabelMedium">
         <item name="android:textSize">11sp</item>
         <item name="android:textStyle">bold</item>

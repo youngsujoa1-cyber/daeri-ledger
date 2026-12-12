@@ -54,11 +54,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        // 대리장부 한 앱 — Pro 의 자동 콜카드·떴던 콜·어플 스티커를 합친 첫 업데이트 (v1.1.0)
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.0.34"
+        versionCode = 41
+        versionName = "1.1.0"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
@@ -98,6 +99,7 @@ android {
 
     buildTypes {
         debug {
+            // 개인 테스트용 APK — 정식 앱과 같은 폰에 함께 설치되도록 `.debug` 를 붙인다
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isMinifyEnabled = false
@@ -136,6 +138,36 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Robolectric 이 받는 Android 런타임(android-all)을 둘 홈 폴더 — 워크스페이스 공용 캐시를 그대로 쓴다.
+        // 저장소를 어디에 두느냐에 따라 `../../` 가 쓰기 안 되는 곳(`/`)이 될 수 있어,
+        // 그 상위 폴더에 쓸 수 있을 때만 공용 캐시를 쓰고 아니면 저장소 안 `.robolectric` 을 쓴다.
+        val sharedRobolectricHome = rootProject.file("../../.robolectric")
+        val robolectricHome = if (sharedRobolectricHome.parentFile?.canWrite() == true) {
+            sharedRobolectricHome
+        } else {
+            rootProject.file(".robolectric")
+        }.apply { mkdirs() }
+        // 테스트 JVM 의 임시 폴더 — 기본 /tmp 가 작은 환경에서 Robolectric 네이티브 런타임 압축이 실패한다
+        val testTmp = rootProject.file(".test-tmp").apply { mkdirs() }
+        unitTests.all { test ->
+            test.systemProperty("user.home", robolectricHome.absolutePath)
+            test.systemProperty("java.io.tmpdir", testTmp.absolutePath)
+            test.systemProperty("robolectric.logging", "stdout")
+            // Maven Central 이 이 환경에서 429 로 막혀 있어 Google 미러에서 받는다
+            test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+            // 이 환경에는 Robolectric 네이티브 라이브러리(.so)가 없어 SQLite 를 JVM 구현(LEGACY)으로 돌린다
+            test.systemProperty("robolectric.sqliteMode", "LEGACY")
+            test.maxHeapSize = "2g"
+        }
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+    }
 }
 
 dependencies {
@@ -148,6 +180,10 @@ dependencies {
     implementation(libs.androidx.activity.ktx)
 
     implementation(libs.play.services.ads)
-    implementation(libs.play.review.ktx)
     implementation(libs.guava)
+    implementation(libs.play.review.ktx)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
 }

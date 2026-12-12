@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  어플 스티커 — 콜 앱 화면 위에 작게 떠 있는 아이콘 묶음.
+  맨 위가 대리장부 Pro(탭하면 잡은 콜/떴던 콜 빠른 목록), 그 아래가 고른 대리 앱들(탭하면 그 앱으로 전환).
+  내용은 서비스가 채운다.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/stickersRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:gravity="center_horizontal"
+    android:orientation="vertical"
+    android:padding="2dp" />

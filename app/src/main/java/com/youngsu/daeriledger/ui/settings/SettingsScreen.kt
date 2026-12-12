@@ -16,14 +16,20 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.youngsu.daeriledger.BuildConfig
 import com.youngsu.daeriledger.ads.AdConfig
 import com.youngsu.daeriledger.R
+import com.youngsu.daeriledger.auto.AutoPermissions
+import com.youngsu.daeriledger.auto.CallScreenLog
 import com.youngsu.daeriledger.data.Payout
 import com.youngsu.daeriledger.data.PlatformDef
 import com.youngsu.daeriledger.data.Platforms
+import com.youngsu.daeriledger.data.SeenCallStore
+import com.youngsu.daeriledger.databinding.ItemPermissionCardBinding
 import com.youngsu.daeriledger.databinding.ItemSettingRowBinding
 import com.youngsu.daeriledger.databinding.ScreenSettingsBinding
 import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.ui.MainActivity
 import com.youngsu.daeriledger.ui.Screen
+import com.youngsu.daeriledger.ui.StickerToggle
+import com.youngsu.daeriledger.overlay.FloatingIconService
 import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.Dialogs
 import com.youngsu.daeriledger.util.Money
@@ -32,6 +38,7 @@ import com.youngsu.daeriledger.util.dp
 import com.youngsu.daeriledger.util.setChips
 import com.youngsu.daeriledger.util.toast
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** 설정 — 수수료율, 보험 & 세금, 영업일 기준, 목표, 테마, 백업 */
 class SettingsScreen(private val activity: MainActivity) : Screen {
@@ -44,6 +51,14 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
     /** 설정 맨 아래 버전을 연속으로 누른 횟수 — 5번이면 운영자 모드 잠금 해제(v1.0.23) */
     private var versionTaps = 0
     private var lastVersionTapAt = 0L
+
+    /** `세부 설정` 을 펼쳤는지 — 자동 콜카드·어플 스티커의 자주 안 쓰는 항목을 접어 둔다 (v1.0.34) */
+    private var advancedOpen = false
+
+    companion object {
+        /** 알림 권한 요청 코드 — 화면이 다시 보일 때 refresh 로 상태를 갱신한다 */
+        const val REQUEST_NOTIFICATIONS = 4101
+    }
 
     override fun refresh() {
         val column = binding.settingsColumn
@@ -187,12 +202,152 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
             }
         ) { showThemeDialog() }
 
+        // ---------------------------------------------------- 자동 콜카드 (Pro)
+        section("자동 콜카드")
+        val accessibilityOn = AutoPermissions.isAccessibilityOn(activity)
+        // 한눈에 — 지금 콜 앱 화면을 읽고 있는지, 아니면 무엇을 켜야 하는지만
+        statusCard(
+            title = "접근성 서비스",
+            subtitle = if (accessibilityOn) "콜 앱 화면을 읽고 있어요 · 읽기만 하고 누르지 않아요"
+            else "콜 앱 화면을 읽으려면 켜야 해요",
+            granted = accessibilityOn
+        )
+        // 접근성 권한 안내를 다시 보고 싶을 때 — 첫 실행 안내 화면과 같은 내용 (v1.1.0)
+        primaryButton(text = "접근성 설정 방법 보기", filled = false) {
+            activity.startActivity(
+                com.youngsu.daeriledger.ui.guide.AccessibilityGuideActivity.intent(activity)
+            )
+        }
+        val seenCount = SeenCallStore(activity).count()
+        primaryButton(
+            text = if (seenCount > 0) "떴던 콜 목록 보기 · ${seenCount}건" else "떴던 콜 목록 보기",
+            filled = false
+        ) { activity.openSeenCalls() }
+        switchRow(
+            icon = R.drawable.ic_add,
+            title = "배차되면 자동 입력",
+            subtitle = "기본 꺼짐 · 켜면 배차 순간 바로 장부에 넣어요",
+            checked = settings.autoEntryEnabled
+        ) { on ->
+            settings.autoEntryEnabled = on
+            if (on && !settings.seenCallsEnabled) {
+                activity.toast("자동 입력은 `떴던 콜 기록` 을 켜야 함께 동작해요")
+            }
+            activity.refreshAll()
+        }
+        // v1.0.44 — 콜 감지 앱 고르기를 없앴다. 대리 앱은 이름·패키지로 알아서 찾는다.
+        note(
+            "배차 알림이 오지 않으면 `세부 설정 → 알림` 권한을 확인하세요. 자동 입력은 새로 잡힌 콜에만 한 번 들어가고, " +
+                "목록에서 `장부 등록` 을 눌러 언제든 직접 넣을 수도 있어요. " +
+                "카카오T 대리·티맵 대리·로지·콜마너·아이콘, 그리고 대구사랑·대구시민·트리콜 같은 지역 대리 앱도 따로 고르지 않아도 알아서 읽어요."
+        )
+
+        // ------------------------------------------- 어플 스티커 · 미니 플로팅 아이콘 (Pro)
+        // 사용자: "어플스티커도 너무 어려워" — 카드 한 장 + 큰 단추 세 개로만 남긴다
+        section("어플 스티커")
+        val overlayOn = AutoPermissions.canDrawOverlays(activity)
+        val stickerOn = StickerToggle.isOn(activity, settings)
+        // 스티커로 띄울 앱 수 — 아래 단추들이 같은 값을 쓴다 (설치 앱을 두 번 훑지 않게)
+        val stickerCount = countStickerApps()
+        statusCard(
+            title = "어플 스티커",
+            subtitle = if (!overlayOn) "`다른 앱 위에 표시` 를 허용해야 콜 앱 위에 떠요"
+            else if (stickerOn) "콜 앱 화면 위에 떠 있어요 · 탭하면 그 앱으로 넘어가요"
+            else "꺼져 있어요 · 아래 단추를 누르면 콜 앱 위에 떠요",
+            granted = stickerOn
+        )
+        primaryButton(text = "스티커 앱 고르기 · ${stickerCount}개", filled = false) {
+            activity.startActivity(WatchAppsActivity.stickerIntent(activity))
+        }
+        note(
+            "여기서 고른 앱만 화면 위에 작게 떠요. 내비·음악·카톡처럼 콜 감지와 상관없는 앱도 넣을 수 있고, " +
+                "콜 감지 앱 목록은 그대로 남아요."
+        )
+        // 크기·투명도 — 접힌 `세부 설정` 이 아니라 여기서 바로 (사용자: "그리고 크기도조절해야하고")
+        primaryButton(
+            text = "크기 · 투명도  ·  ${settings.floatIconSizeDp}dp ${(settings.floatIconAlpha * 100).roundToInt()}%",
+            filled = false
+        ) {
+            StickerStyleDialog(
+                activity = activity,
+                settings = settings,
+                onChanged = { FloatingIconService.resize(activity) }
+            ).show { refresh() }
+        }
+        primaryButton(
+            text = if (settings.floatIconLocked) "위치 고정 ON" else "위치 고정 OFF",
+            filled = false
+        ) {
+            settings.floatIconLocked = !settings.floatIconLocked
+            if (settings.floatIconEnabled) FloatingIconService.refresh(activity)
+            activity.toast(
+                if (settings.floatIconLocked) "위치 고정 — 끌어도 자리가 움직이지 않아요"
+                else "위치 고정을 풀었어요"
+            )
+            refresh()
+        }
+        // v1.0.37 — 스티커들이 뒤죽박죽 몰렸을 때 한 번에 오른쪽 1열로 다시 세우는 단추
+        primaryButton(text = "스티커 줄 맞추기", filled = false) {
+            settings.clearFloatStickerPositions()
+            val live = settings.floatIconEnabled && FloatingIconService.running
+            if (live) FloatingIconService.refresh(activity)
+            activity.toast(
+                if (live) "스티커를 오른쪽에 한 줄로 다시 세웠어요"
+                else "스티커 자리를 처음 상태로 돌렸어요 · 켜면 오른쪽에 한 줄로 서요"
+            )
+            refresh()
+        }
+        primaryButton(text = if (stickerOn) "어플 스티커 끄기" else "어플 스티커 시작") {
+            // 홈(`오늘`) 화면의 스티커 칩과 **같은 규칙**을 쓴다 (v1.0.45)
+            StickerToggle.toggle(activity, settings, stickerCount)
+            refresh()
+        }
+
+        // 자주 쓰지 않는 항목은 접어 둔다 — 펼치면 예전 설정이 그대로 있다
+        row(
+            icon = R.drawable.ic_settings,
+            title = if (advancedOpen) "세부 설정 접기" else "세부 설정",
+            subtitle = if (advancedOpen) "" else "자주 안 쓰는 설정 · 알림·아이콘·제어",
+            value = "",
+            showChevron = !advancedOpen
+        ) {
+            advancedOpen = !advancedOpen
+            refresh()
+        }
+        if (advancedOpen) {
+            switchRow(
+                icon = R.drawable.ic_receipt,
+                title = "떴던 콜 기록",
+                subtitle = "화면에 떴던 콜을 목록에 모아 둬요 · 운행 기록에는 넣지 않아요",
+                checked = settings.seenCallsEnabled
+            ) { on ->
+                settings.seenCallsEnabled = on
+                activity.refreshAll()
+            }
+            permissionCard(
+                title = "알림",
+                subtitle = "자동 입력됨 · 떴던 콜 알림을 받으려면 필요해요",
+                granted = AutoPermissions.canNotify(activity),
+                switchChecked = AutoPermissions.canNotify(activity),
+                onToggle = { on ->
+                    if (on) requestNotificationPermission() else AutoPermissions.openNotificationSettings(activity)
+                },
+                onShortcut = { AutoPermissions.openNotificationSettings(activity) }
+            )
+            row(
+                icon = R.drawable.ic_info,
+                title = "제한된 설정 허용",
+                subtitle = "Android 13~15 에서 APK 로 설치했는데 접근성이 안 켜질 때",
+                value = "안내"
+            ) { showRestrictedSettingsHelp() }
+        }
+
         // -------------------------------------------------------------- 콜밭
         section("콜밭 통계")
         switchRow(
             icon = R.drawable.ic_map_pin,
-            title = "운행 기록 위치 통계",
-            subtitle = "새 운행을 저장할 때 지금 위치·출발지 이름·시간대만 익명으로 보태요",
+            title = "익명 위치 통계 (운행 · 잡은 콜)",
+            subtitle = "새 운행·잡은 콜의 출발지 이름·위치·시간대만 익명으로 보태요",
             checked = settings.shareRideStats
         ) { on ->
             settings.shareRideStats = on
@@ -201,8 +356,10 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
             }
         }
         note(
-            "운행 기록의 도착지·요금·플랫폼·메모는 보내지 않아요. 같은 자리에서 밀린 기록을 한꺼번에 올리면 " +
-                "첫 건만 반영되고, 같은 자리(반경 500m)에서 서로 다른 기기 3명 이상이 모이고 지금 시간대에 입력이 있으면 빨간 핫스팟 핀으로 보여요."
+            "보내는 것은 **출발지 이름·위치·시간대**뿐이에요 — 도착지·요금·플랫폼·메모는 보내지 않아요. " +
+                "서버로 보태는 콜은 **잡은 콜만**이고, 떴던 콜은 폰 안 목록에만 남깁니다(같은 자리는 2시간에 한 번). " +
+                "건물·상호가 없는 동 이름만 있는 출발지는 50m 핀 대신 동네 핫스팟에만 쓰여요. 같은 자리(반경 500m)에서 " +
+                "서로 다른 기기 3명 이상이 모이고 지금 시간대에 입력이 있으면 빨간 핫스팟 핀으로 보여요."
         )
 
         // -------------------------------------------------------------- 데이터
@@ -223,20 +380,20 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         row(
             icon = R.drawable.ic_restore,
             title = "백업 복원 / 타 앱 가져오기",
-            subtitle = "백업 .json · 대리 가계부 dcb_teras.zip/.db — 고른 파일을 알아서 복원해요",
+            subtitle = "JSON 백업 · 대리 가계부(dcb_teras) .zip · .db — 고른 파일을 알아서 가려요",
             value = ""
-        ) { activity.pickBackupFile() }
+        ) { activity.restoreAnyBackup() }
         note("기록은 이 기기 안에만 저장되고 서버로 보내지 않아요. 기기를 바꾸기 전에는 JSON 백업을 꼭 해두세요.")
 
         // -------------------------------------------------------------- 정보
         section("정보")
-        // 운영자 모드가 켜져 있으면 여기서 바로 확인·해제한다 (버전을 다시 5번 눌러도 꺼진다)
         row(
             icon = R.drawable.ic_share,
             title = "앱 공유하기",
-            subtitle = "기사님들께 대리장부를 알려 주세요 · Play 스토어 링크가 함께 가요",
+            subtitle = "기사님들께 보내기 · Play 스토어 링크가 함께 가요",
             value = ""
         ) { activity.shareApp() }
+        // 운영자 모드가 켜져 있으면 여기서 바로 확인·해제한다 (버전을 다시 5번 눌러도 꺼진다)
         if (settings.isAdminMode) {
             row(
                 icon = R.drawable.ic_check,
@@ -260,6 +417,52 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
             clickable = false
         )
         note("콜밭 정보는 지역 특성으로 정리한 참고 자료이며, 각 플랫폼의 실시간 콜 수량이 아닙니다.")
+
+        // ------------------------------------ 진단용 — 마지막으로 읽은 콜 화면 (v1.0.36)
+        // 특정 앱에서 콜 카드가 안 잡힐 때 사용자가 바로 확인해 캡처할 수 있게 맨 아래에 작게 둔다
+        row(
+            icon = R.drawable.ic_info,
+            title = "최근 읽은 콜 화면 보기",
+            subtitle = "콜 카드가 안 잡힐 때 · 방금 읽은 화면 글자를 그대로 보여 줘요",
+            value = if (CallScreenLog.last == null) "없음" else "확인"
+        ) { showLastScreen() }
+    }
+
+    /**
+     * 마지막으로 접근성 서비스가 읽은 콜 앱 화면을 그대로 보여 준다 — 진단용.
+     * 메모리에만 있는 값이라 앱을 끄면 사라진다.
+     */
+    private fun showLastScreen() {
+        val last = CallScreenLog.last
+        if (last == null) {
+            MaterialAlertDialogBuilder(activity)
+                .setTitle("최근 읽은 콜 화면")
+                .setMessage("아직 읽은 화면이 없어요.\n\n대리 앱 화면을 한 번 열었다가 다시 눌러 주세요. 읽기만 하고 누르지는 않아요.")
+                .setPositiveButton("확인", null)
+                .show()
+            return
+        }
+        val time = java.time.Instant.ofEpochMilli(last.at)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm:ss"))
+        val body = buildString {
+            append(last.title).append('\n')
+            append(time).append(" 읽음 · ").append(last.lines.size).append("줄\n\n")
+            last.lines.forEach { append(it).append('\n') }
+        }
+        val text = TextView(activity).apply {
+            this.text = body
+            textSize = 12f
+            setTextColor(activity.color(R.color.text_primary))
+            setPadding(activity.dp(18f), activity.dp(8f), activity.dp(18f), activity.dp(8f))
+            setTextIsSelectable(true)
+        }
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("최근 읽은 콜 화면")
+            .setView(androidx.core.widget.NestedScrollView(activity).apply { addView(text) })
+            .setNeutralButton("지우기") { _, _ -> CallScreenLog.clear() }
+            .setPositiveButton("닫기", null)
+            .show()
     }
 
     // ------------------------------------------------------------- helpers
@@ -432,6 +635,125 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         // 줄을 눌러도 토글된다
         b.rowRoot.setOnClickListener { sw.isChecked = !sw.isChecked }
         binding.settingsColumn.addView(b.root)
+    }
+
+    /**
+     * 권한 카드 — 상태 배지 + 켜고 끄는 스위치 + 바로가기 단추.
+     * 접근성·오버레이·알림처럼 Android 설정에서 허용해야 하는 권한을 한 카드에 모은다.
+     */
+    private fun permissionCard(
+        title: String,
+        subtitle: String,
+        granted: Boolean,
+        switchChecked: Boolean,
+        onToggle: (Boolean) -> Unit,
+        onShortcut: () -> Unit
+    ) {
+        val b = ItemPermissionCardBinding.inflate(LayoutInflater.from(activity), binding.settingsColumn, false)
+        b.permissionTitle.text = title
+        b.permissionSubtitle.text = subtitle
+        b.permissionState.text = if (granted) "켜짐" else "꺼짐"
+        b.permissionState.setTextColor(activity.color(if (granted) R.color.profit else R.color.text_tertiary))
+        b.permissionSwitch.isChecked = switchChecked
+        b.permissionSwitch.setOnCheckedChangeListener { _, value -> onToggle(value) }
+        b.permissionButton.setOnClickListener { onShortcut() }
+        b.root.setOnClickListener { onShortcut() }
+        binding.settingsColumn.addView(b.root)
+    }
+
+    /**
+     * 상태 카드 — 스위치 없이 `켜짐/꺼짐` 배지와 안내만 보여 준다.
+     * 설정의 `자동 콜카드`·`어플 스티커` 구역 맨 위 한 장으로 쓴다.
+     */
+    private fun statusCard(title: String, subtitle: String, granted: Boolean) {
+        val b = ItemPermissionCardBinding.inflate(LayoutInflater.from(activity), binding.settingsColumn, false)
+        b.permissionTitle.text = title
+        b.permissionSubtitle.text = subtitle
+        b.permissionState.text = if (granted) "켜짐" else "꺼짐"
+        b.permissionState.setTextColor(activity.color(if (granted) R.color.profit else R.color.text_tertiary))
+        // 스위치·바로가기 단추는 쓰지 않는다 — 아래 큰 단추로만 조작한다
+        b.permissionSwitch.visibility = View.GONE
+        b.permissionButton.visibility = View.GONE
+        b.root.isClickable = false
+        binding.settingsColumn.addView(b.root)
+    }
+
+    /**
+     * 넓은 단추 — 어플 스티커 시작(노랑)과 스티커 앱 고르기·위치 고정(회색)에 쓴다.
+     * @param filled true 면 노란 강조 단추, false 면 차분한 회색 단추
+     */
+    private fun primaryButton(text: String, filled: Boolean = true, onClick: () -> Unit) {
+        val button = com.google.android.material.button.MaterialButton(
+            activity,
+            null,
+            com.google.android.material.R.attr.materialButtonStyle
+        ).apply {
+            this.text = text
+            isAllCaps = false
+            textSize = 15f
+            setOnClickListener { onClick() }
+        }
+        if (filled) {
+            button.setBackgroundColor(activity.color(R.color.accent))
+            button.setTextColor(activity.color(R.color.on_accent))
+        } else {
+            button.setBackgroundColor(activity.color(R.color.surface_high))
+            button.setTextColor(activity.color(R.color.text_primary))
+        }
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            activity.dp(52f)
+        ).apply {
+            marginStart = activity.dp(18f)
+            marginEnd = activity.dp(18f)
+            topMargin = activity.dp(4f)
+            bottomMargin = activity.dp(4f)
+        }
+        binding.settingsColumn.addView(button, lp)
+    }
+
+    /** 설치돼 있고 실행할 수 있는 앱 — 패키지 이름과 이름 */
+    private fun installedApps(): List<Pair<String, String>> {
+        val pm = activity.packageManager
+        return runCatching {
+            pm.getInstalledApplications(0)
+                .filter { it.packageName != activity.packageName && pm.getLaunchIntentForPackage(it.packageName) != null }
+                .map { it.packageName to pm.getApplicationLabel(it).toString() }
+        }.getOrDefault(emptyList())
+    }
+
+    /** 지금 스티커로 뜨는 앱 수 — 콜 감지와 별개로 고른 앱만 센다 */
+    private fun countStickerApps(): Int =
+        installedApps().count { (pkg, label) -> settings.isStickerApp(pkg, label) }
+
+    /** Android 13~15 에서 APK 로 직접 설치한 앱의 `제한된 설정 허용` 안내 */
+    private fun showRestrictedSettingsHelp() {
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("제한된 설정 허용")
+            .setMessage(
+                "APK 로 직접 설치한 앱은 Android 13~15 가 접근성 서비스를 잠가 둘 수 있어요.\n\n" +
+                    "1. 아래 `앱 정보 열기` 를 누릅니다\n" +
+                    "2. 오른쪽 위 ⋮ (또는 `추가 설정`) 을 누릅니다\n" +
+                    "3. `제한된 설정 허용` 을 누릅니다\n" +
+                    "4. 다시 `설정 → 접근성 → 대리장부 콜 읽기` 를 켭니다\n\n" +
+                    "Play 스토어에서 설치한 앱은 이 과정이 필요 없어요."
+            )
+            .setNegativeButton("닫기", null)
+            .setPositiveButton("앱 정보 열기") { _, _ -> AutoPermissions.openAppDetails(activity) }
+            .show()
+    }
+
+    /** Android 13+ 알림 권한 요청 */
+    private fun requestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            AutoPermissions.openNotificationSettings(activity)
+            return
+        }
+        androidx.core.app.ActivityCompat.requestPermissions(
+            activity,
+            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_NOTIFICATIONS
+        )
     }
 
     // ------------------------------------------------- 사용할 프로그램 선택 (v1.0.32)

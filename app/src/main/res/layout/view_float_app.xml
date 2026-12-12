@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  대리 앱 스티커 하나 — 실제 앱 아이콘 + 반투명 원.
+
+  v1.0.35 — 실기기에서 위아래로 찌그러진 타자처럼 보이던 문제를 고쳤다.
+  창(WindowManager.LayoutParams)의 너비·높이를 서비스가 **똑같은 정사각형**으로 주고,
+  여기서는 여백(padding)만 같은 값으로 넣어 아이콘을 가운데 fitCenter 로 앉힌다.
+  그래서 어떤 크기에서도 동그란 원 안에 아이콘이 정확히 들어간다.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/appStickerRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_float_sticker"
+    android:clipToOutline="true">
+
+    <ImageView
+        android:id="@+id/appStickerIcon"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:adjustViewBounds="false"
+        android:contentDescription="@null"
+        android:scaleType="fitCenter" />
+</FrameLayout>

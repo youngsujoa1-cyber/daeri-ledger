@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 하루 운행 리포트 PNG 만 공유용으로 내보낸다 (다른 앱에 넘기는 파일 범위를 좁게) -->
+<paths>
+    <cache-path name="reports" path="reports/" />
+    <external-files-path name="pictures" path="Pictures/" />
+</paths>

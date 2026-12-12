@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  콜 앱 화면 읽기 설정.
+  - 화면이 바뀌거나 스크롤될 때만 event 를 받는다 (글자 입력·포커스 알림은 받지 않는다)
+  - 화면 글자를 읽기만 하고, 사용자 대신 누르거나 입력하는 기능은 넣지 않는다
+  - 어떤 앱을 읽을지는 서비스 코드에서 설정값으로 거른다 (packageNames 를 비워 둔다)
+  - flagRetrieveInteractiveWindows: 분할 화면(로지분할·콜마너분할)이나 플로팅 콜 팝업처럼
+    활성 창이 아닌 창의 글자도 windows 목록에서 함께 읽으려면 필요하다 (v1.0.34)
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_description"
+    android:notificationTimeout="120"
+    android:settingsActivity="com.youngsu.daeriledger.ui.MainActivity"
+    android:summary="@string/accessibility_summary" />

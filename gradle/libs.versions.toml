@@ -10,6 +10,9 @@ lifecycle = "2.8.7"
 activity = "1.9.3"
 playServicesAds = "23.5.0"
 playReview = "2.0.2"
+junit = "4.13.2"
+robolectric = "4.14.1"
+androidxTestCore = "1.6.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -26,6 +29,11 @@ play-services-ads = { group = "com.google.android.gms", name = "play-services-ad
 
 # Google Play 인앱 리뷰 (별점 팝업) — 운행 3건째 저장 때 한 번만
 play-review-ktx = { group = "com.google.android.play", name = "review-ktx", version.ref = "playReview" }
+
+# 단위 테스트 (Robolectric — 실제 안드로이드 리소스·SQLite 로 화면·DB 를 확인)
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCore" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

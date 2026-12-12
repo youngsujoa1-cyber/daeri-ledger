@@ -11,6 +11,7 @@ import com.youngsu.daeriledger.databinding.ItemRideBinding
 import com.youngsu.daeriledger.databinding.ItemUnpaidRideBinding
 import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.Money
+import com.youngsu.daeriledger.util.RideListLabel
 import com.youngsu.daeriledger.util.applyBadge
 import com.youngsu.daeriledger.util.dp
 
@@ -21,8 +22,13 @@ import com.youngsu.daeriledger.util.dp
  */
 object RideCardBinder {
 
-    /** 카드 첫 줄 — 경로. 경로를 안 적은 기록은 플랫폼 이름으로 대신해 빈 줄이 생기지 않게 한다. */
-    fun topLine(ride: Ride): String = ride.routeLabel.ifBlank { ride.platformLabel }
+    /**
+     * 카드 첫 줄 — 경로. 경로를 안 적은 기록은 플랫폼 이름으로 대신해 빈 줄이 생기지 않게 한다.
+     *
+     * **목록은 동 단위로 짧게** 쓴다 (`덕풍동 → 성내동`). 전체 주소는 기록([Ride])에 그대로 남아 있고
+     * 카드를 눌러 들어간 수정 화면(`AddRideActivity`)에서 원문 그대로 보인다 (v1.0.38).
+     */
+    fun topLine(ride: Ride): String = RideListLabel.route(ride).ifBlank { ride.platformLabel }
 
     /**
      * 카드 아랫줄 — 플랫폼 · 구분 · (시각) · (콜밭 지역).
@@ -59,8 +65,11 @@ object RideCardBinder {
         b.timeText.text = BizTime.clockLabel(ride.timeMillis)
         b.partText.text = BizTime.partOfDayLabel(ride.timeMillis)
 
-        val route = ride.routeLabel
-        b.routeText.text = route.ifBlank { ride.platformLabel }
+        // 목록 카드는 동 단위로 짧게 — 전체 출발지·도착지는 상세(수정) 화면에서 본다 (v1.0.38)
+        // 지명마다 칸을 나눠 그린다 — 긴 출발지 때문에 도착지가 사라지지 않는다 (v1.0.54)
+        val parts = RideListLabel.routeParts(ride)
+        val route = parts.joinToString(" → ")
+        b.routeRow.setRoute(if (parts.isEmpty()) listOf(ride.platformLabel) else parts)
         // 첫 줄이 플랫폼 이름으로 대신 채워졌으면 아랫줄에서는 플랫폼을 또 쓰지 않는다
         b.platformText.text = ride.platformLabel
         b.platformText.visibility = if (route.isBlank()) View.GONE else View.VISIBLE
@@ -100,7 +109,9 @@ object RideCardBinder {
     /** 미수금 화면 카드의 글자 (버튼·클릭은 화면 쪽에서 붙인다) */
     fun bindUnpaidLines(b: ItemUnpaidRideBinding, ride: Ride) {
         b.dayText.text = BizTime.dayTitle(ride.businessDay)
-        b.titleText.text = topLine(ride)
+        // 경로도 지명마다 칸을 나눠 그린다 (v1.0.54)
+        val parts = RideListLabel.routeParts(ride)
+        b.routeRow.setRoute(if (parts.isEmpty()) listOf(ride.platformLabel) else parts)
         b.subText.text = metaLine(ride, withTime = true)
         bindNote(b.noteText, ride)
         b.incomeText.text = Money.won(ride.total)

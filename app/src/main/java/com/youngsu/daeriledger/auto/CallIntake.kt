@@ -1,0 +1,519 @@
+package com.youngsu.daeriledger.auto
+
+import android.content.Context
+import com.youngsu.daeriledger.data.CallSpotPing
+import com.youngsu.daeriledger.data.CallStatus
+import com.youngsu.daeriledger.data.LedgerRepository
+import com.youngsu.daeriledger.data.Payout
+import com.youngsu.daeriledger.data.PlaceNormalizer
+import com.youngsu.daeriledger.data.Ride
+import com.youngsu.daeriledger.data.SeenCall
+import com.youngsu.daeriledger.data.SeenCallStore
+import com.youngsu.daeriledger.data.ServiceType
+import com.youngsu.daeriledger.settings.AppSettings
+
+/**
+ * 콜 화면에서 읽은 글자를 **떴던 콜 목록**과 **오늘 운행 기록**으로 잇는 곳.
+ *
+ * 접근성 서비스는 화면 글자만 넘기고, 판단·저장·알림은 모두 여기서 한곳에 모아 한다.
+ * 순서:
+ * 1. 설정에서 읽기·기록이 꺼져 있거나 감시 대상이 아닌 앱이면 아무것도 하지 않는다
+ *    (감시 대상 판정은 **앱 표시 이름을 먼저 얻은 뒤** 한다 — 이름으로만 잡히는 분할 앱이 탈락하지 않게)
+ * 2. 화면을 파싱해 콜 카드가 아니면 넘어간다
+ * 3. 같은 콜(프로그램·출발·도착·금액)이 이미 있으면 새 줄을 만들지 않고 상태만 올린다
+ *    — 떴던 콜은 60초·30분 창, 이미 잡은 콜은 24시간 창으로 본다 (v1.0.46 · v1.0.47 · v1.0.51)
+ * 4. 배차·운행 완료이고 자동 입력이 켜져 있으면 기존 계산 규칙으로 운행 기록을 만든다
+ * 5. **잡은 콜**(배차·운행 완료)만 공용 콜밭 집계로 보탠다 — 떴던 콜은 폰 안 목록에만 남긴다 (v1.0.53)
+ * 6. 미니 아이콘·알림에 알린다 (듣는 쪽이 없으면 조용히 지나간다)
+ *
+ * **v1.0.70 — 동기화 락.** 접근성 서비스는 한 화면의 카드 여러 장을 잇달아 넘기고,
+ * 운행 카드에서 사용자가 누르는 `장부 등록`([addToRide])도 다른 스레드에서 들어온다.
+ * 검색→중복 판정→저장→장부 등록 사이에 두 화면이 겹치면 같은 콜이 두 줄·두 건이 될 수 있어
+ * 그 흐름 전체를 [lock] 하나로 묶는다 (저장 후 알림은 짧고, 콜 화면은 초 단위로 바뀌지 않는다).
+ */
+class CallIntake(
+    context: Context,
+    /**
+     * **잡은 콜**(배차·운행 완료로 확인된 콜) 1건을 공용 콜밭 집계로 보낸다 — 기본은 [CallSpotPing] (v1.0.53).
+     * `떴던 콜` 은 폰 안 목록에만 남기고 서버로 보내지 않는다 (사용자: `"잡은 콜만 올려줘"`).
+     * 테스트에서 세는 함수로 갈아 끼운다. 예외는 여기서 삼키지 않는다 — 호출하는 쪽([CallSpotPing])이 안전하게 처리한다.
+     */
+    private val onCaughtCall: (SeenCall, Long) -> Unit = { call, now ->
+        CallSpotPing.onCaughtCall(
+            context = context.applicationContext,
+            settings = AppSettings.get(context.applicationContext),
+            fromPlace = call.fromPlace,
+            capturedAt = call.capturedAt,
+            now = now
+        )
+    }
+) {
+
+    private val appContext: Context = context.applicationContext
+    private val settings = AppSettings.get(appContext)
+    private val store = SeenCallStore(appContext)
+    private val repo = LedgerRepository(appContext)
+
+    /**
+     * 콜 저장·장부 등록 흐름을 한 번에 하나만 돌린다 (v1.0.70).
+     * 접근성 이벤트와 사용자 누름이 겹쳐 `중복 판정` 과 `저장` 사이에 끼어들면 같은 콜이 두 건이 된다.
+     */
+    private val lock = Any()
+
+    /** 처리 결과 — 테스트에서 그대로 확인한다 */
+    data class Outcome(
+        val call: SeenCall,
+        /** 이번에 새 줄로 저장됐는지 (같은 콜을 다시 읽은 것이면 false) */
+        val storedNew: Boolean,
+        /** 자동 입력으로 만든 기록 (없으면 null) */
+        val ride: Ride? = null
+    )
+
+    /**
+     * 접근성 서비스가 화면 하나를 읽을 때마다 부른다.
+     * 콜 카드가 아니거나 설정상 무시할 화면이면 `null`.
+     *
+     * @param appLabel 앱 표시 이름 — 접근성 서비스가 이미 읽어 두었으면 넘겨받는다.
+     *   `로지분할`·`콜마너분할`·`TMAP 대리 기사님`처럼 **이름으로만** 대리 앱인 경우가 있어서
+     *   감시 대상 판정보다 먼저 이름을 확보해야 한다 (v1.0.34 — 이름 없이 거르던 버그 수정).
+     */
+    fun handleScreen(
+        packageName: String,
+        texts: List<String>,
+        now: Long = System.currentTimeMillis(),
+        appLabel: String? = null
+    ): Outcome? = synchronized(lock) {
+        if (!settings.callCaptureEnabled) return@synchronized null
+        if (!settings.seenCallsEnabled && !settings.autoEntryEnabled) return@synchronized null
+
+        // 이름을 **먼저** 얻은 뒤 감시 대상인지 본다. 순서가 뒤집히면 이름으로만 잡히는 분할 앱이 전부 탈락한다
+        val appName = appLabel?.takeIf { it.isNotBlank() } ?: appLabelOf(packageName)
+        if (!settings.isWatchedApp(packageName, appName)) return@synchronized null
+
+        // 한 화면에 콜 카드가 여러 개 떠 있으면 카드마다 한 건씩 (v1.0.36 — 로지·콜마너·카카오T 목록)
+        val parsedCalls = CallScreenParser.parseAll(texts)
+        if (parsedCalls.isEmpty()) return@synchronized null
+
+        val programId = CallPrograms.programIdFor(packageName, appName)
+            ?: CallPrograms.programIdForScreen(texts)
+            ?: FALLBACK_PROGRAM
+        val label = CallPrograms.labelFor(packageName, appName)
+
+        var best: CardResult? = null
+        parsedCalls.forEach { parsed ->
+            val result = handleOne(parsed, packageName, programId, label, now) ?: return@forEach
+            if (best == null || result.priority > best!!.priority) best = result
+        }
+        best?.outcome
+    }
+
+    /** 여러 카드 중 무엇을 이번 화면의 대표로 돌려줄지 — 배차·운행 완료이면서 요금이 있는 카드가 먼저 */
+    private data class CardResult(val outcome: Outcome, val priority: Int)
+
+    /** 카드 하나를 떴던 콜 목록·장부로 잇는다 */
+    private fun handleOne(
+        parsed: ParsedCall,
+        packageName: String,
+        programId: String,
+        label: String,
+        now: Long
+    ): CardResult? {
+        val duplicate = store.findRecentDuplicate(
+            programId = programId,
+            fromPlace = parsed.fromPlace,
+            toPlace = parsed.toPlace,
+            amount = parsed.amount,
+            now = now,
+            newStatus = parsed.status,
+            viaPlace = parsed.viaPlace,
+            newRaw = parsed.snippet,
+            newViaBadge = parsed.hasViaBadge
+        )
+
+        var call: SeenCall
+        val storedNew: Boolean
+        /** 이번 화면에서 콜 상태가 실제로 앞으로 갔는지 — 같은 화면을 다시 읽어 알림을 반복하지 않으려고 */
+        var statusChanged: Boolean
+        /** 이번 화면으로 **이미 장부에 들어간 기록**(경로·결제)을 고쳤는지 — 화면 갱신을 위해 (v1.0.70) */
+        var repaired = false
+        if (duplicate != null) {
+            // 같은 콜이 화면 갱신으로 다시 잡혔다 — 상태만 앞으로 옮긴다
+            val nextStatus = duplicate.status.upgrade(parsed.status)
+            // v1.0.51 — 잡은 콜의 요금은 처음 읽힌 값을 지킨다. `0원`(법인콜)이던 줄이면 이번에 읽힌 요금을 채운다.
+            //   이미 요금이 있던 잡은 콜에서 요금만 달라진 경우는 새 줄도 새 금액도 만들지 않는다 (중복 무시).
+            val nextAmount = when {
+                parsed.amount <= 0 -> duplicate.amount
+                duplicate.amount <= 0 -> parsed.amount
+                duplicate.status.isDriven -> duplicate.amount
+                else -> parsed.amount
+            }
+            // v1.0.55 — 화면에 결제 표시가 새로 보였으면(`즉후)카/` → 후불) 그 값도 옮긴다
+            // v1.0.69 — **결제 칸이 없는 화면**(목록·배차 표)으로 다시 읽었을 때는 먼저 읽은 값을 지우지 않는다
+            //  (`후불` 이라고 적힌 배차 상세를 본 뒤 결제 칸이 없는 목록을 다시 읽어도 현금으로 뒤집히지 않게)
+            val nextPayment = if (parsed.paymentKnown) parsed.payment else duplicate.payment
+            val changed = nextStatus != duplicate.status || nextAmount != duplicate.amount ||
+                nextPayment != duplicate.payment
+            if (changed) store.updateStatus(duplicate.id, nextStatus, nextAmount, nextPayment)
+            // v1.0.68 — 경유콜이 화면마다 다르게 읽혀 구간이 보태졌으면 그 줄의 경로도 바로 고친다
+            //  (`석촌동 → 성곡동` 으로 들어온 같은 65,000원 콜이 `석촌동 → 성곡동 → 안산원시동` 으로 정리된다)
+            val routeRepaired = store.updateRouteIfChanged(
+                duplicate.id, duplicate.fromPlace, duplicate.viaPlace, duplicate.toPlace
+            )
+            if (routeRepaired) repaired = repairEnteredRide(duplicate) || repaired
+            // v1.0.69 — 결제 방식이 새로 확인됐으면 **이미 장부에 들어간 기록**도 같이 고친다
+            //  (목록·배차 표에서 `현금` 기본값으로 먼저 들어간 콜이 상세 화면에서 `후불`로 확인된 경우)
+            if (nextPayment != duplicate.payment) {
+                repaired = repairEnteredPayment(duplicate.copy(payment = nextPayment)) || repaired
+            }
+            // 상태가 앞으로 갔으면(배차 → 운행 완료) 무시했던 콜도 다시 확인 대상으로 올린다
+            val reopened = duplicate.dismissed && nextStatus != duplicate.status
+            if (reopened) store.markDismissed(duplicate.id, false)
+            call = duplicate.copy(
+                status = nextStatus,
+                amount = nextAmount,
+                payment = nextPayment,
+                dismissed = duplicate.dismissed && !reopened,
+                programLabel = label.ifBlank { duplicate.programLabel }
+            )
+            storedNew = false
+            statusChanged = changed
+            // v1.0.53 — 떴던 콜이 화면 갱신으로 **배차·운행 완료**로 올라온 순간에만 집계로 보탠다.
+            //  이미 잡은 콜(배차 → 운행 완료)의 상태 변화는 다시 보내지 않는다.
+            if (changed && !duplicate.status.isDriven && call.status.isDriven) {
+                runCatching { onCaughtCall(call, now) }
+            }
+        } else {
+            // ---- v1.0.46 — `잡은 콜` 줄을 사용자가 지운 뒤 같은 화면을 다시 읽은 경우
+            //  자동 등록이 켜져 있으면 그 콜은 이미 장부에 들어가 있다. 목록 줄만 지웠는데 화면을 다시 읽을 때마다
+            //  `잡은 콜` 에 또 세우지 않고, 이미 있는 운행 기록만 돌려준다 (장부에 두 번 들어가지도 않는다).
+            //  자동 등록이 꺼져 있으면 장부에 아직 없으므로 그대로 새 줄로 세운다 — 사용자가 등록 여부를 정한다.
+            if (parsed.status.isDriven && parsed.amount > 0 && settings.autoEntryEnabled) {
+                findEnteredRide(parsed, programId, now)?.let { existing ->
+                    val ghost = SeenCall(
+                        capturedAt = now,
+                        programId = programId,
+                        programLabel = label,
+                        fromPlace = parsed.fromPlace,
+                        viaPlace = parsed.viaPlace,
+                        toPlace = parsed.toPlace,
+                        amount = parsed.amount,
+                        payment = parsed.payment,
+                        hasViaBadge = parsed.hasViaBadge,
+                        status = parsed.status,
+                        packageName = packageName,
+                        autoEntered = true,
+                        rideId = existing.id,
+                        rawSnippet = parsed.snippet
+                    )
+                    return CardResult(Outcome(call = ghost, storedNew = false, ride = existing), priority = 4)
+                }
+            }
+            call = SeenCall(
+                capturedAt = now,
+                programId = programId,
+                programLabel = label,
+                fromPlace = parsed.fromPlace,
+                viaPlace = parsed.viaPlace,
+                toPlace = parsed.toPlace,
+                amount = parsed.amount,
+                payment = parsed.payment,
+                hasViaBadge = parsed.hasViaBadge,
+                status = parsed.status,
+                packageName = packageName,
+                rawSnippet = parsed.snippet
+            )
+            val id = store.insert(call)
+            call = call.copy(id = id)
+            storedNew = true
+            statusChanged = true
+            // v1.0.53 — **새로 감지된 잡은 콜만** 공용 콜밭 집계에 보탠다.
+            //  떴던 콜은 폰 안 목록에만 남긴다 (v1.0.51 은 떴던 콜을 올렸지만, 뜨는 콜이 너무 많아 서버 한도가 걱정된다는 사용자 요청).
+            //  같은 콜을 다시 읽은 경우는 storedNew=false 라 여기 오지 않는다 (한 건당 한 번).
+            //  실패해도 콜 기록은 그대로다 — CallSpotPing 이 워커 스레드에서 조용히 처리한다.
+            if (call.status.isDriven) {
+                runCatching { onCaughtCall(call, now) }
+            }
+        }
+
+        // ---- 장부 등록은 **사용자가 정한다**
+        //  · 기본(확인 후 등록): 배차·운행 완료로 읽혀도 장부에 넣지 않고 `잡은 콜 (대기)` 로 세워 둔다
+        //    — 잡았다가 취소하는 콜이 장부에 섞이지 않게, 사용자가 `장부 등록` 을 눌러야 기록이 된다
+        //  · 선택(운행 완료 시 자동 등록): 설정에서 켠 경우에만 바로 넣고 알림을 띄운다
+        var ride: Ride? = null
+        var pendingNow = false
+        if (call.status.isDriven && call.amount > 0 && !call.autoEntered && !call.dismissed) {
+            pendingNow = statusChanged
+            if (settings.autoEntryEnabled) {
+                ride = enterRide(call)
+                if (ride != null) {
+                    call = call.copy(autoEntered = true, rideId = ride.id)
+                    CallNotifier.notifyAutoEntry(appContext, call, ride)
+                }
+            } else if (statusChanged) {
+                // 알림의 [장부 등록] / [취소됨·무시] 두 단추로 그 자리에서 정할 수 있게
+                CallNotifier.notifyPending(appContext, call)
+            }
+        }
+
+        if (storedNew && ride == null && !pendingNow && settings.seenCallsEnabled) {
+            // 미니 아이콘이 떠 있으면 그쪽 칩이 알려 준다 — 알림을 두 번 띄우지 않는다
+            if (!SeenCallBus.hasListeners()) CallNotifier.notifySeenCall(appContext, call)
+        }
+        if (storedNew || ride != null || pendingNow || repaired) {
+            // 경로·결제를 고쳤으면 그 기록을 함께 넘겨 `오늘` 카드·최근 목록도 다시 그리게 한다 (v1.0.70)
+            val shown = ride ?: call.rideId.takeIf { it > 0L }?.let { repo.rideById(it) }
+            SeenCallBus.publish(call, shown)
+        }
+
+        // 대표 카드 고르기 — 잡은 콜(요금 있음) > 잡은 콜 > 새로 저장 > 나머지
+        val priority = when {
+            call.status.isDriven && call.amount > 0 -> 4
+            call.status.isDriven -> 3
+            storedNew -> 2
+            else -> 1
+        }
+        return CardResult(Outcome(call = call, storedNew = storedNew, ride = ride), priority)
+    }
+
+    /**
+     * 이미 장부에 들어간 같은 콜의 운행 기록 — `잡은 콜` 목록 줄을 지운 뒤 화면을 다시 읽었을 때 쓴다 (v1.0.46).
+     *
+     * [DUPLICATE_RIDE_WINDOW_MS](24시간) 안에서 프로그램·요금·구간이 같은 기록을 찾는다.
+     * 장부에는 v1.0.45 부터 지역명만 짧게 들어가므로, **콜 화면에서 읽은 원문**과 **짧게 줄인 이름**
+     * 두 가지로 견준다 — 원문도 [PlaceNormalizer.samePlace] 가 동 단위로 견주므로 글자가 달라도 잡힌다.
+     *
+     * **v1.0.57** — 그 사이에 다른 콜을 새로 잡았더라도 이미 장부에 들어간 **같은 콜**은 다시 넣지 않는다.
+     * v1.0.51 은 다른 콜을 잡으면 차단을 풀었는데, 그 바람에 콜마너·티맵 화면을 번갈아 다시 열 때
+     * 이전 콜이 연쇄로 중복 입력됐다 (실기기 2026-12-04 21:51 논현→동천동 · 22:40 고기동→마장면 ·
+     * 22:51 논현→동천동 재인식 · 22:52 고기동→마장면 재인식).
+     * 이제는 장부 기록에 이미 같은 콜이 있으면 그 기록을 돌려준다 — 다른 콜은 구간·요금이 달라
+     * 이 견줌에 걸리지 않는다.
+     */
+    private fun findEnteredRide(
+        parsed: ParsedCall,
+        programId: String,
+        now: Long
+    ): Ride? {
+        // v1.0.58 — 같은 동·같은 요금이라도 **상세 주소(건물·지번)가 다르면 새 운행**이다.
+        //  `정자동 젤존빌딩 → 수내동` 뒤 `정자동 백궁빌딩 → 수내동` 은 장부에 둘 다 들어가야 한다
+        if (store.hasDifferentDetailDriven(programId, parsed.fromPlace, parsed.toPlace, parsed.amount, now)) {
+            return null
+        }
+        val draft = AutoRideBuilder.build(
+            terms = termsFor(programId),
+            amount = parsed.amount,
+            capturedAt = now,
+            fromPlace = parsed.fromPlace,
+            viaPlace = parsed.viaPlace,
+            toPlace = parsed.toPlace,
+            cutoffHour = settings.cutoffHour,
+            // v1.0.65 — 카카오T 현금은 역산하지 않으므로 결제 수단을 콕 넘겨 장부에 들어간 총매출과 같은 값으로 건준다
+            payment = parsed.payment
+        )
+        fun find(fromPlace: String, toPlace: String): Ride? = repo.findDuplicateRide(
+            platformId = draft.platformId,
+            gross = draft.gross,
+            net = draft.net,
+            fromPlace = fromPlace,
+            toPlace = toPlace,
+            atMs = draft.timeMillis,
+            windowMs = DUPLICATE_RIDE_WINDOW_MS
+        )
+        val found = find(parsed.fromPlace, parsed.toPlace)
+            ?: find(PlaceNormalizer.shortArea(parsed.fromPlace), PlaceNormalizer.shortArea(parsed.toPlace))
+            ?: return null
+        return found
+    }
+
+    /**
+     * `떴던 콜` 목록에서 한 번 눌러 오늘 운행 기록에 넣는다.
+     * 이미 넣은 콜이면 다시 넣지 않고 그 기록을 돌려준다.
+     */
+    fun addToRide(call: SeenCall, now: Long = System.currentTimeMillis()): Ride? = synchronized(lock) {
+        // 화면에 들고 있던 값이 낡았을 수 있으니 저장된 줄을 다시 읽어 두 번 넣지 않는다
+        val fresh = if (call.id > 0L) store.byId(call.id) ?: call else call
+        if (fresh.autoEntered && fresh.rideId > 0L) return@synchronized repo.rideById(fresh.rideId)
+        val ride = enterRide(fresh, now) ?: return@synchronized null
+        SeenCallBus.publish(fresh.copy(autoEntered = true, rideId = ride.id), ride)
+        ride
+    }
+
+    /**
+     * `취소됨 · 무시` — 잡았다가 취소한 콜을 장부에서 빼고 대기에서도 내린다.
+     * 목록에는 남겨 두어 나중에 `장부 등록` 을 누를 수도 있다.
+     */
+    fun dismiss(call: SeenCall) {
+        synchronized(lock) { if (call.id > 0L) store.markDismissed(call.id, true) }
+    }
+
+    /** 계산 조건 — 지금 설정된 그 플랫폼의 수수료율·보험·세금 */
+    fun termsFor(programId: String): AutoRideBuilder.Terms = AutoRideBuilder.Terms(
+        programId = programId,
+        feePercent = settings.effectiveFeePercent(programId),
+        tipFeePercent = settings.tipFeePercent,
+        insurancePerCall = settings.insuranceFor(ServiceType.DAERI),
+        employmentPercent = settings.employmentInsurancePercent,
+        netShown = settings.platformNetShown(programId)
+    )
+
+    /** 앱 표시 이름 — 설치돼 있지 않거나 이름을 못 읽으면 빈 글자 */
+    private fun appLabelOf(packageName: String): String =
+        labelCache[packageName] ?: runCatching {
+            val info = appContext.packageManager.getApplicationInfo(packageName, 0)
+            appContext.packageManager.getApplicationLabel(info).toString()
+        }.getOrDefault("").also { label ->
+            if (label.isNotEmpty()) labelCache[packageName] = label
+        }
+
+    /** 앱마다 이름을 매번 PackageManager 에 묻지 않도록 한 번 읽은 이름을 들고 있는다 */
+    private val labelCache = HashMap<String, String>()
+
+    /**
+     * 경유콜 병합으로 구간이 보완됐을 때 **이미 장부에 들어간 운행 기록의 경로도 같이 고친다** (v1.0.68).
+     *
+     * 자동 입력이 켜져 있으면 첫 화면(`석촌동 → 성곡동`)이 골바로 장부에 들어간다. 그 뒤 배차 상세가
+     * `석촌동 → 안산원시동` 으로 보여 경유지가 보태지면, 장부 카드에도 `석촌동 → 성곡동 → 안산원시동`
+     * 처럼 보여야 한다. **지명만 바꾸고 금액·수수료·시각은 건드리지 않는다** — 계산은 이미 맞다.
+     *
+     * @return 기록을 실제로 고쳤으면 `true` — 화면(미니 팝업·오늘 카드) 갱신에 쓴다 (v1.0.70)
+     */
+    private fun repairEnteredRide(call: SeenCall): Boolean {
+        if (!call.autoEntered || call.rideId <= 0L) return false
+        val ride = repo.rideById(call.rideId) ?: return false
+        val fixed = ride.copy(
+            fromPlace = PlaceNormalizer.shortArea(call.fromPlace).ifBlank { ride.fromPlace },
+            viaPlace = PlaceNormalizer.shortArea(call.viaPlace).ifBlank { ride.viaPlace },
+            toPlace = PlaceNormalizer.shortArea(call.toPlace).ifBlank { ride.toPlace }
+        )
+        if (fixed.fromPlace == ride.fromPlace && fixed.viaPlace == ride.viaPlace &&
+            fixed.toPlace == ride.toPlace
+        ) {
+            return false
+        }
+        repo.saveRide(fixed)
+        return true
+    }
+
+    /**
+     * 이미 장부에 들어간 기록의 **결제 방식**을 화면에서 새로 읽은 값으로 고친다 (v1.0.69).
+     *
+     * 실기기 제보 2026-12-09 01:00 — 콜 목록·배차 표에는 결제 칸이 없어 `현금` 기본값으로 장부에 먼저 들어간
+     * `삼평동 → 신천동 35,000원` 콜이, 바로 이어진 배차 상세(`현금 0원` · `예상 후불요금 : 35,000원`)를 읽은
+     * 뒤에도 `오늘` 카드에 `현금` 으로 남았다. `떴던 콜` 줄만 고치고 장부 기록은 그대로였기 때문이다.
+     *
+     * 금액은 **결제 방식에 따라 역산 여부가 갈리는 플랫폼**(카카오T)에서만 다시 계산하고, 그 밖(로지·콜마너·티맵·핸들·개인콜)은
+     * 결제 칸만 바꾼다. 수수료율·건당 보험료·시각·메모는 건드리지 않는다.
+     *
+     * @return 기록을 실제로 고쳤으면 `true` — 화면(미니 팝업·오늘 카드) 갱신에 쓴다 (v1.0.70)
+     */
+    private fun repairEnteredPayment(call: SeenCall): Boolean {
+        if (!call.autoEntered || call.rideId <= 0L) return false
+        val ride = repo.rideById(call.rideId) ?: return false
+        if (ride.payment == call.payment) return false
+        val netShown = settings.platformNetShown(ride.platformId)
+        val wasReverse = Payout.netShownFor(ride.platformId, netShown, ride.payment)
+        val nowReverse = Payout.netShownFor(ride.platformId, netShown, call.payment)
+        val fixed = if (wasReverse == nowReverse || call.amount <= 0) {
+            ride.copy(payment = call.payment)
+        } else {
+            // 역산이 걸리는 플랫폼은 화면 금액에서 총매출을 다시 낸다 — 저장해 둔 수수료율을 그대로 쓴다
+            val rebuilt = AutoRideBuilder.build(
+                terms = termsFor(call.programId).copy(feePercent = ride.feePercent),
+                amount = call.amount,
+                capturedAt = call.capturedAt.takeIf { it > 0L } ?: ride.timeMillis,
+                fromPlace = call.fromPlace,
+                viaPlace = call.viaPlace,
+                toPlace = call.toPlace,
+                cutoffHour = settings.cutoffHour,
+                payment = call.payment
+            )
+            ride.copy(payment = call.payment, gross = rebuilt.gross, feeAmount = rebuilt.feeAmount)
+        }
+        if (fixed == ride) return false
+        repo.saveRide(fixed)
+        return true
+    }
+
+    private fun enterRide(call: SeenCall, now: Long = System.currentTimeMillis()): Ride? {
+        if (call.amount <= 0) return null
+        // 판단 기준 시각은 **이 콜이 잡힌 시각**이다 — 화면을 읽은 지 한참 뒤에 눌러도 같은 결과가 나오게
+        val at = call.capturedAt.takeIf { it > 0L } ?: now
+        val terms = termsFor(call.programId)
+        val draft = AutoRideBuilder.build(
+            terms = terms,
+            amount = call.amount,
+            capturedAt = at,
+            fromPlace = call.fromPlace,
+            viaPlace = call.viaPlace,
+            toPlace = call.toPlace,
+            cutoffHour = settings.cutoffHour,
+            payment = call.payment
+        )
+        // ---- 같은 콜이 이미 장부에 들어갔으면 새로 넣지 않는다 (v1.0.40)
+        //  · 콜 앱 화면에 따라 같은 콜의 주소가 `신현동` / `경기 광주시 신현동 504-13` 처럼 다르게 읽혀
+        //    `떴던 콜` 에 두 줄이 생길 수 있다. 두 줄을 모두 눌러도 기록은 한 건이어야 한다 (실기기 01:13 제보).
+        // 장부에는 짧은 지역명이 들어가지만, 같은 콜인지는 **콜 화면에서 읽은 원문**으로도 한 번 더 견준다
+        // — `경기 용인시 처인구 ...`(말줄임)와 `경기 용인시 처인구 역북동 123` 은 짧게 줄이면
+        //   서로 다른 글자가 되어(`경기 용인시 처인구` ↔ `역북동`) 견줄 수 없다 (v1.0.45)
+        // v1.0.58 — 다만 같은 동·같은 요금이어도 **상세 주소(건물·지번)가 다른** 잡은 콜이 있으면
+        //  (`정자동 젤존빌딩` ↔ `정자동 백궁빌딩`) 다른 운행이다 — 장부 중복 검사를 건너뛰고 따로 넣는다.
+        //  장부에는 동 이름만 들어가서 그 검사만으로는 두 번째 운행이 사라진다.
+        val distinctDetail = store.hasDifferentDetailDriven(
+            programId = call.programId,
+            fromPlace = call.fromPlace,
+            toPlace = call.toPlace,
+            amount = call.amount,
+            now = at
+        )
+        val existing = if (distinctDetail) null else (repo.findDuplicateRide(
+            platformId = draft.platformId,
+            gross = draft.gross,
+            net = draft.net,
+            fromPlace = call.fromPlace,
+            toPlace = call.toPlace,
+            atMs = draft.timeMillis,
+            windowMs = DUPLICATE_RIDE_WINDOW_MS
+        ) ?: repo.findDuplicateRide(
+            platformId = draft.platformId,
+            gross = draft.gross,
+            net = draft.net,
+            fromPlace = draft.fromPlace,
+            toPlace = draft.toPlace,
+            atMs = draft.timeMillis,
+            windowMs = DUPLICATE_RIDE_WINDOW_MS
+        ))
+        if (existing != null) {
+            settings.lastPlatformId = call.programId
+            settings.lastServiceType = ServiceType.DAERI.id
+            if (call.id > 0L) store.markAutoEntered(call.id, existing.id)
+            return existing
+        }
+        val saved = repo.insertRideReturning(draft)
+        if (saved.id <= 0L) return null
+        settings.lastPlatformId = call.programId
+        settings.lastServiceType = ServiceType.DAERI.id
+        if (call.id > 0L) store.markAutoEntered(call.id, saved.id)
+        return saved
+    }
+
+    companion object {
+        /**
+         * 이름을 모르는 콜 앱에서 잡힌 콜의 기본 프로그램.
+         * 로지처럼 `총매출 20% 차감` 기준으로 넣고, 설정 → 플랫폼 수수료에서 바로잡을 수 있다.
+         */
+        const val FALLBACK_PROGRAM = "roji"
+
+        /**
+         * 같은 콜을 두 번 장부에 넣지 않기 위해 견주는 시간 폭 (24시간, v1.0.51).
+         *
+         * 실기기 제보(21:24→21:34, 22:42→23:00): 10분 이상 운행 중에 화면이 다시 읽히면
+         * 10분 창을 벗어나 장부에 두세 번 들어갔다. v1.0.47 에서 60분으로 늘렸고,
+         * v1.0.51 에서 **24시간**으로 넓혔다 — 하루 안에 배차 화면이 다시 읽혀도 같은 콜은 한 건이다.
+         * **v1.0.57** 부터는 그 사이에 다른 콜을 새로 잡았더라도 같은 콜이면 새 기록도 새 줄도 만들지 않는다.
+         */
+        const val DUPLICATE_RIDE_WINDOW_MS = 24 * 60 * 60_000L
+
+        /** 목록에서 쓸 상태 이름 */
+        fun statusLabel(status: CallStatus): String = status.label
+    }
+}

@@ -1,0 +1,242 @@
+package com.youngsu.daeriledger.ui.settings
+
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.youngsu.daeriledger.R
+import com.youngsu.daeriledger.auto.CallPrograms
+import com.youngsu.daeriledger.databinding.ActivityWatchAppsBinding
+import com.youngsu.daeriledger.databinding.ItemWatchAppBinding
+import com.youngsu.daeriledger.databinding.ItemWatchHeaderBinding
+import com.youngsu.daeriledger.settings.AppSettings
+
+/**
+ * **스티커 앱 고르기** — 화면에 플로팅 아이콘으로 띄울 앱을 고른다.
+ *
+ * v1.0.43 에서 콜 감지 목록과 스티커 목록을 갈랐고, **v1.0.44 에서 `콜 감지 앱 고르기` 를 없앴다.**
+ * 대리 콜 앱은 이름·패키지로 모두 자동 감지하므로([CallPrograms.looksLikeCallApp]) 이 화면은
+ * 스티커 목록(`stickerApps`)만 다룬다. 내비·음악·카톡 같은 일반 앱도 자유롭게 넣고 뺄 수 있다.
+ *
+ * - `[추가]`/`[제거]` 는 `stickerApps` 만 바꾼다 — 콜 감지와는 무관하다
+ * - 대리장부 가족 앱(`com.youngsu.*`)은 목록에 올리지 않는다 (스티커로도 띄우지 않는다)
+ *
+ * 개인 테스트 APK 라서 `QUERY_ALL_PACKAGES` 로 설치된 앱 전체를 볼 수 있다.
+ */
+class WatchAppsActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityWatchAppsBinding
+    private lateinit var settings: AppSettings
+    private val adapter = AppsAdapter(
+        onAdd = { app -> add(app) },
+        onRemove = { app -> remove(app) }
+    )
+
+    private var allApps: List<InstalledApp> = emptyList()
+
+    /** 설치된 앱 하나 — 아이콘은 그릴 때 읽는다 (목록이 커도 느려지지 않게) */
+    data class InstalledApp(
+        val packageName: String,
+        val label: String,
+        val system: Boolean
+    )
+
+    /** 목록 한 줄 — 구역 제목이거나 앱 하나 */
+    private data class PickerRow(
+        val header: String? = null,
+        val app: InstalledApp? = null,
+        val selected: Boolean = false
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityWatchAppsBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.updatePadding(top = bars.top, bottom = bars.bottom)
+            insets
+        }
+
+        settings = AppSettings.get(this)
+        binding.screenTitle.text = "스티커 앱 고르기"
+        binding.screenSubtitle.text = "화면에 띄울 앱을 고르세요 · 콜 감지와 따로예요"
+
+        binding.appsRecycler.layoutManager = LinearLayoutManager(this)
+        binding.appsRecycler.adapter = adapter
+        binding.backButton.setOnClickListener { finish() }
+        binding.searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) = refresh(true)
+        })
+
+        allApps = loadInstalledApps()
+        // v1.0.43 — 스티커 목록을 처음 열 때, 예전 버전에서 떠 있던 스티커(콜 감지 목록과 같았다)를 그대로 넘겨받는다
+        settings.migrateStickerAppsOnce(
+            allApps.filter { settings.legacyWatchedForSticker(it.packageName, it.label) }
+                .map { it.packageName }
+                .toSet()
+        )
+        refresh(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 스티커 앱을 고르고 나오면 떠 있는 스티커도 새 목록으로 다시 그린다
+        com.youngsu.daeriledger.overlay.FloatingIconService.refresh(this)
+    }
+
+    private fun loadInstalledApps(): List<InstalledApp> {
+        val pm = packageManager
+        val apps = runCatching {
+            pm.getInstalledApplications(PackageManager.GET_META_DATA)
+                .asSequence()
+                .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+                // 대리장부 가족 앱은 스티커 목록에도 올리지 않는다 — 골라도 띄우지 않는다.
+                // 콜 감지와 달리 내비·음악·카톡 같은 일반 앱은 일부러 넣는 곳이라 거르지 않는다.
+                .filterNot { CallPrograms.isOwnApp(it.packageName) }
+                .map { info ->
+                    InstalledApp(
+                        packageName = info.packageName,
+                        label = runCatching { pm.getApplicationLabel(info).toString() }
+                            .getOrDefault(info.packageName),
+                        system = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    )
+                }
+                .toList()
+        }.getOrDefault(emptyList())
+        return apps.sortedWith(compareBy({ it.system }, { it.label }))
+    }
+
+    private fun add(app: InstalledApp) {
+        settings.stickerApps = settings.stickerApps + app.packageName
+        refresh()
+    }
+
+    private fun remove(app: InstalledApp) {
+        settings.stickerApps = settings.stickerApps - app.packageName
+        refresh()
+    }
+
+    /**
+     * 목록 다시 그리기.
+     * @param rebuild 설치 앱 목록까지 다시 읽을지 (검색어가 바뀌면 이름만 거르면 되므로 false)
+     */
+    private fun refresh(rebuild: Boolean = false) {
+        if (rebuild && allApps.isEmpty()) allApps = loadInstalledApps()
+        val query = binding.searchInput.text?.toString().orEmpty().trim()
+        val installed = allApps.filter {
+            query.isEmpty() || it.label.contains(query, true) || it.packageName.contains(query, true)
+        }
+        val selected = installed.filter { settings.isStickerApp(it.packageName, it.label) }
+        val others = installed.filterNot { settings.isStickerApp(it.packageName, it.label) }
+
+        binding.summaryText.text = "스티커 앱 ${selected.size}개 · 전체 ${installed.size}개"
+        adapter.submit(selected, others)
+    }
+
+    private inner class AppsAdapter(
+        private val onAdd: (InstalledApp) -> Unit,
+        private val onRemove: (InstalledApp) -> Unit
+    ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        private var rows: List<PickerRow> = emptyList()
+
+        fun submit(selected: List<InstalledApp>, others: List<InstalledApp>) {
+            val list = ArrayList<PickerRow>()
+            list.add(PickerRow(header = "스티커 앱 (${selected.size})"))
+            if (selected.isEmpty()) list.add(PickerRow(header = "  아직 고른 앱이 없어요 — 아래에서 추가하세요"))
+            selected.forEach { list.add(PickerRow(app = it, selected = true)) }
+            list.add(PickerRow(header = "전체 앱 목록"))
+            others.forEach { list.add(PickerRow(app = it, selected = false)) }
+            rows = list
+            notifyDataSetChanged()
+        }
+
+        override fun getItemCount(): Int = rows.size
+
+        override fun getItemViewType(position: Int): Int = if (rows[position].header != null) TYPE_HEADER else TYPE_APP
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            val inflater = LayoutInflater.from(parent.context)
+            return if (viewType == TYPE_HEADER) {
+                HeaderHolder(ItemWatchHeaderBinding.inflate(inflater, parent, false))
+            } else {
+                AppHolder(ItemWatchAppBinding.inflate(inflater, parent, false))
+            }
+        }
+
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val row = rows[position]
+            if (holder is HeaderHolder) {
+                holder.bind(row.header.orEmpty())
+                return
+            }
+            holder as AppHolder
+            val app = row.app ?: return
+            holder.bind(app, row.selected, onAdd, onRemove)
+        }
+    }
+
+    private class HeaderHolder(private val b: ItemWatchHeaderBinding) :
+        RecyclerView.ViewHolder(b.root) {
+        fun bind(text: String) {
+            b.headerText.text = text
+        }
+    }
+
+    private inner class AppHolder(private val b: ItemWatchAppBinding) :
+        RecyclerView.ViewHolder(b.root) {
+
+        fun bind(
+            app: InstalledApp,
+            selected: Boolean,
+            onAdd: (InstalledApp) -> Unit,
+            onRemove: (InstalledApp) -> Unit
+        ) {
+            val context = b.root.context
+            b.appName.text = app.label
+            b.appPackage.text = app.packageName
+            b.appAction.text = if (selected) "제거" else "추가"
+            b.appAction.setTextColor(
+                if (selected) context.getColor(R.color.text_secondary) else context.getColor(R.color.accent)
+            )
+            b.appAction.setBackgroundResource(if (selected) R.drawable.bg_pill else R.drawable.bg_pill_accent)
+            b.appAction.setOnClickListener {
+                if (selected) onRemove(app) else onAdd(app)
+            }
+
+            b.appIcon.setImageDrawable(iconFor(context, app.packageName))
+        }
+
+        private fun iconFor(context: android.content.Context, packageName: String): Drawable? =
+            runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
+    }
+
+    companion object {
+        private const val TYPE_HEADER = 0
+        private const val TYPE_APP = 1
+
+        /** 스티커 앱 고르기 — `FloatingIconService` 가 이 목록(`stickerApps`)만 본다 */
+        fun stickerIntent(context: android.content.Context): Intent =
+            Intent(context, WatchAppsActivity::class.java)
+
+        /** 예전 이름 — 이제 스티커 앱 고르기 하나뿐이라 같은 화면을 연다 */
+        fun intent(context: android.content.Context): Intent = stickerIntent(context)
+    }
+}

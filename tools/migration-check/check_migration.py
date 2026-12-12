@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""DB v1·v2·v3 → v4 마이그레이션 무손실 검사.
+"""DB v1·v2·v3 → v7 마이그레이션 무손실 검사.
 
 앱은 Room 대신 표준 SQLite(SQLiteOpenHelper)를 쓴다. v1.0.11 에서 운행 테이블에
 경유지(via_place) 칸이 늘어 DB_VERSION 이 2 → 3, v1.0.15 에서 내 콜밭에
 구분(service)·지역(area) 칸이 늘어 3 → 4 가 되었다.
 이 검사는 예전 버전 스키마 그대로 DB 를 만들어 (실사용 규모 11,876건 + 지출 + 휴무일 + 콜밭)
 앱의 onUpgrade 가 하는 일을 그대로 적용한 뒤, 기존 값이 하나도 바뀌지 않았는지 본다.
+
+v1.1.0 에서는 Pro 앱(자동 콜카드)을 합치며 v5(떴던 콜 테이블)·v6(결제 칸)·v7(경유 배지 칸)이
+한꺼번에 올라간다 — 예전 기록은 그대로이고 새 테이블·칸만 더해진다.
 
 v1.0.32 부터는 프로그램 7종(대구사랑·대구시민·대구세종·트리콜·수퍼드라이버·오픈마일·별대리)이
 늘고 `사용할 프로그램 선택` 체크로 화면에 보일 프로그램을 고른다. 이 검사는 DB 스키마를 바꾸지 않고
@@ -221,7 +224,10 @@ def source_alignment():
         src))
     guard = "if (!hasColumn(db, T_SPOTS, C_SERVICE))" in src and \
             "if (!hasColumn(db, T_SPOTS, C_AREA))" in src
-    expect("소스 DB_VERSION", version, 4)
+    expect("소스 DB_VERSION", version, 7)
+    expect("onUpgrade 에 떴던 콜 테이블(v5)", "if (oldVersion < 5) createSeenCalls(db)" in src, True)
+    expect("onUpgrade 에 결제 칸(v6)", "if (oldVersion < 6) addSeenCallPaymentColumn(db)" in src, True)
+    expect("onUpgrade 에 경유 배지 칸(v7)", "if (oldVersion < 7) addSeenCallViaBadgeColumn(db)" in src, True)
     expect("소스 경유 칸 이름", via, "via_place")
     expect("소스 지역 칸 이름", area, "area")
     expect("CREATE TABLE 에 경유 칸", create_has_via, True)
@@ -245,13 +251,46 @@ def migrate_v2_to_v3(db):
     db.commit()
 
 
-def migrate_v3_to_v4(db):
-    """앱 onUpgrade 의 `< 4` 부분 그대로 — 이미 있으면 건너뛴다"""
+# 떴던 콜 테이블 — 앱의 createSeenCalls 와 같은 문 (v5)
+T_SEEN_CALLS = """
+CREATE TABLE IF NOT EXISTS seen_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    captured_at INTEGER NOT NULL,
+    program_id TEXT NOT NULL,
+    program_label TEXT NOT NULL DEFAULT '',
+    from_place TEXT NOT NULL DEFAULT '',
+    via_place TEXT NOT NULL DEFAULT '',
+    to_place TEXT NOT NULL DEFAULT '',
+    amount INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'dropped',
+    package_name TEXT NOT NULL DEFAULT '',
+    auto_entered INTEGER NOT NULL DEFAULT 0,
+    ride_id INTEGER NOT NULL DEFAULT 0,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    raw_snippet TEXT NOT NULL DEFAULT '',
+    payment TEXT NOT NULL DEFAULT 'cash',
+    via_badge INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+
+def migrate_v3_to_v7(db):
+    """앱 onUpgrade 의 `< 4` ~ `< 7` 부분 그대로 — 이미 있으면 건너뛴다"""
     if "service" not in column_names(db, "my_spots"):
         db.execute("ALTER TABLE my_spots ADD COLUMN service TEXT NOT NULL DEFAULT 'daeri'")
     if "area" not in column_names(db, "my_spots"):
         db.execute("ALTER TABLE my_spots ADD COLUMN area TEXT NOT NULL DEFAULT ''")
-    db.execute("PRAGMA user_version = 4")
+    # v5 — 떴던 콜 테이블
+    if "seen_calls" not in [r[0] for r in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]:
+        db.execute(T_SEEN_CALLS)
+    # v6 — 결제 수단 칸
+    if "payment" not in column_names(db, "seen_calls"):
+        db.execute("ALTER TABLE seen_calls ADD COLUMN payment TEXT NOT NULL DEFAULT 'cash'")
+    # v7 — 경유콜 표시 칸
+    if "via_badge" not in column_names(db, "seen_calls"):
+        db.execute("ALTER TABLE seen_calls ADD COLUMN via_badge INTEGER NOT NULL DEFAULT 0")
+    db.execute("PRAGMA user_version = 7")
     db.commit()
 
 
@@ -270,7 +309,7 @@ def check_v2_to_v4(tmp: Path):
 
     db = sqlite3.connect(path)
     migrate_v2_to_v3(db)
-    migrate_v3_to_v4(db)
+    migrate_v3_to_v7(db)
     after_cols = column_names(db, "rides")
     expect("기존 운행 건수 유지", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], before_count)
     expect("기존 건수 = 11,876", before_count, RIDES)
@@ -281,7 +320,26 @@ def check_v2_to_v4(tmp: Path):
            db.execute("SELECT COUNT(*) FROM rides WHERE via_place = ''").fetchone()[0], RIDES)
     expect("지출 건수 유지", db.execute("SELECT COUNT(*) FROM expenses").fetchone()[0], EXPENSES)
     expect("휴무일 유지", db.execute("SELECT COUNT(*) FROM off_days").fetchone()[0], OFF_DAYS)
-    expect("user_version", db.execute("PRAGMA user_version").fetchone()[0], 4)
+    expect("user_version", db.execute("PRAGMA user_version").fetchone()[0], 7)
+
+    # v1.1.0 — Pro 병합으로 v5(떴던 콜)·v6(결제 칸)·v7(경유 배지)까지 한 번에 올라온다
+    seen_cols = column_names(db, "seen_calls")
+    expect("떴던 콜 테이블 생김", "seen_calls" in [r[0] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()], True)
+    expect("떴던 콜 결제 칸(v6)", "payment" in seen_cols, True)
+    expect("떴던 콜 경유 배지 칸(v7)", "via_badge" in seen_cols, True)
+    db.execute(
+        "INSERT INTO seen_calls (captured_at, program_id, program_label, from_place, to_place,"
+        " amount, status, package_name, payment, via_badge)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (1_764_000_000_000, "kakao", "카카오T 대리", "사우동", "야탑동", 28_000, "assigned",
+         "com.kakaomobility.daeri", "card", 1))
+    db.commit()
+    expect("떴던 콜 저장·읽기", db.execute(
+        "SELECT program_id, from_place, to_place, amount, payment, via_badge FROM seen_calls"
+    ).fetchone(), ("kakao", "사우동", "야탑동", 28_000, "card", 1))
+    expect("떴던 콜이 운행 기록을 건드리지 않는다",
+           db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], before_count)
     expect("무결성 검사", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
     # 내 콜밭 — 예전에 저장한 콜밭은 그대로, 새 칸만 기본값으로 채워진다
@@ -362,7 +420,7 @@ def check_v1_to_v4(tmp: Path):
     db.execute(T_OFF_DAYS)                                        # if (oldVersion < 2)
     if "via_place" not in column_names(db, "rides"):              # if (oldVersion < 3)
         db.execute("ALTER TABLE rides ADD COLUMN via_place TEXT NOT NULL DEFAULT ''")
-    migrate_v3_to_v4(db)                                          # if (oldVersion < 4)
+    migrate_v3_to_v7(db)                                          # if (oldVersion < 4)
     expect("v1 운행 건수 유지", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], before)
     expect("v1 기존 값 지문 동일", fingerprint(db), fp)
     expect("v1 → 경유 칸 생김", column_names(db, "rides")[-1], "via_place")
@@ -398,8 +456,11 @@ LEGACY_PLATFORMS = [
     ("icon", "아이콘"),
     ("personal", "개인콜"),
 ]
+# v1.1.0 — Pro 의 `호출앱(callapp)` 이 합쳐져 15종 (개인콜 바로 앞)
+CALLAPP = ("callapp", "호출앱")
 EXPECTED_ORDER = [p[0] for p in LEGACY_PLATFORMS[:6]] + [p[0] for p in NEW_PLATFORMS] + \
-    ["personal"]
+    ["callapp", "personal"]
+ALL_PLATFORMS = LEGACY_PLATFORMS + NEW_PLATFORMS + [CALLAPP]
 
 
 def platform_defs():
@@ -416,14 +477,15 @@ def platform_defs():
 def check_platform_source():
     """신규 7종 정의·순서·기본 체크 상태가 소스에 그대로 있는지"""
     defs = platform_defs()
-    expect("프로그램 14종 정의", len(defs), 14)
+    expect("프로그램 15종 정의", len(defs), 15)
     expect("프로그램 순서", [d[0] for d in defs], EXPECTED_ORDER)
     expect("신규 7종 이름", [d[1] for d in defs][6:13], [p[1] for p in NEW_PLATFORMS])
     for pid, label, fee, net in defs[6:13]:
         expect(f"{label} 기본 수수료 20%", fee, 20.0)
         expect(f"{label} 총매출 모드", net, False)
-    expect("기존 7종 이름 그대로", [d[1] for d in defs if d[0] not in dict(NEW_PLATFORMS)],
+    expect("기존 7종 이름 그대로", [d[1] for d in defs if d[0] in dict(LEGACY_PLATFORMS)],
            [p[1] for p in LEGACY_PLATFORMS])
+    expect("호출앱은 개인콜 바로 앞", [d[0] for d in defs][-2:], ["callapp", "personal"])
 
     src = MODELS_SOURCE.read_text(encoding="utf-8")
     defaults = re.search(r"DEFAULT_ENABLED_IDS: List<String> =\s*listOf\(([^)]*)\)", src, re.S)
@@ -456,7 +518,7 @@ def check_platform_source():
     bm = BACKUP_SOURCE.read_text(encoding="utf-8")
     expect("백업에 체크 상태", '"enabledPlatforms"' in bm, True)
     expect("복원에 체크 상태", 'optJSONArray("enabledPlatforms")' in bm, True)
-    expect("백업 수수료는 14종 모두", "Platforms.ALL.forEach { p ->" in bm, True)
+    expect("백업 수수료는 15종 모두", "Platforms.ALL.forEach { p ->" in bm, True)
 
 
 def check_platform_db(tmp: Path):
@@ -483,17 +545,17 @@ def check_platform_db(tmp: Path):
             tuple(values[c] for c in order),
         )
 
-    # 예전 7종 한 건씩 + 신규 7종 한 건씩
-    for i, (pid, _label) in enumerate(LEGACY_PLATFORMS + NEW_PLATFORMS):
+    # 예전 7종 · 신규 7종 · 호출앱 한 건씩
+    for i, (pid, _label) in enumerate(ALL_PLATFORMS):
         insert("2026-11-28", 1_764_000_000_000 + i, pid, 25_000)
     db.commit()
-    expect("14종 기록 저장", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], 14)
+    expect("15종 기록 저장", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], 15)
     groups = db.execute(
         "SELECT platform, COUNT(*), SUM(gross), SUM(fee_amount) FROM rides GROUP BY platform"
     ).fetchall()
-    expect("플랫폼별 집계 14줄", len(groups), 14)
+    expect("플랫폼별 집계 15줄", len(groups), 15)
     expect("신규 7종도 집계에 나온다",
-           sorted(pid for pid, *_ in groups), sorted(p[0] for p in LEGACY_PLATFORMS + NEW_PLATFORMS))
+           sorted(pid for pid, *_ in groups), sorted(p[0] for p in ALL_PLATFORMS))
     new_rows = {row[0]: row for row in groups if row[0] in dict(NEW_PLATFORMS)}
     expect("신규 7종 수수료 20%", [r[3] for r in new_rows.values()], [5_000] * 7)
 
@@ -505,14 +567,15 @@ def check_platform_db(tmp: Path):
     ).fetchone()[0]
     total = db.execute("SELECT COUNT(*) FROM rides").fetchone()[0]
     expect("체크한 7종 기존 기록", legacy_count, 7)
-    expect("체크 끈 신규 7종 기록도 남아 있다", total - legacy_count, 7)
-    labels = dict(LEGACY_PLATFORMS + NEW_PLATFORMS)
+    expect("체크 끈 신규 7종·호출앱 기록도 남아 있다", total - legacy_count, 8)
+    labels = dict(ALL_PLATFORMS)
     hidden = db.execute(
         f"SELECT platform FROM rides WHERE platform NOT IN ({marks})",
         [p[0] for p in LEGACY_PLATFORMS],
     ).fetchall()
     expect("체크 끈 기록도 이름을 읽는다",
-           [labels.get(pid, "카카오T") for (pid,) in hidden], [p[1] for p in NEW_PLATFORMS])
+           [labels.get(pid, "카카오T") for (pid,) in hidden],
+           [p[1] for p in NEW_PLATFORMS] + [CALLAPP[1]])
     expect("무결성 검사", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
     db.close()
 
@@ -525,7 +588,7 @@ def check_platform_db(tmp: Path):
         }
     }
     settings_json = backup["settings"]
-    expect("백업의 수수료 14종", len(settings_json["platformFees"]), 14)
+    expect("백업의 수수료 15종", len(settings_json["platformFees"]), 15)
     expect("백업의 신규 7종 수수료",
            [settings_json["platformFees"][p[0]]["percent"] for p in NEW_PLATFORMS], [20.0] * 7)
     known = [d[0] for d in defs]

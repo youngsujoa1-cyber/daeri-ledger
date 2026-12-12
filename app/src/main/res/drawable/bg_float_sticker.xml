@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 앱 스티커 바탕 — 아주 옅은 반투명 원 (아이콘이 주인공) -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#A6101419" />
+    <stroke
+        android:width="1dp"
+        android:color="#3DFFFFFF" />
+</shape>

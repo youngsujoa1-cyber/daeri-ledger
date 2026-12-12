@@ -196,6 +196,41 @@ object SpotCloud {
     )
 
     /**
+     * **떴던 콜 자동 집계 (v1.0.51)** — 감지한 콜의 **출발지 지명·좌표·발생 시간대**만 올린다.
+     *
+     * 사용자: `"떴던 콜 자료도 자동으로 콜밭 핫플레이스에 수집되게 해 줘"`.
+     *
+     * **어느 집계에 쓸지**는 `address` 칸의 단계 표식으로 가른다 (v1.0.51 보완):
+     *  - [precise] `true` → `lvl=pin` — 건물·상호가 있는 지점이라 **50m 정밀 핀 + 500m 시간대 핫스팟** 양쪽에 쓰인다
+     *  - [precise] `false` → `lvl=dong` — 동 이름만 있어 **50m 핀에는 쓰지 않고** 500m 동네 핫스팟에만 보탠다
+     *
+     * 시간대 표식은 운행 GPS 와 같은 `#t:22` 를 쓴다 — 예전 버전 앱이 이 제보를 직접 제보(50m 핀)로
+     * 잘못 읽지 않게 하려는 것이다. 화면에 주소로 보이지도 않는다.
+     *
+     * 운행 GPS 제보([submitRidePing])와 같은 칸을 쓰므로 앱이 함께 세어 핫스팟을 만든다.
+     * **도착지·요금·플랫폼·메모는 보내지 않는다** — 이름·좌표·시간대밖에 없다.
+     */
+    fun submitCallPing(
+        context: Context,
+        fromPlace: String,
+        lat: Double,
+        lng: Double,
+        capturedAtMillis: Long,
+        precise: Boolean,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) = submit(
+        context = context,
+        name = fromPlace,
+        lat = lat,
+        lng = lng,
+        address = if (precise) SpotAggregator.LEVEL_PIN else SpotAggregator.LEVEL_DONG,
+        note = SpotTimeBands.encodeNote("", SpotTimeBands.hourOf(capturedAtMillis)),
+        kind = SpotAggregator.KIND_SPOT,
+        admin = false,
+        onDone = onDone
+    )
+
+    /**
      * 👑 운영자 즉시 삭제 — 운영자 해시를 달고 `kind = "삭제"` 한 건을 올린다.
      * 앱 집계가 이 한 건만으로 그 반경 50m 의 기본·기사 추천·공용 제보 콜밭을 모두 숨긴다.
      */

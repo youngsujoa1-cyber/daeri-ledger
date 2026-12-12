@@ -23,6 +23,9 @@ import kotlin.math.roundToInt
  *   두 플랫폼은 건당 0원으로 잡히고 매출의 고용·산재(3.3%)만 `보험&세금`으로 빠진다.
  * v1.0.33 — 개인콜은 건당 보험료도 고용·산재·세금(3.3%)도 붙지 않는다(`insuranceRuleFor`).
  *   손님과 직접 한 콜이라 플랫폼 보험·원천징수 대상이 아니므로 `보험&세금` 자체가 0원이다.
+ * v1.0.65 — 역산은 **결제 수단까지** 보고 정한다(`netShownFor`).
+ *   카카오T는 후불(자동결제·카드)만 화면 금액이 수수료 차감 후 금액이고, 현금 콜은 화면의 50,000원이
+ *   손님에게 받는 총 요금이므로 역산하지 않는다 (사용자 2026-12-07 제보: 02:44 정자동 → 배곧동).
  */
 object Payout {
 
@@ -50,6 +53,17 @@ object Payout {
         if (rate <= 0.0) return safeNet
         return (safeNet / (1.0 - rate)).roundToInt()
     }
+
+    /**
+     * 이 기록이 역산 대상인지 — 플랫폼 설정뿐 아니라 **결제 수단**까지 본다 (v1.0.65).
+     *
+     * 카카오T 현금 콜은 화면의 `50,000원` 이 손님에게 그대로 받는 총 요금이라 역산하지 않는다.
+     * 예) 카카오T 현금 50,000원 → 총매출 50,000원 (역산 전 62,500원이 저장되던 버그)
+     *     카카오T 후불 21,100원 → 총매출 26,375원 (그대로 ÷0.8)
+     *     티맵 24,000P(후불) → 총매출 30,000원 — 티맵·핸들은 결제 수단과 상관없이 기존 규칙 그대로다.
+     */
+    fun netShownFor(platformId: String, netShown: Boolean, payment: PaymentType): Boolean =
+        netShown && !(Platforms.cashShownAsGross(platformId) && payment == PaymentType.CASH)
 
     /**
      * 이 플랫폼에 실제로 적용할 건당 보험료 — 카카오T·티맵·개인콜은 0원(설정값이 있어도 무시).

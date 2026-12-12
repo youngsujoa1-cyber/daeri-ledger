@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  대리장부 Pro 스티커 — 화면 위에 작게 떠 있는 원. 크기는 서비스가 정사각형(dp)으로 정한다.
+  v1.0.35 — 창 크기에 맞춰 핸들 글리프도 서비스가 48% 크기로 줄이고 늘린다(찌그러짐 방지).
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/floatRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:contentDescription="대리장부 미니 아이콘">
+
+    <ImageView
+        android:id="@+id/floatBubble"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_float_bubble"
+        android:contentDescription="@null" />
+
+    <ImageView
+        android:id="@+id/floatGlyph"
+        android:layout_width="19dp"
+        android:layout_height="19dp"
+        android:layout_gravity="center"
+        android:contentDescription="@null"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_float_wheel"
+        app:tint="#FFD27A" />
+
+    <TextView
+        android:id="@+id/floatBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:background="@drawable/bg_float_badge"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:minWidth="15dp"
+        android:minHeight="15dp"
+        android:paddingHorizontal="3dp"
+        android:text="0"
+        android:textColor="#FFFFFF"
+        android:textSize="9sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+</FrameLayout>

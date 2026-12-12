@@ -1,0 +1,352 @@
+package com.youngsu.daeriledger.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 장소 글자 → 동 단위 이름 (v1.0.40).
+ *
+ * 실기기 제보(2026-12-02 01:13): 같은 콜의 도착지가 콜 앱 화면에 따라 `신현동` 으로도
+ * `경기 광주시 신현동 504-13` 으로도 읽혀 떴던 콜 두 줄 · 운행 기록 두 건이 생겼다.
+ */
+class PlaceNormalizerTest {
+
+    @Test
+    fun `주소에서 동 단위 이름만 뽑는다`() {
+        assertEquals("신현동", PlaceNormalizer.dongOf("경기 광주시 신현동 504-13"))
+        assertEquals("신현동", PlaceNormalizer.dongOf("신현동"))
+        assertEquals("청담동", PlaceNormalizer.dongOf("서울 강남구 청담동"))
+        assertEquals("덕풍동", PlaceNormalizer.dongOf("경기 하남시 덕풍동 카/하남덕풍동하남양꼬치"))
+        assertEquals("성내동", PlaceNormalizer.dongOf("서울 강동구 성내동 성내동 404-24"))
+        assertEquals("성내3동", PlaceNormalizer.dongOf("서울 강동구 성내3동 404-24"))
+        assertEquals("태평리", PlaceNormalizer.dongOf("성남시 수정구 태평리"))
+        assertEquals("을지로3가", PlaceNormalizer.dongOf("서울 중구 을지로3가"))
+        assertEquals("백암면", PlaceNormalizer.dongOf("용인시 처인구 백암면 박곡리"))
+    }
+
+    @Test
+    fun `동을 못 찾으면 빈 글자`() {
+        // 프로그램 이름·도로명·숫자만 있는 글자는 동네를 모르는 것으로 둔다 — 서로 다른 콜을 묶지 않게
+        assertEquals("", PlaceNormalizer.dongOf("카카오T 대리"))
+        assertEquals("", PlaceNormalizer.dongOf("수원평동로100"))
+        assertEquals("", PlaceNormalizer.dongOf("탁송)ⓓ탁/전기/대구"))
+        assertEquals("", PlaceNormalizer.dongOf(""))
+        assertEquals("", PlaceNormalizer.dongOf("   "))
+        assertEquals("", PlaceNormalizer.dongOf(null))
+    }
+
+    @Test
+    fun `주소 상세도만 다르면 같은 동네`() {
+        assertTrue(PlaceNormalizer.sameDong("신현동", "경기 광주시 신현동 504-13"))
+        assertTrue(PlaceNormalizer.sameDong("청담동", "서울 강남구 청담동 12-3"))
+        assertFalse(PlaceNormalizer.sameDong("청담동", "경기 광주시 신현동 504-13"))
+        // 동네를 모르는 글자끼리는 절대 같다고 하지 않는다
+        assertFalse(PlaceNormalizer.sameDong("카카오T 대리", ""))
+        assertFalse(PlaceNormalizer.sameDong("수원평동로100", "수원평동로100"))
+    }
+
+    // ============================================================ v1.0.41
+    // 실기기 02:07~02:10 — 도착지가 `경기 용인시 처인구 ...` 로 잘려 같은 콜이 네 건 등록됐다
+
+    @Test
+    fun `말줄임을 떼고 남은 글자를 견준다`() {
+        assertEquals("경기 용인시 처인구", PlaceNormalizer.clean("경기 용인시 처인구 ..."))
+        assertEquals("경기 용인시 처인구", PlaceNormalizer.clean("  경기   용인시  처인구  …"))
+        assertEquals("경기 용인시 처인구 역북동", PlaceNormalizer.clean("경기 용인시 처인구 역북동..."))
+        assertEquals("", PlaceNormalizer.clean("..."))
+        assertEquals("", PlaceNormalizer.clean(null))
+    }
+
+    @Test
+    fun `말줄임으로 잘린 주소는 같은 곳으로 본다`() {
+        // 제보 화면 그대로 — 같은 글자가 다시 읽혔다
+        assertTrue(PlaceNormalizer.samePlace("경기 용인시 처인구 ...", "경기 용인시 처인구 ..."))
+        assertTrue(PlaceNormalizer.samePlace("경기 용인시 처인구 ...", "경기 용인시 처인구 …"))
+        // 잘린 주소와 번지까지 나온 주소 — 앞부분이 같으니 같은 콜이다
+        assertTrue(PlaceNormalizer.samePlace("경기 용인시 처인구 ...", "경기 용인시 처인구 역북동 123"))
+        assertTrue(PlaceNormalizer.samePlace("경기 용인시 처인구 역북동 123", "경기 용인시 처인구 ..."))
+        // 동이 같은 쪽이 하나라도 있으면 동으로 견준다
+        assertTrue(PlaceNormalizer.samePlace("신현동", "경기 광주시 신현동 504-13"))
+    }
+
+    @Test
+    fun `말줄임이어도 다른 주소는 같은 곳이 아니다`() {
+        assertFalse(PlaceNormalizer.samePlace("경기 용인시 처인구 ...", "경기 용인시 수지구 ..."))
+        assertFalse(PlaceNormalizer.samePlace("경기 용인시 처인구 ...", "경기 성남시 분당구 정자동"))
+        // 동이 다르면 주소가 비슷해도 다른 곳
+        assertFalse(PlaceNormalizer.samePlace("경기 용인시 처인구 역북동 123", "경기 용인시 처인구 삼가동 45"))
+        // 모르는 글자끼리는 묶지 않는다
+        assertFalse(PlaceNormalizer.samePlace("", "경기 용인시 처인구 ..."))
+        assertFalse(PlaceNormalizer.samePlace("...", "경기 용인시 처인구 ..."))
+        assertFalse(PlaceNormalizer.samePlace(null, null))
+        assertFalse(PlaceNormalizer.samePlace("카카오T 대리", "경기 용인시 처인구 ..."))
+        // 4자도 안 겹치는 앞부분(`경기` 뿐)은 같은 곳으로 보지 않는다
+        assertFalse(PlaceNormalizer.samePlace("경기", "경기 성남시 분당구 정자동"))
+    }
+
+    // ============================================================ v1.0.45
+    // 사용자: `"나중에 운행기록 등록할 때는 지역만 짧게 등록하자"`
+    // 실기기 콜 화면 원문을 그대로 넣어 검증한다.
+
+    @Test
+    fun `운행 기록에는 동네 이름만 남긴다`() {
+        assertEquals("이의동", PlaceNormalizer.shortArea("24ⓚ■\\이의동 1379"))
+        assertEquals("김량장동", PlaceNormalizer.shortArea("김량장동 286"))
+        assertEquals("이의동", PlaceNormalizer.shortArea("이의동 1379"))
+        assertEquals("성내동", PlaceNormalizer.shortArea("서울 강동구 성내동 성내동 404-24"))
+        assertEquals("덕풍동", PlaceNormalizer.shortArea("경기 하남시 덕풍동 카/하남덕풍동하남양꼬치"))
+        assertEquals("남사읍", PlaceNormalizer.shortArea("[2:53]남사읍완장리이편한세"))
+        assertEquals("상도동", PlaceNormalizer.shortArea("동작구 상도동 동작상도동906번지"))
+    }
+
+    @Test
+    fun `생활권·시 이름이 붙은 동네는 뒤 동 이름만 쓴다`() {
+        assertEquals("백현동", PlaceNormalizer.shortArea("분당백현동.백현마을7단지아"))
+        assertEquals("서현동", PlaceNormalizer.shortArea("분당서현동.만강본"))
+        assertEquals("신봉동", PlaceNormalizer.shortArea("(용인시수지구)수지신봉동"))
+        assertEquals("내손동", PlaceNormalizer.shortArea("3.5/의왕내손동.인덕원센트럴자"))
+        assertEquals("인창동", PlaceNormalizer.shortArea("(구리시)구리인창동한진그랑빌@/"))
+        assertEquals("인계동", PlaceNormalizer.shortArea("(수원시팔달구)수원인계동(중부대로106번길8/톨포"))
+        assertEquals("안양동", PlaceNormalizer.shortArea("(안양시만안구)안양동/수누리감자탕 안양만안점"))
+    }
+
+    @Test
+    fun `앞 배지·기호와 뒤 건물 이름을 떼어 낸다`() {
+        assertEquals("반월동", PlaceNormalizer.shortArea("반월동244-3'엔카모터스"))
+        assertEquals("장안동", PlaceNormalizer.shortArea("장안동아씨네화덕족발"))
+        assertEquals("보라동", PlaceNormalizer.shortArea("IG보라동남부cc"))
+        assertEquals("보라동", PlaceNormalizer.shortArea("40Ⓚ⑫즉후/복장/보라동남부cc2/2"))
+        assertEquals("평촌동", PlaceNormalizer.shortArea("45Ⓚgo후불//18:00 평촌동옥돌양곱창대창본"))
+        assertEquals("장지동", PlaceNormalizer.shortArea("15Ⓚ★장지동11-2"))
+        assertEquals("태전동", PlaceNormalizer.shortArea("태전동와인곳간"))
+        assertEquals("세진종합주방", PlaceNormalizer.shortArea("(제휴)세진종합주방"))
+        assertEquals("학암동", PlaceNormalizer.shortArea("(하남시)학암동/힐스테이트센트럴위레아파트 정"))
+        assertEquals("분당운중", PlaceNormalizer.shortArea("A●분당운중.전주장작불곰탕"))
+    }
+
+    @Test
+    fun `동네를 모르면 생활권·역 이름을 쓰고 그것도 없으면 기호만 뗐다`() {
+        assertEquals("광교", PlaceNormalizer.shortArea("과1)수원시)고)광교에일린의뜰"))
+        assertEquals("위례", PlaceNormalizer.shortArea("서울)위례신도시송파꿈에그린위례24단"))
+        assertEquals("강남역", PlaceNormalizer.shortArea("강남역 2번출구"))
+        // 도로명만 있는 글자는 번지만 떼고 그대로 둔다 — 빈 칸을 만들지 않는다
+        assertEquals("수원평동로", PlaceNormalizer.shortArea("수원평동로100"))
+        assertEquals("", PlaceNormalizer.shortArea("   "))
+        assertEquals("", PlaceNormalizer.shortArea(null))
+    }
+
+    @Test
+    fun `짧은 지역명도 같은 동네 판정과 호환된다`() {
+        // 장부에 동만 넣어도 예전처럼 긴 주소로 들어간 기록과 같은 곳으로 본다
+        assertTrue(PlaceNormalizer.samePlace("이의동", "경기 용인시 수지구 이의동 1379"))
+        assertTrue(PlaceNormalizer.samePlace("김량장동", "김량장동 286"))
+        assertFalse(PlaceNormalizer.samePlace("이의동", "김량장동"))
+    }
+
+    @Test
+    fun `v1_0_52 - 결제·복장 접두어(카드·정장)를 떼고 지명만 남긴다`() {
+        // 실기기 2026-12-03 19:58 콜마너 장부 카드 — `카드]정장)분당정자 → 알파리…`
+        assertEquals("분당정자", PlaceNormalizer.shortArea("카드]정장)분당정자"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("카드]분당정자"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("정장)분당정자"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("현금]정장)분당정자"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("후불] 카드] 정장) 분당정자"))
+        // 접두어를 떼도 동네 이름이 있으면 그대로 동 단위로 줄인다
+        assertEquals("정자동", PlaceNormalizer.shortArea("카드]정장)경기 성남시 분당구 정자동"))
+        // 지명 꼴로 끝나는 낱말은 괄호가 붙어 있어도 태그로 보지 않는다
+        assertEquals("정자동", PlaceNormalizer.shortArea("정자동)"))
+        assertEquals("강남역", PlaceNormalizer.shortArea("강남역)"))
+        // 태그를 떼면 장소가 남지 않는 글자는 그대로 둔다 — 빈 칸을 만들지 않는다
+        assertEquals("카드]정", PlaceNormalizer.shortArea("카드]정"))
+    }
+
+    @Test
+    fun `v1_0_52 - 결제·복장 접두어가 붙은 글자도 같은 곳으로 본다`() {
+        assertTrue(PlaceNormalizer.samePlace("카드]정장)분당정자", "분당정자"))
+        assertTrue(PlaceNormalizer.samePlace("현금]정장)분당정자", "카드]분당정자"))
+        assertFalse(PlaceNormalizer.samePlace("카드]정장)분당정자", "금곡동"))
+    }
+
+    @Test
+    fun `v1_0_53 - 서버로 올리는 콜 출발지는 결제·복장 접두어를 떼고 동네 이름만 남긴다`() {
+        // 공용 콜밭 서버에 그대로 올라간 이름 — `세미)️분당운중동정선한우` · `정장)분당운중` 이 보였다 (v1.0.53)
+        assertEquals("운중동", RideSpotGate.departureName(PlaceNormalizer.shortArea("세미)️분당운중동정선한우")))
+        assertEquals("분당운중", RideSpotGate.departureName(PlaceNormalizer.shortArea("정장)분당운중")))
+        assertEquals("분당운중", RideSpotGate.departureName(PlaceNormalizer.shortArea("세미정장)분당운중")))
+    }
+
+    @Test
+    fun `v1_0_48 - 즉후 태그와 행정 머리를 떼고 동네 이름만 남긴다`() {
+        // 실기기 2026-12-03 01:14 콜마너 상세 — `출발지 즉후)금천구가산동디지털엠파이…`
+        assertEquals("가산동", PlaceNormalizer.shortArea("즉후)금천구가산동디지털엠파이…"))
+        assertEquals("가산동", PlaceNormalizer.shortArea("금천구가산동디지털엠파이"))
+        assertEquals("풍덕천동", PlaceNormalizer.shortArea("*용인시수지구풍덕천동 신정마을 진"))
+        // 시·군·구가 여러 개 붙어도 가장 가까운 동네 이름을 쓴다
+        assertEquals("정자동", PlaceNormalizer.shortArea("성남시분당구정자동"))
+        assertEquals("학암동", PlaceNormalizer.shortArea("경기 하남시 학암동"))
+        // `구` 가 단어 끝이 아니라 이름 안에 있는 경우는 그대로 둔다
+        assertEquals("구로동", PlaceNormalizer.shortArea("구로동 123-4"))
+    }
+
+    @Test
+    fun `v1_0_54 - 지명 앞 기호·법 태그·슬래시를 떼고 지명만 남긴다`() {
+        // 실기기 2026-12-03 23:15 (`50546`·`50544`)
+        assertEquals("화성월문리산장어전복한우", PlaceNormalizer.shortArea("♥법/화성월문리산장어전복한우"))
+        assertEquals("분당백현.판교알파리움205동", PlaceNormalizer.clean("법]분당백현.판교알파리움205동"))
+        assertEquals("만세구 향남읍 행정리", PlaceNormalizer.clean("ⓥ\\만세구 향남읍 행정리"))
+        assertEquals("향남읍", PlaceNormalizer.shortArea("ⓥ\\만세구 향남읍 행정리"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("●카드]정장)분당정자"))
+        // 결제 슬래시 접두어도 지명 앞이면 뗀다
+        assertEquals("분당정자", PlaceNormalizer.shortArea("카드/분당정자"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("후불/분당정자"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("현금/분당정자"))
+    }
+
+    @Test
+    fun `v1_0_54 - 기호가 붙어도 같은 곳으로 본다`() {
+        assertTrue(PlaceNormalizer.samePlace("♥법/화성월문리산장어전복한우", "화성월문리산장어전복한우"))
+        assertTrue(PlaceNormalizer.samePlace("●카드]정장)분당정자", "분당정자"))
+        assertTrue(PlaceNormalizer.samePlace("ⓥ\\만세구 향남읍 행정리", "향남읍"))
+        assertFalse(PlaceNormalizer.samePlace("♥법/화성월문리산장어전복한우", "분당정자"))
+    }
+
+    @Test
+    fun `v1_0_54 - 로지 배차 표의 탁송 칸 글자는 건드리지 않는다`() {
+        // 기존 `탁송)ⓓ탁/전기/대구ㅈ…` 원문 유지 규칙 — 배지 낱말이 지명 안에 든 경우는 그대로 둔다
+        assertEquals("탁송)ⓓ탁/전기/대구", PlaceNormalizer.stripLeadNoise("탁송)ⓓ탁/전기/대구"))
+        assertEquals("", PlaceNormalizer.dongOf("탁송)ⓓ탁/전기/대구"))
+        // 지명 이어가 아닌 슬래시는 건드리지 않는다
+        assertEquals("서울 강동구 성내동 성내동 404-24", PlaceNormalizer.stripLeadNoise("서울 강동구 성내동 성내동 404-24"))
+    }
+
+    @Test
+    fun `v1_0_54 - 서버로 보낼 상세 출발지는 건물·상호를 남긴다`() {
+        assertEquals("화성월문리산장어전복한우", PlaceNormalizer.pinpointArea("♥법/화성월문리산장어전복한우…"))
+        assertEquals("정자동 힐튼호텔서울판교", PlaceNormalizer.pinpointArea("정자동 힐튼호텔서울판교"))
+        assertEquals("경기 용인 수지구 풍덕천동", PlaceNormalizer.pinpointArea("경기 용인 수지구 풍덕천동 ..."))
+        assertEquals("이의동 1379", PlaceNormalizer.pinpointArea("24ⓚ■\\이의동 1379"))
+        assertEquals("", PlaceNormalizer.pinpointArea("  "))
+    }
+
+    // ============================================================ v1.0.57
+    // 실기기 제보(2026-12-05 00:11~00:12) — `마장면오천리 → 갈산동` 직후 `마장면 → 갈산동` 이 1분 만에 또 들어갔다
+
+    @Test
+    fun `v1_0_57 - 읍면 아래 리 표기가 달라도 같은 동네다`() {
+        assertTrue(PlaceNormalizer.samePlace("마장면오천리", "마장면"))
+        assertTrue(PlaceNormalizer.samePlace("마장면", "마장면오천리"))
+        assertTrue(PlaceNormalizer.samePlace("백암면근창리", "백암면"))
+        assertTrue(PlaceNormalizer.samePlace("모현읍왕산리", "모현읍"))
+        assertTrue(PlaceNormalizer.sameDong("마장면오천리", "마장면"))
+        // 다른 읍·면은 다른 곳이다
+        assertFalse(PlaceNormalizer.samePlace("마장면오천리", "백암면"))
+        assertFalse(PlaceNormalizer.samePlace("모현읍왕산리", "모현읍구수리"))
+        // 리 이름만으로는 어느 읍·면인지 알 수 없다 — 묶지 않는다
+        assertFalse(PlaceNormalizer.samePlace("오천리", "마장면"))
+    }
+
+    @Test
+    fun `v1_0_57 - 짧은 지역명은 읍면까지만 남긴다`() {
+        assertEquals("마장면", PlaceNormalizer.shortArea("마장면오천리"))
+        assertEquals("백암면", PlaceNormalizer.shortArea("백암면근창리 123"))
+        assertEquals("태평리", PlaceNormalizer.shortArea("태평리"))
+    }
+
+    // ============================================================ v1.0.58
+    // 실기기 제보(2026-12-05) — 같은 동이어도 건물이 다르면 다른 콜, 같은 건물 재인식은 같은 콜
+
+    @Test
+    fun `v1_0_58 - 상세 주소는 건물명·지번까지 같아야 같은 곳이다`() {
+        // 같은 동·같은 도착지라도 출발 건물이 다르면 다른 콜이다
+        assertFalse(PlaceNormalizer.sameDetailPlace("정자동 젤존빌딩", "정자동 백궁빌딩"))
+        assertFalse(PlaceNormalizer.sameDetailPlace("논현.서울황태본점 2번출구", "논현.서울황태본점"))
+        // 같은 건물이면 기호·결제 태그·띄어쓰기가 달라도 같다
+        assertTrue(PlaceNormalizer.sameDetailPlace("정자동 젤존빌딩", "정자동젤존빌딩"))
+        assertTrue(
+            PlaceNormalizer.sameDetailPlace(
+                "●정장)논현.서울황태본점(논현로…",
+                "정장)논현.서울황태본점(논현로…"
+            )
+        )
+        assertTrue(PlaceNormalizer.sameDetailPlace("법]용인동천동14", "용인동천동14"))
+        // 말줄임으로 잘린 쪽은 남은 앞부분으로 견준다
+        assertTrue(PlaceNormalizer.sameDetailPlace("경기 용인시 처인구 ...", "경기 용인시 처인구 역북동 123"))
+    }
+
+    @Test
+    fun `v1_0_58 - 상세 주소가 비어 있으면 견주지 않는다`() {
+        assertFalse(PlaceNormalizer.sameDetailPlace("", "정자동"))
+        assertFalse(PlaceNormalizer.sameDetailPlace("정자동", ""))
+        assertFalse(PlaceNormalizer.sameDetailPlace(null, null))
+    }
+
+    // ============================================================ v1.0.62
+    // 실기기 제보(2026-12-06 00:45·00:50 로지D1) — 배차 표 출발지 `즉후/^송도프렌즈스크린`.
+    // 꼬리표가 남아 `송도 → 송정동 65,000원` 과 다른 곳으로 판정됐고, 5분 뒤 같은 콜이 한 건 더 등록됐다.
+
+    @Test
+    fun `v1_0_62 - 출발지 앞 콜 조건 꼬리표와 표시 기호를 뗀다`() {
+        assertEquals("송도프렌즈스크린", PlaceNormalizer.stripLeadNoise("즉후/^송도프렌즈스크린"))
+        assertEquals("송도프렌즈스크린", PlaceNormalizer.stripLeadNoise("즉후/*송도프렌즈스크린"))
+        assertEquals("송도프렌즈스크린", PlaceNormalizer.stripLeadNoise("즉후/송도프렌즈스크린"))
+        assertEquals("송도프렌즈스크린", PlaceNormalizer.stripLeadNoise("즉현/^송도프렌즈스크린"))
+        assertEquals("분당정자동.젤존타워3", PlaceNormalizer.stripLeadNoise("상담/분당정자동.젤존타워3"))
+        assertEquals("용인동천동14", PlaceNormalizer.stripLeadNoise("신용/용인동천동14"))
+        assertEquals("화성월문리산장어전복한우", PlaceNormalizer.stripLeadNoise("법인/화성월문리산장어전복한우"))
+        // 꼬리표 뒤에 표시 기호가 또 붙어도 지명만 남는다
+        assertEquals("송도프렌즈스크린", PlaceNormalizer.stripLeadNoise("즉후/=^송도프렌즈스크린"))
+        // 요금·출발 시각 칸이 장소 칸에 섞인 옛 표 행은 그대로 둔다 — 그 화면은 따로 읽는다
+        assertEquals("즉후/22:20출/30k", PlaceNormalizer.stripLeadNoise("즉후/22:20출/30k"))
+    }
+
+    @Test
+    fun `v1_0_62 - 즉후 꼬리표가 붙어도 장부에는 앞서 잡은 콜과 같은 짧은 지명이 들어간다`() {
+        assertEquals("송도", PlaceNormalizer.shortArea("즉후/^송도프렌즈스크린"))
+        assertEquals("송도", PlaceNormalizer.shortArea("송도"))
+        assertEquals("송정동", PlaceNormalizer.shortArea("[0:45]광주시)**광주송정동우림필"))
+        // 목록 카드의 짧은 이름도 같다
+        assertEquals("송도프렌즈스크린", com.youngsu.daeriledger.util.RideListLabel.shortPlace("즉후/^송도프렌즈스크린"))
+        // 동 이름을 못 찾는 짧은 지명(`송도`)과 상세 지명(`송도프렌즈스크린`)은 같은 곳으로 보지 않는다 —
+        // 중복 판정은 [SeenCallStore] 가 20분 창에서 글자 포함 관계([sameRoutePlace])로 따로 본다
+        assertFalse(PlaceNormalizer.samePlace("송도", "송도프렌즈스크린"))
+    }
+
+    // 실기기 제보(2026-12-09 01:45~01:47, 로지D1~D3) — `65,000원` 경유콜 하나가
+    // `경)석촌동[노랑… → 안산원시동` · `석촌동 → 성곡동` · `석촌동 → 안산원시동` 으로 세 번 읽혔다.
+
+    @Test
+    fun `v1_0_68 - 경유 표시 경 와 대괄호 등급 배지를 떼고 지명만 남긴다`() {
+        assertEquals("석촌동[노랑...", PlaceNormalizer.stripViaBadge("경)석촌동[노랑..."))
+        assertEquals("석촌동", PlaceNormalizer.stripBrackets("석촌동[노랑..."))
+        assertEquals("석촌동", PlaceNormalizer.stripLeadNoise("경)석촌동[노랑..."))
+        assertEquals("석촌동", PlaceNormalizer.stripLeadNoise("경유)석촌동[노랑…"))
+        assertEquals("석촌동", PlaceNormalizer.shortArea("경)석촌동[노랑..."))
+        assertEquals("성곡동", PlaceNormalizer.shortArea("경)성곡동"))
+        // 닫힌 대괄호·칸 이름표도 장소가 아니다
+        assertEquals("정자동", PlaceNormalizer.stripBrackets("정자동[제휴]"))
+        assertEquals("신천역4", PlaceNormalizer.stripBrackets("[출발] 신천역4"))
+        // 지명 앞 글자 `경기`·`경남` 은 괄호가 없으니 그대로 둔다
+        assertEquals("경기 광주시 신현동", PlaceNormalizer.stripViaBadge("경기 광주시 신현동"))
+        assertEquals("경기 광주시 신현동 504-13", PlaceNormalizer.stripLeadNoise("경기 광주시 신현동 504-13"))
+    }
+
+    @Test
+    fun `v1_0_68 - 경유 표시가 붙은 출발지도 같은 곳으로 견준다`() {
+        assertTrue(PlaceNormalizer.samePlace("경)석촌동[노랑...", "석촌동"))
+        assertTrue(PlaceNormalizer.sameDetailPlace("경)석촌동[노랑...", "석촌동"))
+        assertEquals("석촌동", PlaceNormalizer.dongOf("경)석촌동[노랑..."))
+    }
+
+    @Test
+    fun `v1_0_68 - 경유 표시는 화면 글자 어디에 있어도 알아본다`() {
+        assertTrue(
+            PlaceNormalizer.hasViaBadge("로지D1 · 경)석촌동[노랑... → 안산원시동 · 65,000원")
+        )
+        assertTrue(PlaceNormalizer.hasViaBadge("경)성곡동"))
+        assertTrue(PlaceNormalizer.hasViaBadge("오더/경유)수내,고등 → 서판교+"))
+        assertFalse(PlaceNormalizer.hasViaBadge("석촌동 → 안산원시동 65,000원"))
+        assertFalse(PlaceNormalizer.hasViaBadge("경기 광주시 신현동 504-13"))
+    }
+}

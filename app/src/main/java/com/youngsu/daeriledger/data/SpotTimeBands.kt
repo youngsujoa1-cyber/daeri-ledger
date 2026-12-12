@@ -52,8 +52,12 @@ object SpotTimeBands {
     /** note 에서 읽은 시간대 — 없으면 null */
     fun bandOf(note: String): Int? = decodeNote(note).second
 
-    /** 이 제보가 운행 기록(GPS)에서 만들어진 익명 제보인지 — note 에 시간대 표식이 있으면 true */
-    fun isRideBand(note: String): Boolean = bandOf(note) != null
+    /**
+     * 이 제보가 운행 기록(GPS)·콜 출발지(잡은 콜, v1.0.53)에서 만들어진 익명 제보인지 — `#t:` 표식이 있으면 true.
+     * 콜 제보도 같은 표식을 쓴다 — 예전 버전 앱이 `#c:`/`#d:` 같은 낯선 표식을 **직접 제보**로
+     * 잘못 읽어 50m 핀을 만드는 일을 막는다 (v1.0.51).
+     */
+    fun isRideBand(note: String): Boolean = note.trim().startsWith(TOKEN)
 
     /**
      * 24시간을 도는 [WINDOW_HOURS]시간 창 중 제보가 가장 많이 모인 곳의 시작 시각.

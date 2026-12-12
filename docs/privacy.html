@@ -176,8 +176,37 @@
           <td><code>INTERNET</code><br>
           공용 콜밭 제보(새 운행 저장 시의 익명 위치 통계 포함)를 보내고, 다른 기사님이 3명 이상 모아 올린 콜밭·없어진 곳 신고를 받아 오는 데 사용합니다. 광고(Google Mobile Ads SDK)를 불러오고 광고를 측정하는 데도 함께 쓰입니다. <b>🗺️ 지도에서 위치 고르기</b> 화면에서 카카오맵(카카오 지도 SDK·지도 타일)을 불러오고, 카카오맵을 불러오지 못할 때만 OpenStreetMap 지도 타일을 받아 오는 데도 쓰입니다.</td>
         </tr>
+        <tr>
+          <th>접근성<br>서비스<br>(선택)</th>
+          <td><code>BIND_ACCESSIBILITY_SERVICE</code> — 이용자가 Android 설정에서 직접 켤 때만 동작합니다.<br>
+          대리 콜 앱(카카오T 대리·티맵 대리·로지·콜마너·아이콘, 대구사랑 같은 지역 대리 앱)의 화면에 뜬 <b>출발지·도착지·요금·결제 표시</b>를 읽어 앱 안의 <b>떴던 콜</b> 목록에 모읍니다. 배차·운행 완료 화면을 읽으면 같은 규칙으로 운행 기록에 넣을 수 있습니다.
+          <b>화면 글자를 읽기만 하고, 대신 누르거나 입력하지 않습니다.</b> 읽은 내용은 이 기기의 앱 DB에만 저장되며 개발자 서버로 보내지 않습니다. 설정에서 끄거나 Android 설정 → 접근성에서 끌 수 있고, 끄면 장부·달력·통계 등 나머지 기능은 그대로 동작합니다.</td>
+        </tr>
+        <tr>
+          <th>알림<br>(Android 13+,<br>선택)</th>
+          <td><code>POST_NOTIFICATIONS</code><br>
+          잡은 콜·자동 입력 알림을 띄우는 데만 씁니다. 허용하지 않아도 앱의 다른 기능은 정상 동작합니다.</td>
+        </tr>
+        <tr>
+          <th>다른 앱 위에<br>표시<br>(선택)</th>
+          <td><code>SYSTEM_ALERT_WINDOW</code> / <code>FOREGROUND_SERVICE</code><br>
+          콜 앱 화면 위에 작게 뜨는 <b>미니 플로팅 아이콘·어플 스티커</b>를 그리는 데만 씁니다. 스티커를 끄거나 권한을 주지 않아도 앱은 그대로 동작합니다.</td>
+        </tr>
+        <tr>
+          <th>설치된 앱 목록<br>(선택)</th>
+          <td><code>QUERY_ALL_PACKAGES</code><br>
+          스티커로 띄울 앱을 고르는 화면에서 기기에 설치된 앱 목록을 보여 주기 위해서만 씁니다. 목록은 기기 밖으로 나가지 않습니다.</td>
+        </tr>
+        <tr>
+          <th>사진 저장<br>· 공유<br>(이용자가<br>누를 때)</th>
+          <td><b>하루 운행 리포트</b>를 눌러 만들면 그 카드 이미지(PNG)를 <b>갤러리(Pictures/대리장부)</b>에 저장하거나 Android 공유 시트로 넘깁니다. 저장·공유는 이용자가 버튼을 누른 경우에만 일어나며, 공유할 때 고른 앱(카카오톡 등)에 그 이미지가 전달됩니다. 그 이후의 처리는 해당 앱의 개인정보처리방침을 따릅니다.</td>
+        </tr>
       </table>
-      <p>이 밖에 카메라·마이크·연락처·문자·통화 기록·사진첩·알림 등 다른 권한은 요청하지 않습니다.</p>
+      <p>이 밖에 카메라·마이크·연락처·문자·통화 기록·사진첩 등 다른 권한은 요청하지 않습니다.</p>
+      <p><b>접근성 서비스 안내(중요):</b> 접근성 서비스는 <b>콜 앱 화면 글자를 읽어 장부 초안을 만들기 위한 목적 하나로만</b> 사용합니다.
+      읽은 화면 내용은 기기 안의 <code>seen_calls</code> 목록에만 남고 서버로 전송되지 않으며, 광고·분석·다른 앱 제어에 쓰지 않습니다.
+      서비스는 <b>이용자가 Android 설정 → 접근성에서 직접 켜고 끄며</b>, 첫 실행 때 무엇을 왜 읽는지 안내 화면으로 먼저 알립니다.</p>
+      <p><b>지도(하루 운행 리포트):</b> 리포트 카드의 지도는 API 키가 필요 없는 <b>OpenStreetMap</b> 표준 타일로 그립니다. 요청에는 지도 타일 번호만 실리고 장부 내용은 전송되지 않습니다. 카카오 지도나 유료 길찾기 API는 쓰지 않습니다.</p>
       <p><b>지도 표시:</b> <b>🗺️ 지도에서 위치 고르기</b> 화면은 카카오맵(Kakao Maps JavaScript SDK)을 앱 안의 웹뷰로 띄웁니다. 이때 지도 타일과 주소 조회가 카카오 서버로 요청되며, 요청에는 화면에 보이는 지도 위치(좌표)와 앱 키만 실립니다. 고른 위치는 이용자가 <b>이 위치 선택</b>을 눌렀을 때만 그 콜밭의 좌표로 기기에 저장되고 카카오 서버로 보내지 않습니다. 카카오맵을 불러오지 못하면 OpenStreetMap 지도 타일로 대신 표시합니다. 지도 표시에 관한 처리는 카카오(주)와 OpenStreetMap 재단의 정책을 따릅니다.</p>
 
       <h2>4. 광고 (Google AdMob)</h2>
@@ -228,6 +257,7 @@
         <li>2026년 11월 25일 — 🗺️ 지도에서 위치 고르기 지도를 카카오맵으로 교체(카카오 지도 SDK·지도 타일 안내 추가)</li>
         <li>2026년 11월 25일 — 🗺️ 지도에서 위치 고르기(OpenStreetMap 지도 타일) 통신 안내 추가</li>
         <li>2026년 11월 25일 — 공용 콜밭 제보(5명 기준)와 인터넷 권한 안내 추가</li>
+        <li>2026년 12월 12일 — 접근성 서비스(콜 화면 읽기)·알림·다른 앱 위에 표시 권한과 하루 운행 리포트 이미지 저장·공유 안내 추가</li>
       </ul>
 
       <h2>11. 문의</h2>
@@ -331,8 +361,32 @@
           <td><code>INTERNET</code><br>
           Used to send shared hotspot reports (including anonymous ride-location statistics when they are on), to fetch hotspots and “gone” reports collected from other drivers, and to load and measure ads (Google Mobile Ads). Also used to load the in-app map (Kakao Maps SDK and tiles) for the <b>🗺️ Pick a location on the map</b> screen, and OpenStreetMap tiles only when Kakao Maps cannot be loaded.</td>
         </tr>
+        <tr>
+          <th>Accessibility<br>service<br>(optional)</th>
+          <td><code>BIND_ACCESSIBILITY_SERVICE</code> — works only when you turn it on yourself in Android Settings.<br>
+          It reads the <b>pickup, destination, fare and payment labels</b> shown on Korean ride-hailing driver apps (Kakao T Daeri, T map Daeri, Logi, Colmaner, Icon and regional apps) and collects them into the in-app <b>Seen calls</b> list. When it reads an assigned or completed screen it can add the trip to your ledger with the same rules.
+          <b>It only reads text; it never taps or types for you.</b> What it reads stays in the on-device database and is never sent to a Developer server. You can turn it off in the App settings or in Android Settings → Accessibility; the ledger, calendar and statistics keep working.</td>
+        </tr>
+        <tr>
+          <th>Notifications<br>(Android 13+,<br>optional)</th>
+          <td><code>POST_NOTIFICATIONS</code> — used only to show notifications for a captured call or auto entry.</td>
+        </tr>
+        <tr>
+          <th>Display over<br>other apps<br>(optional)</th>
+          <td><code>SYSTEM_ALERT_WINDOW</code> / <code>FOREGROUND_SERVICE</code> — used only to draw the small floating icon and app stickers over the ride app screen.</td>
+        </tr>
+        <tr>
+          <th>Installed apps<br>(optional)</th>
+          <td><code>QUERY_ALL_PACKAGES</code> — used only to list installed apps when you choose which apps appear as stickers. The list never leaves the device.</td>
+        </tr>
+        <tr>
+          <th>Saving and<br>sharing a photo<br>(when you tap)</th>
+          <td>The <b>Daily ride report</b> card (PNG) is saved to your gallery (<code>Pictures/대리장부</code>) or handed to the Android share sheet only when you press the button. When you share it, the image goes to the app you pick (e.g. KakaoTalk); further handling follows that app’s policy.</td>
+        </tr>
       </table>
-      <p>The App requests no other permissions such as camera, microphone, contacts, SMS, call log, photo library or notifications.</p>
+      <p>The App requests no other permissions such as camera, microphone, contacts, SMS, call log or photo library.</p>
+      <p><b>Accessibility service disclosure:</b> the accessibility service is used for <b>one purpose only</b> — reading the text of ride-hailing driver screens to draft ledger entries. What it reads stays in the on-device <code>seen_calls</code> list, is never uploaded, and is not used for advertising, analytics or controlling other apps. You enable and disable it yourself in Android Settings → Accessibility, and the App explains this on a first-run guide screen.</p>
+      <p><b>Map (daily ride report):</b> the report card map uses standard <b>OpenStreetMap</b> tiles with no API key; requests carry only tile numbers. No Kakao Maps SDK and no paid routing API is used for the report.</p>
       <p><b>Map display:</b> The <b>🗺️ Pick a location on the map</b> screen shows Kakao Maps through the Kakao Maps JavaScript SDK inside an in-app WebView. Map tiles and address lookups are then requested from Kakao servers; those requests carry the map position shown on screen (coordinates) and the app key only. The location you pick is saved to your device as that hotspot’s coordinates only when you press <b>Select this location</b>, and is not sent to Kakao. If Kakao Maps cannot be loaded, OpenStreetMap tiles are shown instead. Map display is governed by the policies of Kakao Corp. and the OpenStreetMap Foundation.</p>
 
       <h2>4. Advertising (Google AdMob)</h2>

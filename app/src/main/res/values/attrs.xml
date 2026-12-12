@@ -1,0 +1,17 @@
+<resources>
+    <!-- `출발지 → 도착지` 한 줄 — 지명마다 칸을 나눠 긴 쪽만 말줄임한다 (v1.0.54) -->
+    <declare-styleable name="RouteRowLayout">
+        <!-- 지명·화살표 글자 크기 -->
+        <attr name="routeTextSize" format="dimension" />
+        <!-- 지명 글자색 -->
+        <attr name="routeTextColor" format="color" />
+        <!-- 지명을 굵게 그릴지 (기본 true) -->
+        <attr name="routeTextBold" format="boolean" />
+        <!-- 화살표 글자색 -->
+        <attr name="routeArrowColor" format="color" />
+        <!-- 화살표 글자 (기본 `→`) -->
+        <attr name="routeArrowText" format="string" />
+        <!-- 지명과 화살표 사이 여백 -->
+        <attr name="routeGap" format="dimension" />
+    </declare-styleable>
+</resources>

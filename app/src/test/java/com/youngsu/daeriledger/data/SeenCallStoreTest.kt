@@ -1,0 +1,981 @@
+package com.youngsu.daeriledger.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.time.LocalDate
+
+/** 떴던 콜 저장소 — 중복 방지·상태 올리기·자동 입력 표시·두 갈래 조회 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class SeenCallStoreTest {
+
+    private lateinit var context: Context
+    private lateinit var store: SeenCallStore
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        context.deleteDatabase(LedgerDb.DB_NAME)
+        store = SeenCallStore(context)
+    }
+
+    @After
+    fun tearDown() {
+        context.deleteDatabase(LedgerDb.DB_NAME)
+    }
+
+    private fun call(
+        now: Long,
+        from: String = "정자동",
+        to: String = "역삼역",
+        amount: Int = 45_000,
+        status: CallStatus = CallStatus.DROPPED,
+        program: String = "kakao"
+    ) = SeenCall(
+        capturedAt = now,
+        programId = program,
+        programLabel = Platforms.label(program),
+        fromPlace = from,
+        toPlace = to,
+        amount = amount,
+        status = status
+    )
+
+    @Test
+    fun `넣은 콜을 그대로 읽는다`() {
+        val id = store.insert(call(1_000L, status = CallStatus.COMPLETED))
+        val saved = store.byId(id)!!
+        assertEquals("정자동", saved.fromPlace)
+        assertEquals("역삼역", saved.toPlace)
+        assertEquals(45_000, saved.amount)
+        assertEquals(CallStatus.COMPLETED, saved.status)
+        assertEquals("카카오T", saved.programLabel)
+        assertEquals(false, saved.autoEntered)
+    }
+
+    @Test
+    fun `60초 안 같은 콜은 중복으로 찾는다`() {
+        store.insert(call(1_000L))
+        assertNotNull(store.findRecentDuplicate("kakao", "정자동", "역삼역", 45_000, 30_000L))
+        assertNotNull(store.findRecentDuplicate("kakao", "정자동", "역삼역", 45_000, 60_500L))
+        // 구간이 다르면 새 콜
+        assertNull(store.findRecentDuplicate("kakao", "정자동", "수내역", 45_000, 30_000L))
+    }
+
+    @Test
+    fun `1분 뒤 분할 앱이 같은 콜을 다시 읽어도 한 건으로 유지된다`() {
+        // 사용자: `05:01` 에 뜬 `송도동 → 경기 수원 영통구 원천동 38,400원` 이 `05:02` 에 또 쌓였다
+        val t1 = 1_000_000L
+        store.insert(call(t1, from = "송도동", to = "경기 수원 영통구 원천동", amount = 38_400, program = "colmaner"))
+
+        // 60초 창을 넘긴 1분 뒤, 같은 콜을 **다른 프로그램**(콜마너 두 번째 앱)이 다시 읽었다
+        assertNotNull(
+            store.findRecentDuplicate(
+                "colmaner2", "송도동", "경기 수원 영통구 원천동", 38_400, t1 + 61_000L
+            )
+        )
+        // 10분 뒤 같은 프로그램이 다시 읽어도 그대로 한 건
+        assertNotNull(
+            store.findRecentDuplicate(
+                "colmaner", "송도동", "경기 수원 영통구 원천동", 38_400, t1 + 10 * 60_000L
+            )
+        )
+        // 30분을 넘기면 새 콜
+        assertNull(
+            store.findRecentDuplicate(
+                "colmaner", "송도동", "경기 수원 영통구 원천동", 38_400, t1 + 31 * 60_000L
+            )
+        )
+        // 다른 프로그램에서 금액이 다르면 다른 콜
+        assertNull(
+            store.findRecentDuplicate(
+                "colmaner2", "송도동", "경기 수원 영통구 원천동", 24_800, t1 + 61_000L
+            )
+        )
+    }
+
+    @Test
+    fun `장부에 이미 넣은 콜은 30분 창에서 같은 구간을 묶지 않는다`() {
+        val t1 = 1_000_000L
+        val id = store.insert(call(t1, from = "송도동", to = "원천동", amount = 38_400))
+        store.markAutoEntered(id, 9L)
+        assertNull(store.findRecentDuplicate("colmaner", "송도동", "원천동", 38_400, t1 + 61_000L))
+    }
+
+    @Test
+    fun `요금이 화면에 없던 콜은 금액을 따지지 않고 중복으로 본다`() {
+        store.insert(call(1_000L, amount = 0))
+        assertNotNull(store.findRecentDuplicate("kakao", "정자동", "역삼역", 0, 10_000L))
+        assertNotNull(store.findRecentDuplicate("kakao", "정자동", "역삼역", 30_000, 10_000L))
+    }
+
+    @Test
+    fun `상태만 올리고 자동 입력 표시를 남긴다`() {
+        val id = store.insert(call(1_000L))
+        store.updateStatus(id, CallStatus.COMPLETED, 50_000)
+        val saved = store.byId(id)!!
+        assertEquals(CallStatus.COMPLETED, saved.status)
+        assertEquals(50_000, saved.amount)
+
+        store.markAutoEntered(id, 77L)
+        val marked = store.byId(id)!!
+        assertTrue(marked.autoEntered)
+        assertEquals(77L, marked.rideId)
+        assertTrue(!marked.pending)
+    }
+
+    @Test
+    fun `대기 목록에는 아직 장부에 넣지 않은 배차 콜만 들어간다`() {
+        val pendingId = store.insert(call(1_000L, status = CallStatus.ASSIGNED))
+        store.insert(call(2_000L, status = CallStatus.DROPPED, from = "A", to = "B"))
+        val enteredId = store.insert(call(3_000L, status = CallStatus.COMPLETED, from = "C", to = "D"))
+        store.markAutoEntered(enteredId, 5L)
+
+        val pending = store.pending()
+        assertEquals(1, pending.size)
+        assertEquals(pendingId, pending.first().id)
+        assertEquals(1, store.pendingCount())
+
+        store.markDismissed(pendingId, true)
+        assertEquals(0, store.pendingCount())
+        assertEquals(3, store.count())
+    }
+
+    @Test
+    fun `두 갈래 조회 - 잡은 콜과 떴던 콜`() {
+        store.insert(call(1_000L, status = CallStatus.ASSIGNED))
+        store.insert(call(2_000L, status = CallStatus.COMPLETED, from = "A", to = "B"))
+        store.insert(call(3_000L, status = CallStatus.DROPPED, from = "C", to = "D"))
+        assertEquals(2, store.search("", 0L, SeenCallStore.Kind.DRIVEN).size)
+        assertEquals(1, store.search("", 0L, SeenCallStore.Kind.DROPPED).size)
+        assertEquals(3, store.search("", 0L, SeenCallStore.Kind.ALL).size)
+    }
+
+    @Test
+    fun `기간과 검색어로 거른다`() {
+        store.insert(call(1_000L))
+        store.insert(call(100_000L, from = "수내역", to = "판교역"))
+        assertEquals(1, store.search("수내", 0L).size)
+        assertEquals(1, store.search("", 50_000L).size)
+        assertEquals(2, store.search("", 0L).size)
+    }
+
+    @Test
+    fun `전체 비우기`() {
+        store.insert(call(1_000L))
+        store.insert(call(2_000L))
+        store.clear()
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `v1_0_46 - 떴던 콜 40개·잡은 콜 10개만 남기고 오래된 것부터 지운다`() {
+        // 사용자: `"그리고떳던콜 한25개정도돼면 순착적으로지우면서입력해줘 잡은콜은 10개정도"`
+        repeat(SeenCallStore.MAX_DROPPED_ROWS + 7) { index ->
+            store.insert(call(1_000L + index, from = "뜬$index", to = "도착$index", status = CallStatus.DROPPED))
+        }
+        repeat(SeenCallStore.MAX_DRIVEN_ROWS + 5) { index ->
+            store.insert(
+                call(500_000L + index, from = "잡은$index", to = "도착$index", status = CallStatus.ASSIGNED)
+            )
+        }
+        assertEquals("떴던 콜은 40건까지", SeenCallStore.MAX_DROPPED_ROWS, store.search("", 0L, SeenCallStore.Kind.DROPPED).size)
+        assertEquals("잡은 콜은 10건만", SeenCallStore.MAX_DRIVEN_ROWS, store.search("", 0L, SeenCallStore.Kind.DRIVEN).size)
+        // 가장 오래된 떴던 콜·잡은 콜은 사라지고 최근 것은 남는다
+        assertNull(store.search("뜬0", 0L).firstOrNull())
+        assertNull(store.search("잡은0", 0L).firstOrNull())
+        assertNotNull(store.search("뜬${SeenCallStore.MAX_DROPPED_ROWS + 6}", 0L).firstOrNull())
+        assertNotNull(store.search("잡은${SeenCallStore.MAX_DRIVEN_ROWS + 4}", 0L).firstOrNull())
+    }
+
+    @Test
+    fun `v1_0_71 - 떴던 콜은 40건까지 보관하고 목록에 보여 준다`() {
+        // 사용자: `"떳던콜보관도 40개정도가자"` (2026-12-09) — 25건이면 바글바글한 밤에 금방 밀려나갔다
+        assertEquals("떴던 콜 상한은 40건", 40, SeenCallStore.MAX_DROPPED_ROWS)
+
+        repeat(47) { index ->
+            store.insert(call(1_000L + index, from = "뜬$index", to = "도착$index", status = CallStatus.DROPPED))
+        }
+
+        val dropped = store.search("", 0L, SeenCallStore.Kind.DROPPED)
+        assertEquals("40건까지 남는다", 40, dropped.size)
+        assertEquals("보관 줄 수도 40", 40, store.count())
+        // 최신 40건만 — 가장 오래된 7건은 지워지고, 8번째부터 남는다
+        assertNull("뜬0 은 지워져야 해요", store.search("뜬0", 0L).firstOrNull())
+        assertNull("뜬6 은 지워져야 해요", store.search("뜬6", 0L).firstOrNull())
+        assertNotNull("뜬7 은 남아야 해요", store.search("뜬7", 0L).firstOrNull())
+        assertNotNull("가장 최근 콜", store.search("뜬46", 0L).firstOrNull())
+        // 목록은 최신 순 — 40번째 줄은 뜬7
+        assertEquals("뜬7", dropped.last().fromPlace)
+    }
+
+    @Test
+    fun `v1_0_46 - 떴던 콜이 배차로 올라가면 잡은 콜 칸 상한을 지킨다`() {
+        // 떴던 콜로 들어온 줄이 배차로 올라가면 잡은 콜 칸으로 자리를 옮긴다 — updateStatus 에서도 상한을 지킨다
+        val ids = (0 until SeenCallStore.MAX_DRIVEN_ROWS + 3).map { index ->
+            store.insert(call(1_000L + index, from = "콜$index", to = "도착$index"))
+        }
+        ids.forEach { id -> store.updateStatus(id, CallStatus.ASSIGNED) }
+        assertEquals(SeenCallStore.MAX_DRIVEN_ROWS, store.search("", 0L, SeenCallStore.Kind.DRIVEN).size)
+        assertNull("가장 오래된 콜은 지워져야 해요", store.byId(ids.first()))
+        assertNotNull(store.byId(ids.last()))
+    }
+
+    @Test
+    fun `v1_0_46 - 자동 등록된 배차 콜은 61초 뒤 다시 읽어도 한 건이다`() {
+        // 사용자: `"자동 등록을 켜 놓으면 같은 콜이 1분 뒤에 두 번 등록된다"`
+        val t = 1_000_000L
+        val id = store.insert(call(t, from = "상일동", to = "고덕자이아파트", amount = 39_200, status = CallStatus.ASSIGNED))
+        store.markAutoEntered(id, 5L)
+
+        // 61초 뒤 같은 배차 화면을 다시 읽었다 — 장부에 이미 넣은 콜이어도 같은 콜이다
+        val again = store.findRecentDuplicate(
+            "kakao", "상일동", "고덕자이아파트", 39_200, t + 61_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜인데 새 줄이 생겼어요", again)
+        assertEquals(id, again!!.id)
+        // 주소 글자만 달라도 같은 곳이면 같은 콜
+        assertNotNull(
+            store.findRecentDuplicate(
+                "kakao", "경기 하남시 상일동 123", "고덕자이아파트", 39_200, t + 5 * 60_000L,
+                newStatus = CallStatus.COMPLETED
+            )
+        )
+        // 24시간을 넘기면 실제로 같은 구간을 또 운행한 것이다 — 새 콜 (v1.0.47 60분 → v1.0.51 24시간)
+        assertNull(
+            store.findRecentDuplicate(
+                "kakao", "상일동", "고덕자이아파트", 39_200,
+                t + 24 * 60 * 60_000L + 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+        // 요금만 다르면 같은 콜이다 — 법인콜처럼 요금이 나중에 바뀐다 (v1.0.51 · 새 줄을 만들지 않는다)
+        val fareChanged = store.findRecentDuplicate(
+            "kakao", "상일동", "고덕자이아파트", 44_000, t + 61_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("요금만 바뀌었는데 새 줄이 생겼어요", fareChanged)
+        assertEquals(id, fareChanged!!.id)
+    }
+
+    @Test
+    fun `v1_0_46 - 잡은 콜 상한을 넘겨 지워도 운행 기록은 그대로다`() {
+        val repo = LedgerRepository(context)
+        store.insert(call(1_000L, status = CallStatus.COMPLETED, from = "첫콜", to = "첫도착"))
+        val ride = repo.insertRideReturning(
+            Ride(
+                businessDay = LocalDate.of(2026, 12, 2), timeMillis = 1_000L, platformId = "kakao",
+                service = ServiceType.DAERI, payment = PaymentType.CASH, gross = 56_250,
+                feePercent = 20.0, feeAmount = 11_250, tip = 0, insuranceAmount = 0,
+                fromPlace = "정자동", toPlace = "역삼역"
+            )
+        )
+        repeat(SeenCallStore.MAX_DRIVEN_ROWS + 3) { index ->
+            store.insert(call(2_000L + index, status = CallStatus.COMPLETED, from = "콜$index", to = "도착$index"))
+        }
+        assertTrue(ride.id > 0L)
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `영업일 기준 오늘 잡힌 콜 수`() {
+        val now = System.currentTimeMillis()
+        store.insert(call(now))
+        assertEquals(1, store.countSinceBusinessDay(12, now))
+        // 하루 전 콜은 오늘로 세지 않는다
+        store.insert(call(now - 2L * 24 * 60 * 60 * 1000, from = "옛날", to = "옛곳"))
+        assertEquals(1, store.countSinceBusinessDay(12, now))
+    }
+
+    @Test
+    fun `v1_0_48 - 오늘 콜 수는 떴던 콜과 잡은 콜을 따로 센다`() {
+        // 실기기 제보(2026-12-03 01:59): 오늘 탭 카드가 `떴던 콜 35건` — 25 + 10 을 합친 수였다 (v1.0.71 부터 40 + 10)
+        val now = System.currentTimeMillis()
+        repeat(SeenCallStore.MAX_DROPPED_ROWS + 5) { index ->
+            store.insert(call(now - 60_000L + index, from = "뜬$index", to = "도착$index"))
+        }
+        repeat(SeenCallStore.MAX_DRIVEN_ROWS + 3) { index ->
+            store.insert(
+                call(now + 60_000L + index, from = "잡은$index", to = "도착$index", status = CallStatus.ASSIGNED)
+            )
+        }
+        assertEquals(
+            "떴던 콜 칸은 상한 40건까지만",
+            SeenCallStore.MAX_DROPPED_ROWS,
+            store.countSinceBusinessDay(12, now, SeenCallStore.Kind.DROPPED)
+        )
+        assertEquals(
+            "잡은 콜 칸은 상한 10건까지만",
+            SeenCallStore.MAX_DRIVEN_ROWS,
+            store.countSinceBusinessDay(12, now, SeenCallStore.Kind.DRIVEN)
+        )
+        // 합친 수를 카드에 쓰면 상한을 넘은 것처럼 보인다 — 이제 칸마다 따로 샌다
+        assertEquals(
+            SeenCallStore.MAX_DROPPED_ROWS + SeenCallStore.MAX_DRIVEN_ROWS,
+            store.countSinceBusinessDay(12, now)
+        )
+    }
+
+    @Test
+    fun `v1_0_48 - 상한이 없던 때 쌓인 줄도 목록을 열 때 정리한다`() {
+        // 예전 버전에서 올라온 기기처럼 상한을 넘게 들어 있는 상태를 만든다
+        val db = LedgerDb(context).writableDatabase
+        repeat(SeenCallStore.MAX_DROPPED_ROWS + 12) { index ->
+            val values = ContentValues().apply {
+                put(LedgerDb.C_CAPTURED_AT, 1_000L + index)
+                put(LedgerDb.C_PROGRAM_ID, "colmaner")
+                put(LedgerDb.C_PROGRAM_LABEL, "콜마너")
+                put(LedgerDb.C_FROM, "옛$index")
+                put(LedgerDb.C_TO, "도착$index")
+                put(LedgerDb.C_AMOUNT, 45_000)
+                put(LedgerDb.C_STATUS, CallStatus.DROPPED.id)
+                put(LedgerDb.C_PACKAGE, "com.callmanerdriver")
+                put(LedgerDb.C_AUTO_ENTERED, 0)
+                put(LedgerDb.C_RIDE_ID, 0L)
+                put(LedgerDb.C_DISMISSED, 0)
+                put(LedgerDb.C_RAW, "")
+            }
+            db.insert(LedgerDb.T_SEEN_CALLS, null, values)
+        }
+        assertEquals(SeenCallStore.MAX_DROPPED_ROWS + 12, store.count())
+
+        // 목록을 여는 순간(조회)에도 상한을 맞춘다
+        val listed = store.search("", 0L, SeenCallStore.Kind.DROPPED)
+        assertEquals(SeenCallStore.MAX_DROPPED_ROWS, listed.size)
+        assertEquals(SeenCallStore.MAX_DROPPED_ROWS, store.count())
+        // 가장 오래된 줄이 먼저 지워지고 최근 줄은 남는다
+        assertNull(store.search("옛0", 0L).firstOrNull())
+        assertNotNull(store.search("옛${SeenCallStore.MAX_DROPPED_ROWS + 11}", 0L).firstOrNull())
+    }
+
+    @Test
+    fun `v1_0_40 - 주소 상세도만 다른 같은 콜은 3분 안에서 한 줄로 본다`() {
+        // 실기기 01:13 — 같은 콜의 도착지가 `신현동` / `경기 광주시 신현동 504-13` 으로 다르게 읽혔다
+        val t = 1_000_000L
+        store.insert(call(t, from = "청담동", to = "신현동", amount = 35_200))
+
+        val twin = store.findRecentDuplicate("kakao", "청담동", "경기 광주시 신현동 504-13", 35_200, t + 61_000L)
+        assertNotNull("같은 콜인데 새 줄이 생겼어요", twin)
+        assertEquals("신현동", twin!!.toPlace)
+
+        // 3분을 넘기면 새 콜 — 같은 동에서 같은 요금의 다른 콜이 연달아 올 수 있다
+        assertNull(store.findRecentDuplicate("kakao", "청담동", "경기 광주시 신현동 504-13", 35_200, t + 4 * 60_000L))
+        // 요금이 다르면 새 콜
+        assertNull(store.findRecentDuplicate("kakao", "청담동", "경기 광주시 신현동 504-13", 44_000, t + 61_000L))
+        // 동이 다르면 새 콜
+        assertNull(store.findRecentDuplicate("kakao", "청담동", "관악구 신림동 12-3", 35_200, t + 61_000L))
+    }
+
+    @Test
+    fun `v1_0_41 - 말줄임으로 잘린 도착지도 같은 콜로 본다`() {
+        // 실기기 02:07~02:10 — 도착지가 `경기 용인시 처인구 ...` 로 잘려 동을 못 찾던 콜
+        val t = 1_000_000L
+        val truncated = "경기 용인시 처인구 ..."
+        store.insert(call(t, from = "분당동", to = truncated, amount = 35_500))
+
+        // 30초 뒤 같은 화면이 다시 읽혔다 — 같은 글자
+        assertNotNull(
+            "같은 글자인데 새 줄이 생겼어요",
+            store.findRecentDuplicate("kakao", "분당동", truncated, 35_500, t + 30_000L)
+        )
+        // 번지까지 나온 화면 — 글자는 달라도 같은 곳이다
+        assertNotNull(
+            store.findRecentDuplicate("kakao", "분당동", "경기 용인시 처인구 역북동 123", 35_500, t + 61_000L)
+        )
+        // 다른 구로 잘린 주소는 다른 콜
+        assertNull(
+            store.findRecentDuplicate("kakao", "분당동", "경기 용인시 수지구 ...", 35_500, t + 30_000L)
+        )
+        // 주소 글자가 다른 짝은 3분을 넘기면 새 콜 (같은 구간·같은 글자는 30분 창이 따로 잡는다)
+        assertNull(
+            store.findRecentDuplicate("kakao", "분당동", "경기 용인시 처인구 역북동 123", 35_500, t + 4 * 60_000L)
+        )
+    }
+
+    // ============================================================ v1.0.51
+    // 사용자: 중복 방지 창을 24시간으로 늘리되, 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 이전 콜 차단을 풀어 달라
+
+    @Test
+    fun `v1_0_51 - 2시간 뒤 같은 콜을 다시 읽어도 24시간 창에서는 한 건으로 본다`() {
+        val t = 1_000_000L
+        val id = store.insert(call(t, from = "정자동", to = "역삼역", amount = 45_000, status = CallStatus.ASSIGNED))
+
+        // (a) 120분 뒤 같은 콜을 다시 읽었다 — 24시간 창 안이므로 중복으로 막힌다
+        val after2h = store.findRecentDuplicate(
+            "kakao", "정자동", "역삼역", 45_000, t + 120 * 60_000L, newStatus = CallStatus.COMPLETED
+        )
+        assertNotNull("2시간 뒤 같은 콜인데 새 줄이 생겼어요", after2h)
+        assertEquals(id, after2h!!.id)
+
+        // 24시간을 넘기면 실제로 같은 구간을 또 운행한 것이다 — 새 콜
+        assertNull(
+            store.findRecentDuplicate(
+                "kakao", "정자동", "역삼역", 45_000,
+                t + 24 * 60 * 60_000L + 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_57 - 그 사이 다른 콜을 잡았어도 같은 콜은 계속 차단한다`() {
+        // v1.0.51 은 다른 콜을 잡으면 이전 콜의 차단을 풀었는데, 그 바람에 콜 앱 화면을 번갈아 다시 열면
+        // 이전 콜이 연쇄로 중복 입력됐다 (실기기 2026-12-04 21:51~22:52). 이제는 풀리지 않는다.
+        val t = 1_000_000L
+        val first = store.insert(call(t, from = "정자동", to = "역삼역", amount = 45_000, status = CallStatus.ASSIGNED))
+        // 30분 뒤 도착지가 다른 콜을 새로 잡았다 — 앞 콜과는 다른 콜이다
+        store.insert(
+            call(t + 30 * 60_000L, from = "정자동", to = "수내역", amount = 38_000, status = CallStatus.ASSIGNED)
+        )
+
+        // 1시간 뒤 이전과 같은 조건의 콜이 다시 읽혔다 — 다른 콜을 잡았어도 같은 콜이라 차단된다
+        val twin = store.findRecentDuplicate(
+            "kakao", "정자동", "역삼역", 45_000, t + 60 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜인데 중복 차단이 풀렸어요", twin)
+        assertEquals(first, twin!!.id)
+    }
+
+    @Test
+    fun `v1_0_57 - 마장면오천리와 마장면은 같은 곳으로 본다`() {
+        // 실기기 제보(2026-12-05 00:11~00:12): `마장면오천리 → 갈산동 30,000원` 뒤 1분 만에
+        // `마장면 → 갈산동 30,000원` 이 다시 읽혔다 — 같은 콜이다
+        val t = 1_000_000L
+        val id = store.insert(
+            call(t, from = "마장면오천리", to = "갈산동", amount = 30_000, status = CallStatus.DROPPED, program = "colmaner")
+        )
+        val twin = store.findRecentDuplicate(
+            "colmaner", "마장면", "갈산동", 30_000, t + 60_000L, newStatus = CallStatus.DROPPED
+        )
+        assertNotNull("같은 콜인데 새 줄이 생겼어요", twin)
+        assertEquals(id, twin!!.id)
+    }
+
+    @Test
+    fun `v1_0_57 - 오늘 연쇄 중복 네 건 중 뒤 두 건은 무시된다`() {
+        // 실기기 2026-12-04 — 21:51 논현→동천동(50,000) → 22:40 고기동→마장면(73,250)
+        // → 22:51 논현→동천동 재인식 → 22:52 고기동→마장면 재인식. 뒤 두 건은 이전 콜을 다시 읽은 것이다.
+        val t = 1_622_000_000_000L
+        fun at(minute: Int, hour: Int) = t + ((hour - 21) * 60 + (minute - 51)) * 60_000L
+
+        val first = store.insert(
+            call(at(51, 21), from = "논현동", to = "동천동", amount = 50_000, status = CallStatus.ASSIGNED, program = "colmaner")
+        )
+        store.insert(
+            call(at(40, 22), from = "고기동", to = "마장면", amount = 73_250, status = CallStatus.ASSIGNED, program = "tmap")
+        )
+
+        // 같은 콜이 다시 잡혔다 — 다른 콜을 잡은 뒤여도 그대로 차단된다
+        val againA = store.findRecentDuplicate(
+            "colmaner", "논현동", "동천동", 50_000, at(51, 22), newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("논현→동천동이 다시 들어와요", againA)
+        assertEquals(first, againA!!.id)
+        val againB = store.findRecentDuplicate(
+            "tmap", "고기동", "마장면", 73_250, at(52, 22), newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("고기동→마장면이 다시 들어와요", againB)
+
+        // 실제로 새 줄이 생긴 것은 처음 두 건뿐이다
+        assertEquals(2, store.count())
+    }
+
+    @Test
+    fun `v1_0_51 - 요금만 바뀐 같은 콜은 새 줄을 만들지 않는다`() {
+        // 이미 요금이 있던 잡은 콜에서 요금만 달라졌다 — 새 줄도 새 금액도 만들지 않는다
+        val t = 1_000_000L
+        val id = store.insert(call(t, amount = 45_000, status = CallStatus.ASSIGNED))
+
+        val twin = store.findRecentDuplicate(
+            "kakao", "정자동", "역삼역", 52_000, t + 60 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("요금만 바뀌었는데 새 줄이 생겼어요", twin)
+        assertEquals(id, twin!!.id)
+        assertEquals("저장된 요금은 처음 값 그대로", 45_000, twin.amount)
+    }
+
+    @Test
+    fun `v1_0_51 - 법인콜 0원은 같은 구간의 요금이 읽히면 그 줄을 돌려준다`() {
+        // 사용자: `"법인콜 같은 경우는 처음에는 0원이었다가 나중에 요금 바뀌거든. 글자도 일부 바뀔 텐데."`
+        val t = 1_000_000L
+        val id = store.insert(
+            call(t, from = "성남시 분당구 정자동", to = "역삼역", amount = 0, status = CallStatus.ASSIGNED)
+        )
+
+        val twin = store.findRecentDuplicate(
+            "kakao", "정자동", "역삼역 3번출구", 35_000, t + 60 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("주소 글자가 조금 달라도 같은 콜이어야 해요", twin)
+        assertEquals(id, twin!!.id)
+        assertEquals(0, twin.amount)
+
+        // 그 사이 다른 콜을 새로 잡았으면 차단이 풀린다
+        store.insert(
+            call(t + 70 * 60_000L, from = "정자동", to = "수내역", amount = 38_000, status = CallStatus.ASSIGNED)
+        )
+        assertNull(
+            store.findRecentDuplicate(
+                "kakao", "정자동", "역삼역", 35_000, t + 80 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_51 - 같은 콜을 한 번 더 읽은 것으로는 차단이 풀리지 않는다`() {
+        val t = 1_000_000L
+        store.insert(call(t, status = CallStatus.DROPPED))
+        // 배차 화면에서 같은 콜을 다시 읽어 생긴 줄 — 같은 콜이므로 `다른 콜` 이 아니다
+        store.insert(call(t + 5 * 60_000L, status = CallStatus.ASSIGNED))
+
+        val twin = store.findRecentDuplicate(
+            "kakao", "정자동", "역삼역", 45_000, t + 120 * 60_000L, newStatus = CallStatus.COMPLETED
+        )
+        assertNotNull("같은 콜을 다시 읽은 것뿐인데 차단이 풀렸어요", twin)
+    }
+
+    // ============================================================ v1.0.58
+    // 실기기 제보(2026-12-05) — 같은 날 `정자동 젤존빌딩 → 수내동` 뒤 `정자동 백궁빌딩 → 수내동`.
+    // 동 단위가 같아 두 번째 콜이 자동 입력되지 않았고, 1시간 뒤 콜마너 조회 화면에서는 같은 콜이 또 들어갔다.
+
+    @Test
+    fun `v1_0_58 - 상세 주소가 다른 같은 동·같은 요금 콜은 2시간이 지나야 새 콜이다`() {
+        val t = 1_622_000_000_000L
+        val first = store.insert(
+            call(t, from = "정자동 젤존빌딩", to = "수내동", amount = 15_000, status = CallStatus.ASSIGNED, program = "colmaner")
+        )
+        // 2시간(120분) 안 — 출발지 표기가 살짝 달라도(같은 동·다른 건물) 한 건으로 본다 (v1.0.64)
+        val near = store.findRecentDuplicate(
+            "colmaner", "정자동 백궁빌딩", "수내동", 15_000, t + 30 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("2시간 안 같은 도착지·같은 금액인데 새 줄이 생겼어요", near)
+        assertEquals(first, near!!.id)
+        // 2시간이 지나면 상세 주소가 다른 콜은 새 콜이다
+        assertNull(
+            "2시간이 지났는데 상세 주소가 다른 콜을 중복으로 막았어요",
+            store.findRecentDuplicate(
+                "colmaner", "정자동 백궁빌딩", "수내동", 15_000, t + 121 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+        // 첫 콜을 다시 읽은 것은 그대로 중복이다
+        val twin = store.findRecentDuplicate(
+            "colmaner", "정자동 젤존빌딩", "수내동", 15_000, t + 121 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull(twin)
+        assertEquals(first, twin!!.id)
+    }
+
+    @Test
+    fun `v1_0_58 - 2시간 안 목록과 상세 전환은 동·면만 같아도 같은 콜이다`() {
+        // 00:11 `마장면오천리 → 갈산동` 뒤 00:12 `마장면 → 갈산동` — 화면 전환일 뿐이다
+        val t = 1_622_000_000_000L
+        val id = store.insert(
+            call(t, from = "마장면오천리", to = "갈산동", amount = 30_000, status = CallStatus.ASSIGNED, program = "colmaner")
+        )
+        val twin = store.findRecentDuplicate(
+            "colmaner", "마장면", "갈산동", 30_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜인데 새 줄이 생겼어요", twin)
+        assertEquals(id, twin!!.id)
+        // 상세 주소가 달라도 20분 안이면 화면 전환으로 본다
+        assertNotNull(
+            store.findRecentDuplicate(
+                "colmaner", "마장면오천리 12", "갈산동", 30_000, t + 5 * 60_000L, newStatus = CallStatus.COMPLETED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_58 - 1시간 뒤 같은 상세 주소는 여전히 같은 콜이다`() {
+        // 21:51 `논현.서울황태본점 → 용인동천동14` 를 22:51 에 옛 화면으로 다시 열었다
+        val t = 1_622_000_000_000L
+        val id = store.insert(
+            call(
+                t, from = "논현.서울황태본점(논현로…", to = "용인동천동14", amount = 50_000,
+                status = CallStatus.ASSIGNED, program = "colmaner"
+            )
+        )
+        val twin = store.findRecentDuplicate(
+            "colmaner", "●정장)논현.서울황태본점(논현로…", "법]용인동천동14", 50_000,
+            t + 60 * 60_000L, newStatus = CallStatus.COMPLETED
+        )
+        assertNotNull("같은 콜을 다시 읽었는데 새 줄이 생겼어요", twin)
+        assertEquals(id, twin!!.id)
+        // 2시간 안에는 출발지 표기가 달라도 한 건으로 본다 — 목록·상세 화면 번갈아 읽기는 막는다 (v1.0.64)
+        assertNotNull(
+            store.findRecentDuplicate(
+                "colmaner", "논현.서울황태본점 2번출구", "용인동천동14", 50_000,
+                t + 60 * 60_000L, newStatus = CallStatus.COMPLETED
+            )
+        )
+        // 2시간이 지나면 상세 주소(번출구)가 다른 콜은 새 콜이다
+        assertNull(
+            store.findRecentDuplicate(
+                "colmaner", "논현.서울황태본점 2번출구", "용인동천동14", 50_000,
+                t + 3 * 60 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_58 - 같은 동이어도 다른 건물에서 떠난 콜은 2시간이 지나면 따로 세운다`() {
+        // 장부에는 동 이름만 들으나, `떴던 콜` 판단은 상세 주소로 한다
+        val t = 1_622_000_000_000L
+        store.insert(
+            call(t, from = "정자동 젤존빌딩", to = "수내동", amount = 15_000, status = CallStatus.ASSIGNED, program = "colmaner")
+        )
+        // 2시간이 지나면 다른 건물에서 떠난 새 운행이다 (v1.0.64)
+        assertTrue(
+            "다른 건물 콜인데 장부 중복 검사를 건너뛰지 않아요",
+            store.hasDifferentDetailDriven("colmaner", "정자동 백궁빌딩", "수내동", 15_000, t + 121 * 60_000L)
+        )
+        // 2시간 안이면 출발지 표기가 살짝 달라진 같은 콜로 본다 (v1.0.64)
+        assertFalse(store.hasDifferentDetailDriven("colmaner", "정자동 백궁빌딩", "수내동", 15_000, t + 30 * 60_000L))
+        // 같은 건물이면 언제든 새 운행이 아니다
+        assertFalse(store.hasDifferentDetailDriven("colmaner", "정자동 젤존빌딩", "수내동", 15_000, t + 121 * 60_000L))
+        assertFalse(store.hasDifferentDetailDriven("colmaner", "정자동 백궁빌딩", "수내동", 15_000, t + 5 * 60_000L))
+    }
+
+    @Test
+    fun `v1_0_58 - 출발지가 지사명으로 들어와도 같은 도착지·같은 금액이면 같은 콜이다`() {
+        // 캡처 `51000` — 01:04 `증포동 → 세곡동 55,000` 뒤 01:58 `지사명 → 세곡동 55,000`
+        val t = 1_622_000_000_000L
+        val id = store.insert(
+            call(t, from = "증포동", to = "세곡동", amount = 55_000, status = CallStatus.ASSIGNED, program = "colmaner")
+        )
+        val twin = store.findRecentDuplicate(
+            "colmaner", "지사명", "세곡동", 55_000, t + 54 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜인데 새 줄이 생겼어요", twin)
+        assertEquals(id, twin!!.id)
+
+        // 출발지가 제대로 읽힌 콜끼리는 같은 목적지·같은 요금이라도 다른 콜이다 (실제로 같은 길을 두 번 갈 수 있다)
+        assertNull(
+            store.findRecentDuplicate(
+                "colmaner", "논현동", "세곡동", 55_000, t + 54 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v4 DB 를 열면 seen_calls 만 더하고 운행 기록은 그대로 둔다`() {
+        val file = context.getDatabasePath(LedgerDb.DB_NAME)
+        file.parentFile?.mkdirs()
+        val old = SQLiteDatabase.openOrCreateDatabase(file, null)
+        old.execSQL(
+            """
+            CREATE TABLE rides (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                business_day TEXT NOT NULL, time_ms INTEGER NOT NULL, platform TEXT NOT NULL,
+                service TEXT NOT NULL, payment TEXT NOT NULL, gross INTEGER NOT NULL DEFAULT 0,
+                fee_percent REAL NOT NULL DEFAULT 0, fee_amount INTEGER NOT NULL DEFAULT 0,
+                tip INTEGER NOT NULL DEFAULT 0, insurance_amount INTEGER NOT NULL DEFAULT 0,
+                from_place TEXT NOT NULL DEFAULT '', via_place TEXT NOT NULL DEFAULT '',
+                to_place TEXT NOT NULL DEFAULT '', memo TEXT NOT NULL DEFAULT '',
+                spot TEXT NOT NULL DEFAULT '', settled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        old.execSQL(
+            "INSERT INTO rides (business_day, time_ms, platform, service, payment, gross," +
+                " fee_percent, fee_amount, tip, insurance_amount, from_place, via_place, to_place," +
+                " memo, spot, settled, created_at) " +
+                "VALUES ('2026-11-30', 1000, 'kakao', 'daeri', 'cash', 25000, 20, 5000, 0, 0," +
+                " '정자동', '', '역삼역', '', '', 1, 1000)"
+        )
+        old.version = 4
+        old.close()
+
+        // v5 로 열면 떴던 콜 테이블만 더해진다
+        val repo = LedgerRepository(context)
+        val rides = repo.ridesForDay(LocalDate.of(2026, 11, 30))
+        assertEquals(1, rides.size)
+        assertEquals("정자동", rides.first().fromPlace)
+
+        val opened = SeenCallStore(context)
+        opened.insert(call(5_000L))
+        assertEquals(1, opened.count())
+    }
+
+    // ============================================================ v1.0.62
+    // 실기기 제보(2026-12-06 00:45·00:50 로지D1) — `송도 → 송정동 65,000원` 을 잡은 5분 뒤
+    // 배차 표에서 같은 콜이 `즉후/^송도프렌즈스크린 → 광주송정동우림필` 로 읽혀 한 건 더 등록됐다.
+
+    @Test
+    fun `v1_0_62 - 5분 뒤 상세 지명으로 다시 읽은 같은 콜은 잡은 콜로 찾는다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "송도", to = "송정동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+        )
+        // 00:50 — 표의 상세 지명은 짧은 지명을 담고 있다. 같은 콜이다
+        val dup = store.findRecentDuplicate(
+            "roji", "송도프렌즈스크린", "송정동", 65_000, t + 5 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜인데 새 줄로 잡혔어요", dup)
+        assertEquals(1, store.count())
+
+        // 꼬리표가 붙은 채로 남은 옛 글자도 같은 콜로 본다 (`즉후/^` 를 떼지 못한 v1.0.61 화면)
+        assertNotNull(
+            store.findRecentDuplicate(
+                "roji", "즉후/^송도프렌즈스크린", "송정동", 65_000, t + 6 * 60_000L,
+                newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_62 - 2시간이 지나면 같은 구간을 또 탈 새 콜로 남긴다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "송도", to = "송정동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+        )
+        // 2시간 안에서는 출발지 표기가 달라도 한 건이다 (v1.0.64 — 20분 → 2시간)
+        assertNotNull(
+            "2시간 안 같은 콜인데 새 줄이 생겼어요",
+            store.findRecentDuplicate(
+                "roji", "송도프렌즈스크린", "송정동", 65_000, t + 31 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+        assertNull(
+            "2시간이 지난 콜을 중복으로 막았어요",
+            store.findRecentDuplicate(
+                "roji", "송도프렌즈스크린", "송정동", 65_000, t + 121 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    // ============================================================ v1.0.64
+    // 실기기 제보(2026-12-06 캡처 `51330`) — 티맵 `정자동 → 대장동 31,000원` 이
+    // 22:35 에 잡힌 뒤 22:39 에 출발지를 `등록된 차량정보가…` 로 잘못 읽은 채 한 번,
+    // 22:56 에 또 한 번(21분 뒤) 들어와 하루에 세 건이 됐다.
+
+    @Test
+    fun `v1_0_64 - 21분 뒤 표기가 달라진 같은 콜은 한 건으로 막는다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(t, from = "정자동", to = "대장동", amount = 31_000, status = CallStatus.ASSIGNED, program = "tmap")
+        )
+        // 22:39 — 출발지가 차량 안내문으로 잘못 읽힌 같은 콜 (4분 뒤)
+        val noise = store.findRecentDuplicate(
+            "tmap", "등록된 차량정보가…", "대장동", 31_000, t + 4 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("안내문으로 읽힌 같은 콜을 새 줄로 만들었어요", noise)
+        assertEquals(id, noise!!.id)
+
+        // 22:56 — 같은 프로그램·같은 도착지·같은 금액이 21분 뒤에 또 들어왔다
+        val again = store.findRecentDuplicate(
+            "tmap", "정자동", "대장동", 31_000, t + 21 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("21분 뒤 같은 콜인데 새 줄이 생겼어요", again)
+        assertEquals(id, again!!.id)
+        assertEquals("같은 콜이 여러 건으로 쌓였어요", 1, store.count())
+    }
+
+    @Test
+    fun `v1_0_64 - 2시간 안에 출발지 표기가 살짝 달라도 같은 콜이다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(t, from = "정자동", to = "대장동", amount = 31_000, status = CallStatus.ASSIGNED, program = "tmap")
+        )
+        val twin = store.findRecentDuplicate(
+            "tmap", "정자동 OO빌딩", "대장동", 31_000, t + 90 * 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("2시간 안 표기만 달라진 같은 콜인데 새 줄이 생겼어요", twin)
+        assertEquals(id, twin!!.id)
+    }
+
+    @Test
+    fun `v1_0_64 - 2시간~24시간은 상세 주소가 같을 때만 막는다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(t, from = "정자동 GS", to = "대장동", amount = 31_000, status = CallStatus.ASSIGNED, program = "tmap")
+        )
+        // 상세 주소까지 같은 옛 화면을 다시 열었다 — 여전히 같은 콜
+        val same = store.findRecentDuplicate(
+            "tmap", "정자동 GS", "대장동", 31_000, t + 3 * 60 * 60_000L, newStatus = CallStatus.COMPLETED
+        )
+        assertNotNull("같은 상세 주소의 콜을 새 줄로 만들었어요", same)
+        assertEquals(id, same!!.id)
+        // 상세 주소가 분명히 다르면 같은 동·같은 요금이어도 새 콜이다
+        assertNull(
+            "상세 주소가 다른데 중복으로 막혔어요",
+            store.findRecentDuplicate(
+                "tmap", "정자동 현대", "대장동", 31_000, t + 3 * 60 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_64 - 2시간 안이라도 출발지가 다른 동이면 새 콜이다`() {
+        // 같은 목적지로 같은 요금을 받고 다른 동에서 손님을 또 태우는 일은 실제로 있다
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "증포동", to = "세곡동", amount = 55_000, status = CallStatus.ASSIGNED, program = "colmaner")
+        )
+        assertNull(
+            "출발지가 다른 동인데 중복으로 막혔어요",
+            store.findRecentDuplicate(
+                "colmaner", "논현동", "세곡동", 55_000, t + 54 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_62 - 구간이 다른 새 콜은 20분 안이어도 새 콜이다`() {        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "송도", to = "송정동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+        )
+        assertNull(
+            "구간이 다른 새 콜인데 중복으로 막혔어요",
+            store.findRecentDuplicate(
+                "roji", "죽전동", "수내동", 65_000, t + 5 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+        assertNull(
+            "도착지가 다른 새 콜인데 중복으로 막혔어요",
+            store.findRecentDuplicate(
+                "roji", "송도프렌즈스크린", "수내동", 65_000, t + 5 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    // 실기기 제보(2026-12-09 01:45~01:47, 로지D1~D3) — `65,000원` 경유콜 하나가 세 화면에서
+    // `경)석촌동[노랑… → 안산원시동` · `석촌동 → 성곡동` · `석촌동 → 안산원시동` 으로 읽혔다.
+
+    @Test
+    fun `v1_0_68 - 경유 표시가 있으면 도착지가 다르게 읽혀도 한 줄로 합치고 경유지를 채운다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(t, from = "경)석촌동[노랑...", to = "안산원시동", amount = 65_000, program = "roji")
+                .copy(rawSnippet = "로지D1 · 경)석촌동[노랑... → 안산원시동 · 65,000원 · 수락")
+        )
+        // 배차 표가 `석촌동 → 성곡동`(경유지가 도착지 칸에) 으로 읽혔다
+        val merged = store.findRecentDuplicate(
+            "roji", "석촌동", "성곡동", 65_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("경유콜을 새 콜로 받았어요", merged)
+        assertEquals(id, merged!!.id)
+        // 경유 표시가 있는 쪽의 도착지가 최종 도착지 — 다른 쪽 도착지는 경유지로 보탠다
+        assertEquals("석촌동", merged.fromPlace)
+        assertEquals("안산원시동", merged.toPlace)
+        assertEquals("성곡동", merged.viaPlace)
+    }
+
+    @Test
+    fun `v1_0_68 - 새로 읽힌 화면에만 경유 표시가 있어도 한 줄로 합친다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(t, from = "석촌동", to = "성곡동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+                .copy(rawSnippet = "로지D2 · 석촌동 → 성곡동 · 65,000원 · 배차완료")
+        )
+        val merged = store.findRecentDuplicate(
+            "roji", "석촌동", "안산원시동", 65_000, t + 120_000L,
+            newStatus = CallStatus.ASSIGNED, newRaw = "로지D3 · 경)석촌동[노랑... → 안산원시동 · 65,000원"
+        )
+        assertNotNull("경유콜을 새 콜로 받았어요", merged)
+        assertEquals(id, merged!!.id)
+        assertEquals("안산원시동", merged.toPlace)
+        assertEquals("성곡동", merged.viaPlace)
+    }
+
+    @Test
+    fun `v1_0_68 - 경유 표시가 없는 다른 구간은 5분 안이어도 새 콜이다`() {
+        val t = 1_767_000_000_000L
+        store.insert(call(t, from = "정자동", to = "수내역", amount = 45_000, program = "kakao"))
+        assertNull(
+            "경유콜이 아닌데 중복으로 막혔어요",
+            store.findRecentDuplicate("kakao", "정자동", "역삼역", 45_000, t + 60_000L)
+        )
+    }
+
+    @Test
+    fun `v1_0_68 - 경유콜이 아니라면 5분이 지난 같은 출발지·같은 요금도 따로 남긴다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "석촌동", to = "성곡동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+                .copy(rawSnippet = "로지D2 · 경)석촌동 → 성곡동 · 65,000원")
+        )
+        assertNull(
+            "5분이 지났으면 새 콜이에요",
+            store.findRecentDuplicate(
+                "roji", "석촌동", "안산원시동", 65_000, t + 6 * 60_000L,
+                newStatus = CallStatus.ASSIGNED, newRaw = "로지D3 · 경)석촌동 → 안산원시동"
+            )
+        )
+    }
+
+    @Test
+    fun `v1_0_68 - 줄의 경로만 고치는 함수는 바뀐 것이 없으면 쓰지 않는다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(call(t, from = "석촌동", to = "성곡동", amount = 65_000, program = "roji"))
+        assertFalse(store.updateRouteIfChanged(id, "석촌동", "", "성곡동"))
+        assertTrue(store.updateRouteIfChanged(id, "석촌동", "성곡동", "안산원시동"))
+        val saved = store.byId(id)!!
+        assertEquals("성곡동", saved.viaPlace)
+        assertEquals("안산원시동", saved.toPlace)
+        assertEquals(65_000, saved.amount)
+    }
+
+    // ---------------------------------------------------------------- v1.0.70
+
+    @Test
+    fun `v1_0_70 - 경유 배지는 원문이 잘려도 저장되고 경유콜 병합에 쓰인다`() {
+        val t = 1_767_000_000_000L
+        // 화면 원문(300자)에는 `경)` 이 남지 않았지만, 파서가 미리 판정한 표시를 함께 저장한다
+        val id = store.insert(
+            call(t, from = "석촌동", to = "안산원시동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+                .copy(rawSnippet = "석촌동 → 안산원시동 · 65,000원", hasViaBadge = true)
+        )
+        val saved = store.byId(id)!!
+        assertTrue("경유 배지가 저장되지 않았어요", saved.hasViaBadge)
+        assertFalse("이 테스트는 원문에서 배지가 잘린 상황이다", PlaceNormalizer.hasViaBadge(saved.rawSnippet))
+
+        val twin = store.findRecentDuplicate(
+            "roji", "석촌동", "성곡동", 65_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("잘린 원문 때문에 경유콜을 놓쳤어요", twin)
+        assertEquals("성곡동", twin!!.viaPlace)
+        assertEquals("안산원시동", twin.toPlace)
+    }
+
+    @Test
+    fun `v1_0_70 - 새로 읽힌 콜의 경유 배지도 병합 판정에 쓰인다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "석촌동", to = "성곡동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+                .copy(rawSnippet = "석촌동 → 성곡동 · 65,000원")
+        )
+        val twin = store.findRecentDuplicate(
+            "roji", "석촌동", "안산원시동", 65_000, t + 60_000L,
+            newStatus = CallStatus.ASSIGNED, newRaw = "석촌동 → 안산원시동 · 65,000원", newViaBadge = true
+        )
+        assertNotNull("새 화면의 경유 배지를 못 봤어요", twin)
+        assertEquals("안산원시동", twin!!.toPlace)
+        assertEquals("성곡동", twin.viaPlace)
+    }
+
+    @Test
+    fun `v1_0_70 - 경유 표시가 어느 쪽에도 없으면 잘린 원문만으로는 합치지 않는다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "석촌동", to = "성곡동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
+                .copy(rawSnippet = "석촌동 → 성곡동 · 65,000원")
+        )
+        assertNull(
+            "경유콜이 아닌 두 콜을 합쳤어요",
+            store.findRecentDuplicate(
+                "roji", "석촌동", "안산원시동", 65_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+}

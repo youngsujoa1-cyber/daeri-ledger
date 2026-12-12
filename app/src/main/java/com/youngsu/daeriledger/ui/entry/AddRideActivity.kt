@@ -198,6 +198,9 @@ class AddRideActivity : AppCompatActivity() {
             payment.id
         ) { id ->
             payment = PaymentType.from(id)
+            // v1.0.65 — 결제 수단에 따라 역산 여부가 달라진다 (카카오T 현금은 역산하지 않음)
+            renderPlatformNote()
+            updatePreview()
         }
 
         binding.amountChips.setAmountChips(
@@ -285,7 +288,9 @@ class AddRideActivity : AppCompatActivity() {
         // 설정에서 체크를 끈 프로그램의 기록을 고칠 때 — 왜 칩에 함께 보이는지 알려 준다 (v1.0.32)
         val uncheckedNote = if (settings.isPlatformEnabled(platformId)) "" else
             "\n※ 설정에서 체크를 끈 프로그램이에요 — 이 기록을 고치는 동안만 칩에 같이 보여요."
-        if (settings.platformNetShown(platformId)) {
+        // v1.0.65 — 결제 수단까지 보고 역산 여부를 정한다. 카카오T 현금은 화면 금액이 총 요금이라 역산하지 않는다
+        val reverseHere = Payout.netShownFor(platformId, settings.platformNetShown(platformId), payment)
+        if (reverseHere) {
             binding.amountSectionLabel.text = "금액 (수수료 떼고 받은 금액)"
             binding.platformFeeNote.text = (if (pct > 0) {
                 "${platform.label}은(는) 수수료 ${pctLabel}%를 떼고 금액이 보여요. " +
@@ -297,11 +302,18 @@ class AddRideActivity : AppCompatActivity() {
             }) + "\n" + tipNote + uncheckedNote
         } else {
             binding.amountSectionLabel.text = "금액 (총매출)"
+            val cashNote = if (settings.platformNetShown(platformId) && payment == PaymentType.CASH &&
+                Platforms.cashShownAsGross(platformId)
+            ) {
+                "\n현금 콜은 화면 금액이 손님에게 그대로 받는 총 요금이라 역산하지 않아요."
+            } else {
+                ""
+            }
             binding.platformFeeNote.text = (if (pct <= 0) {
                 "${platform.label} 수수료 0% — 설정에서 실제 수수료율을 넣으면 순수익이 더 정확해져요."
             } else {
                 "${platform.label}은(는) 금액의 ${pct.toInt()}%를 수수료로 뺍니다. 설정에서 바꿀 수 있어요."
-            }) + "\n" + tipNote + uncheckedNote
+            }) + "\n" + tipNote + cashNote + uncheckedNote
         }
     }
 
@@ -352,7 +364,11 @@ class AddRideActivity : AppCompatActivity() {
             tip = ride.tip,
             feeAmount = ride.feeAmount,
             feePercent = ride.feePercent,
-            netShown = settings.platformNetShown(ride.platformId)
+            netShown = Payout.netShownFor(
+                ride.platformId,
+                settings.platformNetShown(ride.platformId),
+                ride.payment
+            )
         )
         binding.amountInput.setText(enteredInputs.amount.toString())
         binding.tipInput.setText(if (enteredInputs.tip > 0) enteredInputs.tip.toString() else "")
@@ -584,7 +600,7 @@ class AddRideActivity : AppCompatActivity() {
             tipFeePercent = settings.tipFeePercent,
             insurancePerCall = rule.perCall,
             employmentInsurancePercent = rule.employmentPercent,
-            netShown = settings.platformNetShown(platformId)
+            netShown = Payout.netShownFor(platformId, settings.platformNetShown(platformId), payment)
         )
     }
 

@@ -2,7 +2,9 @@ package com.youngsu.daeriledger.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.youngsu.daeriledger.data.CallAmounts
 import com.youngsu.daeriledger.data.Platforms
+import com.youngsu.daeriledger.data.SeenCall
 import com.youngsu.daeriledger.data.ServiceType
 
 /**
@@ -24,6 +26,8 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_INS_TAKSONG = "insurance_taksong"
         private const val KEY_EMP_PCT = "employment_insurance_pct"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_REVIEW_ASKED = "review_asked"
+        private const val KEY_ACCESSIBILITY_GUIDE = "accessibility_guide_shown"
         private const val KEY_LAST_PLATFORM = "last_platform"
         private const val KEY_LAST_SERVICE = "last_service"
         private const val KEY_TIP_PCT = "fee_pct_tip"
@@ -35,13 +39,74 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_PING_AT = "spot_ping_at"
         private const val KEY_PING_LAT = "spot_ping_lat"
         private const val KEY_PING_LNG = "spot_ping_lng"
-        private const val KEY_REVIEW_ASKED = "review_asked"
+
+        // ---- 자동 콜카드 · 떴던 콜 (Pro)
+        private const val KEY_CALL_CAPTURE = "call_capture_enabled"
+        private const val KEY_SEEN_CALLS = "seen_calls_enabled"
+        private const val KEY_AUTO_ENTRY = "auto_entry_enabled"
+        private const val KEY_AUTO_ENTRY_RESET = "auto_entry_off_v1038"
+        // v1.0.44 — `콜 감지 앱 고르기` 를 없애면서 감시 판정은 이 두 목록을 보지 않는다.
+        // 값은 예전 기기에 남아 있을 수 있어 **읽기만** 한다 — 업데이트 직후 스티커 목록을 한 번 옮길 때 쓴다.
+        private const val KEY_WATCHED_APPS = "watched_call_apps"
+        private const val KEY_EXCLUDED_APPS = "excluded_call_apps"
+        private const val KEY_WATCH_ALL = "watch_all_call_apps"
+        private const val KEY_WATCH_ALL_RESET = "watch_all_off_v1034"
+        private const val KEY_SEEN_AT = "seen_calls_seen_at"
+
+        // ---- 어플 스티커에 띄울 앱 (v1.0.43 — 콜 감지 목록과 완전히 분리)
+        private const val KEY_STICKER_APPS = "sticker_apps"
+        private const val KEY_STICKER_APPS_READY = "sticker_apps_v1043"
+
+        // ---- 미니 플로팅 아이콘 (다른 앱 위에 표시)
+        private const val KEY_FLOAT_ON = "float_icon_enabled"
+        private const val KEY_FLOAT_SIZE = "float_icon_size_dp"
+        private const val KEY_FLOAT_ALPHA = "float_icon_alpha"
+        private const val KEY_FLOAT_X = "float_icon_x"
+        private const val KEY_FLOAT_Y = "float_icon_y"
+        private const val KEY_FLOAT_X_LAND = "float_icon_x_land"
+        private const val KEY_FLOAT_Y_LAND = "float_icon_y_land"
+        private const val KEY_FLOAT_LOCK = "float_icon_locked"
+
+        /**
+         * 가로 화면 스티커 자리에 붙이는 꼬리표 (v1.0.37).
+         * 세로·가로 자리를 따로 기억해서, 가로로 돌렸다 돌아와도 세로 때 놓아둔 자리가 망가지지 않는다.
+         */
+        private const val STICKER_LANDSCAPE_SUFFIX = "_land"
+
+        /** 대리장부 Pro 스티커의 키 — 앱 스티커는 패키지 이름을 키로 쓴다 */
+        const val FLOAT_KEY_PRO = "pro"
+
+        /** 스티커 크기 범위(dp) — 크기 슬라이더와 같은 값 */
+        const val FLOAT_SIZE_MIN = 32
+        const val FLOAT_SIZE_MAX = 68
+
+        /** 스티커 투명도 범위 — 25% ~ 100% (운행 중 콜 화면을 덜 가리게) */
+        const val FLOAT_ALPHA_MIN = 0.25f
+        const val FLOAT_ALPHA_MAX = 1.0f
+
+        private fun stickerXKey(key: String, landscape: Boolean = false) =
+            "float_sticker_x_$key" + if (landscape) STICKER_LANDSCAPE_SUFFIX else ""
+        private fun stickerYKey(key: String, landscape: Boolean = false) =
+            "float_sticker_y_$key" + if (landscape) STICKER_LANDSCAPE_SUFFIX else ""
 
         @Volatile private var instance: AppSettings? = null
-        fun get(context: Context): AppSettings =
-            instance ?: synchronized(this) {
-                instance ?: AppSettings(context).also { instance = it }
+        @Volatile private var instanceContext: Context? = null
+
+        /**
+         * 앱 전체가 쓰는 설정 — 앱 컨텍스트에 묶어 둔다.
+         * 컨텍스트가 바뀌면(백업 복원·테스트) 새로 만들어 예전 저장값을 붙들고 있지 않게 한다.
+         */
+        fun get(context: Context): AppSettings {
+            val app = context.applicationContext
+            instance?.let { if (instanceContext === app) return it }
+            synchronized(this) {
+                instance?.let { if (instanceContext === app) return it }
+                return AppSettings(context).also {
+                    instance = it
+                    instanceContext = app
+                }
             }
+        }
     }
 
     /** 영업일이 바뀌는 시각(0~23). 기본 낮 12시 → 새벽 2시 콜도 전날 영업일로 잡힌다. */
@@ -74,6 +139,16 @@ class AppSettings private constructor(context: Context) {
         set(value) = prefs.edit().putInt(KEY_THEME, value).apply()
 
     /** 마지막으로 쓴 플랫폼 — 입력 화면에서 기본 선택 */
+    /** 접근성 권한 첫 실행 안내를 이미 보여 줬는지 (v1.1.0 — Pro 기능 병합 때 한 번) */
+    var accessibilityGuideShown: Boolean
+        get() = prefs.getBoolean(KEY_ACCESSIBILITY_GUIDE, false)
+        set(value) = prefs.edit().putBoolean(KEY_ACCESSIBILITY_GUIDE, value).apply()
+
+    /** Google Play 인앱 리뷰를 이미 물어봤는지 — 저장 3건째 한 번만 묻는다 (v1.0.34) */
+    var reviewAsked: Boolean
+        get() = prefs.getBoolean(KEY_REVIEW_ASKED, false)
+        set(value) = prefs.edit().putBoolean(KEY_REVIEW_ASKED, value).apply()
+
     var lastPlatformId: String
         get() = prefs.getString(KEY_LAST_PLATFORM, "kakao") ?: "kakao"
         set(value) = prefs.edit().putString(KEY_LAST_PLATFORM, value).apply()
@@ -136,6 +211,20 @@ class AppSettings private constructor(context: Context) {
      */
     fun effectiveFeePercent(platformId: String): Double = platformFeePercent(platformId)
 
+    /**
+     * `떴던 콜`·`잡은 콜` 카드와 알림에 보여 줄 금액 (v1.0.67).
+     *
+     * 콜 앱에 수수료 차감 후 금액이 찍히는 플랫폼(카카오T 후불·티맵·핸들)은 보여 줄 때만 `÷ (1 − 수수료율)`
+     * 로 원금을 되돌린다 — 저장값([com.youngsu.daeriledger.data.SeenCall.amount])은 화면 그대로 두어
+     * 장부 등록 때 한 번만 역산된다(이중 역산 없음). 규칙은 [com.youngsu.daeriledger.data.CallAmounts].
+     */
+    fun shownCallAmount(call: SeenCall): Int =
+        CallAmounts.shown(
+            call = call,
+            feePercent = effectiveFeePercent(call.programId),
+            netShown = platformNetShown(call.programId)
+        )
+
     /** 1.0.1 총매출 역산 도입 때 기존 기록을 한 번만 고쳤는지 */
     var netGrossMigrationDone: Boolean
         get() = prefs.getBoolean("migrated_net_gross_v2", false)
@@ -165,18 +254,274 @@ class AppSettings private constructor(context: Context) {
      *
      * 켜져 있으면 새 운행을 저장할 때 현재 GPS 좌표·출발지 요약명·운행 시간대만 공용 집계로 보낸다.
      * 도착지·요금·플랫폼·메모는 보내지 않는다. 위치 권한이 없으면 아무것도 보내지 않는다.
+     * **v1.0.53** — 콜 자동 집계도 이 스위치를 따르되 **잡은 콜만** 보낸다 (`떴던 콜` 은 폰 안에만).
      */
     var shareRideStats: Boolean
         get() = prefs.getBoolean(KEY_SHARE_RIDE_STATS, true)
         set(value) = prefs.edit().putBoolean(KEY_SHARE_RIDE_STATS, value).apply()
 
+    // ================================================== 자동 콜카드 · 떴던 콜 (Pro)
+
     /**
-     * Google Play 인앱 리뷰를 이미 물어봤는지 (v1.0.34) — 운행 3건째 저장 때 한 번만 묻는다.
-     * Play 쪽 한도로 창이 안 떠도 다시 묻지 않도록 시도한 순간 켜 둔다.
+     * 접근성 서비스로 콜 앱 화면을 읽는 기능 자체의 스위치 (기본 켜짐).
+     * 꺼 두면 서비스가 켜져 있어도 아무것도 저장하지 않는다 — 잠깐 쉬고 싶을 때.
      */
-    var reviewAsked: Boolean
-        get() = prefs.getBoolean(KEY_REVIEW_ASKED, false)
-        set(value) = prefs.edit().putBoolean(KEY_REVIEW_ASKED, value).apply()
+    var callCaptureEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CALL_CAPTURE, true)
+        set(value) = prefs.edit().putBoolean(KEY_CALL_CAPTURE, value).apply()
+
+    /** 화면에 떴던 콜을 `떴던 콜` 목록에 기록할지 (기본 켜짐) */
+    var seenCallsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SEEN_CALLS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SEEN_CALLS, value).apply()
+
+    /**
+     * 배차·운행 완료 화면을 읽으면 오늘 운행 기록에 **자동으로 넣을지** (기본 꺼짐).
+     * 꺼져 있으면 떴던 콜 목록에만 쌓이고, 목록에서 한 번 눌러 기록으로 넣는다.
+     */
+    var autoEntryEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_ENTRY, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_ENTRY, value).apply()
+
+    /**
+     * **v1.0.38 — `배차되면 자동 입력` 을 한 번 강제로 끈다.**
+     *
+     * 사용자: "이게 또 등록이 알아서 됐네. 그냥 잡은 콜에만 떠주면 등록을 할지 말지는 내가 결정하는 거야".
+     * 실기기에는 예전에 켜 둔 `auto_entry_enabled = true` 가 남아 있었고, 로지 오더 목록이 콜로 잘못
+     * 읽혀 `오늘 운행 1건` 이 저절로 생겼다. 기본값을 꺼 두는 것만으로는 이미 켜진 폰이 바뀌지 않으므로,
+     * **한 번만** 강제로 꺼서 `잡은 콜` 목록에만 올라가게 한다. 사용자가 설정에서 다시 켜면 그때부터 동작한다.
+     */
+    fun turnOffAutoEntryOnce() {
+        if (prefs.getBoolean(KEY_AUTO_ENTRY_RESET, false)) return
+        prefs.edit()
+            .putBoolean(KEY_AUTO_ENTRY, false)
+            .putBoolean(KEY_AUTO_ENTRY_RESET, true)
+            .apply()
+    }
+
+    /**
+     * **예전 설정값 (v1.0.43 이전)** — `콜 감지 앱 고르기` 에서 직접 [추가] 한 앱.
+     *
+     * v1.0.44 부터 감시 판정([isWatchedApp])은 이 목록을 **보지 않는다**. 대리 앱은 이름·패키지로
+     * 모두 자동 감지하기 때문이다. 이 값은 업데이트 직후 예전 스티커 목록을 한 번 옮길 때만
+     * ([legacyWatchedForSticker]) 읽는다.
+     */
+    val addedCallApps: Set<String>
+        get() = prefs.getStringSet(KEY_WATCHED_APPS, emptySet())?.toSet() ?: emptySet()
+
+    /** **예전 설정값 (v1.0.43 이전)** — `콜 감지 앱 고르기` 에서 [제거] 한 앱. 감시 판정에는 쓰지 않는다 */
+    val excludedCallApps: Set<String>
+        get() = prefs.getStringSet(KEY_EXCLUDED_APPS, emptySet())?.toSet() ?: emptySet()
+
+    /**
+     * v1.0.43 이전 방식의 감시 판정 — 예전 스티커 목록을 새 키로 넘겨받을 때만 쓴다.
+     * 그때는 스티커 목록이 곧 `콜 감지 앱 고르기` 목록(추가·제외 포함)이었다.
+     */
+    fun legacyWatchedForSticker(packageName: String?, appLabel: String? = null): Boolean {
+        val pkg = packageName?.trim().orEmpty()
+        if (pkg.isEmpty()) return false
+        if (pkg in excludedCallApps) return false
+        if (pkg in addedCallApps) return true
+        // 핸들포유처럼 콜 감지에서는 뺐지만 스티커로는 쓰는 앱 — 업데이트로 스티커가 사라지지 않게 (v1.0.45)
+        if (com.youngsu.daeriledger.auto.CallPrograms.isStickerOnlyApp(pkg, appLabel)) return true
+        return com.youngsu.daeriledger.auto.CallPrograms.looksLikeCallApp(pkg, appLabel) ||
+            com.youngsu.daeriledger.auto.CallPrograms.known(pkg) != null
+    }
+
+    /**
+     * 앱을 가리지 않고 모든 앱의 화면을 읽는 옛 스위치 — **v1.0.34 부터 쓰지 않는다**.
+     * 값은 예전 기기에서 남아 있을 수 있어 읽기/쓰기만 열어 두고, 감시 판정(`isWatchedApp`)에서는
+     * **보지 않는다**. 실수로 켜지면 홈·카톡·문자 알림까지 콜로 잡혔기 때문이다.
+     */
+    var watchAllCallApps: Boolean
+        get() = prefs.getBoolean(KEY_WATCH_ALL, false)
+        set(value) = prefs.edit().putBoolean(KEY_WATCH_ALL, value).apply()
+
+    /**
+     * v1.0.34 — `모든 앱에서 인식` 이 켜져 있던 기기의 저장값도 **한 번** 꺼 둔다.
+     * `isWatchedApp` 은 이미 이 값을 무시하지만, 설정 파일에 남은 켜짐 표시를 지워
+     * 예전 버전으로 되돌렸을 때 다시 켜지지 않게 한다.
+     */
+    fun turnOffWatchAllOnce() {
+        if (prefs.getBoolean(KEY_WATCH_ALL_RESET, false)) return
+        prefs.edit()
+            .putBoolean(KEY_WATCH_ALL, false)
+            .putBoolean(KEY_WATCH_ALL_RESET, true)
+            .apply()
+    }
+
+    /**
+     * 이 앱의 콜 화면을 읽을지 — **v1.0.44 부터 사용자 선택 목록 없이 자동 감지한다.**
+     *
+     * `배차되면 자동 입력` 이 켜져 있든 꺼져 있든(감지는 `떴던 콜` 목록에도 쓰인다) 판정은 같다.
+     * 통과하는 길은 하나뿐이다 — 이름·패키지가 대리 앱처럼 보이거나([looksLikeCallApp])
+     * 기본 목록에 있는 앱([CallPrograms.known]).
+     *
+     * 예전 `콜 감지 앱 고르기` 의 저장값(`watched_call_apps`·`excluded_call_apps`)은 **보지 않는다**:
+     * 목록에서 [제거] 해 둔 앱도 다시 읽고, 일반 내비를 [추가] 해 두었어도 읽지 않는다.
+     *
+     * 이 판정은 **콜 감지에만** 쓴다. 스티커는 [isStickerApp] 이 따로 본다 (v1.0.43).
+     *
+     * 반대로 **절대 읽지 않는** 것:
+     * - 대리장부 자신·가족 앱(`com.youngsu.*`) — 원본 `대리장부` 매출이 콜로 잡히던 문제
+     * - 홈(런처)·시스템 UI·설정·메신저·브라우저·일반 내비 — 문자·카톡 알림 미리보기가 콜로 잡히던 문제
+     * - `watchAllCallApps` — v1.0.33 에서 이 스위치를 켜 둔 기기의 저장값이 그대로 남아
+     *   시스템 UI 문자까지 읽히던 문제 때문에 **분기 자체를 없앴다**. 저장값이 살아 있어도 무시한다.
+     */
+    fun isWatchedApp(packageName: String?, appLabel: String? = null): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        if (com.youngsu.daeriledger.auto.CallPrograms.isOwnApp(packageName)) return false
+        if (com.youngsu.daeriledger.auto.CallPrograms.isBlockedApp(packageName)) return false
+        // 핸들포유 — FLAG_SECURE 로 콜 글자를 안 내줘 읽을 것이 없다 (2026-12-02 사용자 지시, v1.0.45)
+        if (com.youngsu.daeriledger.auto.CallPrograms.isNoCaptureApp(packageName, appLabel)) return false
+        return com.youngsu.daeriledger.auto.CallPrograms.looksLikeCallApp(packageName, appLabel) ||
+            com.youngsu.daeriledger.auto.CallPrograms.known(packageName) != null
+    }
+
+    // ============================================ 어플 스티커에 띄울 앱 (v1.0.43)
+
+    /**
+     * **스티커로 띄울 앱 목록** — 콜 감지 목록(`addedCallApps`·`excludedCallApps`)과 **완전히 다른 키**다.
+     *
+     * 사용자: 콜 감지와 상관없이 내비·음악·카톡 같은 앱도 스티커로 띄우고 싶다. 예전에는 `앱 고르기` 한 곳이
+     * 콜 감지(`isWatchedApp`)와 스티커(`FloatingIconService`)에 같이 묶여 있어서, 일반 앱을 스티커에 넣으면
+     * 콜 감지 대상이 되고 콜 감지를 빼면 스티커에서도 사라졌다. 이제 스티커는 이 목록만 본다 (v1.0.43).
+     *
+     * 값을 쓰면 [stickerAppsMigrated] 도 함께 켜진다 — 이때부터 콜 감지 목록은 스티커에 영향을 주지 않는다.
+     */
+    var stickerApps: Set<String>
+        get() = prefs.getStringSet(KEY_STICKER_APPS, emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit()
+            .putStringSet(KEY_STICKER_APPS, HashSet(value))
+            .putBoolean(KEY_STICKER_APPS_READY, true)
+            .apply()
+
+    /**
+     * 스티커 목록을 새 키로 옮겼는지.
+     * false 면(업데이트 직후, 스티커 앱 고르기를 아직 열지 않았을 때) 예전 버전처럼 콜 감지 목록을 그대로 쓴다.
+     */
+    val stickerAppsMigrated: Boolean
+        get() = prefs.getBoolean(KEY_STICKER_APPS_READY, false)
+
+    /**
+     * v1.0.43 이전 버전의 스티커 목록을 새 키로 **한 번만** 옮긴다.
+     * 그때는 스티커 목록이 곧 콜 감지 목록이었으므로, 지금 스티커로 떠 있던 앱들을 그대로 넘겨받는다.
+     * 이미 옮겼으면 아무것도 하지 않는다 — 나중에 콜 감지를 바꿔도 스티커 목록은 그대로다.
+     */
+    fun migrateStickerAppsOnce(legacyStickerApps: Set<String>) {
+        if (stickerAppsMigrated) return
+        stickerApps = legacyStickerApps
+    }
+
+    /**
+     * 이 앱을 스티커로 띄울지 — 스티커는 콜 감지와 무관하다 (v1.0.43).
+     *
+     * - 새 목록으로 옮긴 뒤: `스티커 앱 고르기` 에서 고른 앱만 (`stickerApps`)
+     * - 아직 옮기기 전: 예전 `콜 감지 앱 고르기` 목록 그대로 ([legacyWatchedForSticker]) — 업데이트해도 떠 있던 스티커가 사라지지 않게
+     *
+     * 대리장부 가족 앱(`com.youngsu.*`)은 예전과 같이 스티커로도 띄우지 않는다.
+     */
+    fun isStickerApp(packageName: String?, appLabel: String? = null): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        if (com.youngsu.daeriledger.auto.CallPrograms.isOwnApp(packageName)) return false
+        if (!stickerAppsMigrated) return legacyWatchedForSticker(packageName, appLabel)
+        return packageName in stickerApps
+    }
+
+    /** 미니 아이콘 자리를 고정할지 — 켜면 끌어도 움직이지 않는다 (실수 방지) */
+    var floatIconLocked: Boolean
+        get() = prefs.getBoolean(KEY_FLOAT_LOCK, false)
+        set(value) = prefs.edit().putBoolean(KEY_FLOAT_LOCK, value).apply()
+
+    /** 마지막으로 `떴던 콜` 목록을 연 시각 — 이 뒤에 잡힌 콜이 배지 숫자가 된다 */
+    var seenCallsSeenAt: Long
+        get() = prefs.getLong(KEY_SEEN_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_SEEN_AT, value).apply()
+
+    // ============================================ 미니 플로팅 아이콘 (다른 앱 위에 표시)
+
+    /** 미니 아이콘을 띄울지 — 켜면 다른 앱 위에 작게 떠 있는다 */
+    var floatIconEnabled: Boolean
+        get() = prefs.getBoolean(KEY_FLOAT_ON, false)
+        set(value) = prefs.edit().putBoolean(KEY_FLOAT_ON, value).apply()
+
+    /**
+     * 스티커 지름(dp) — 기본 40dp. 32~68dp 사이를 슬라이더로 정한다 (v1.0.35).
+     * 앱 스티커는 이 값의 86% 크기로 함께 커지고 작아진다.
+     */
+    var floatIconSizeDp: Int
+        get() = prefs.getInt(KEY_FLOAT_SIZE, 40).coerceIn(FLOAT_SIZE_MIN, FLOAT_SIZE_MAX)
+        set(value) = prefs.edit().putInt(KEY_FLOAT_SIZE, value.coerceIn(FLOAT_SIZE_MIN, FLOAT_SIZE_MAX)).apply()
+
+    /**
+     * 스티커 투명도 — 0.25(25%) ~ 1.0(100%). 기본 100%.
+     * 운행 중 콜 카드의 요금·버튼을 덜 가리고 싶을 때 낮춘다.
+     */
+    var floatIconAlpha: Float
+        get() = prefs.getFloat(KEY_FLOAT_ALPHA, FLOAT_ALPHA_MAX)
+            .coerceIn(FLOAT_ALPHA_MIN, FLOAT_ALPHA_MAX)
+        set(value) = prefs.edit()
+            .putFloat(KEY_FLOAT_ALPHA, value.coerceIn(FLOAT_ALPHA_MIN, FLOAT_ALPHA_MAX))
+            .apply()
+
+    /** 대리장부 Pro 스티커를 마지막으로 두고 간 자리 — 앱을 다시 켜도 그 자리에 뜬다 */
+    var floatIconX: Int
+        get() = prefs.getInt(KEY_FLOAT_X, -1)
+        set(value) = prefs.edit().putInt(KEY_FLOAT_X, value).apply()
+
+    var floatIconY: Int
+        get() = prefs.getInt(KEY_FLOAT_Y, -1)
+        set(value) = prefs.edit().putInt(KEY_FLOAT_Y, value).apply()
+
+    /**
+     * **낱개 스티커 하나의 자리** — 키는 `pro`(대리장부) 또는 그 앱의 패키지 이름 (v1.0.35).
+     *
+     * 스티커마다 창이 따로 떠 있어 하나씩 끌어 옮길 수 있고, 옮긴 자리를 여기에 남겨
+     * 앱을 껐다 켜거나 목록을 바꿔도 원래 있던 자리에 다시 뜬다. 저장값이 없으면 null.
+     *
+     * **v1.0.37 — 세로·가로 자리를 따로 저장한다.** `landscape = true` 면 가로 화면에서 둔 자리.
+     * 예전에는 한 칸에 덮어써서 가로로 돌렸다 오면 세로 화면 자리가 뭉개졌다.
+     */
+    fun floatStickerPosition(key: String, landscape: Boolean = false): Pair<Int, Int>? {
+        // 대리장부 스티커는 예전에 저장해 둔 자리(float_icon_x·y)를 그대로 쓴다
+        if (key == FLOAT_KEY_PRO) {
+            val x = prefs.getInt(if (landscape) KEY_FLOAT_X_LAND else KEY_FLOAT_X, -1)
+            val y = prefs.getInt(if (landscape) KEY_FLOAT_Y_LAND else KEY_FLOAT_Y, -1)
+            return if (x >= 0 && y >= 0) x to y else null
+        }
+        val x = prefs.getInt(stickerXKey(key, landscape), -1)
+        val y = prefs.getInt(stickerYKey(key, landscape), -1)
+        return if (x >= 0 && y >= 0) x to y else null
+    }
+
+    /** 스티커 자리를 저장한다 — [landscape] 로 세로/가로 칸을 고른다 (v1.0.37) */
+    fun setFloatStickerPosition(key: String, x: Int, y: Int, landscape: Boolean = false) {
+        if (key == FLOAT_KEY_PRO) {
+            prefs.edit()
+                .putInt(if (landscape) KEY_FLOAT_X_LAND else KEY_FLOAT_X, x)
+                .putInt(if (landscape) KEY_FLOAT_Y_LAND else KEY_FLOAT_Y, y)
+                .apply()
+            return
+        }
+        prefs.edit()
+            .putInt(stickerXKey(key, landscape), x)
+            .putInt(stickerYKey(key, landscape), y)
+            .apply()
+    }
+
+    /** 앱 스티커의 키 — 패키지 이름 */
+    fun floatStickerKey(packageName: String): String = packageName
+
+    /** 스티커 자리를 모두(세로·가로) 지워 처음 배치로 되돌린다 — 설정의 `스티커 줄 맞추기` (v1.0.37) */
+    fun clearFloatStickerPositions() {
+        val edit = prefs.edit()
+            .remove(KEY_FLOAT_X).remove(KEY_FLOAT_Y)
+            .remove(KEY_FLOAT_X_LAND).remove(KEY_FLOAT_Y_LAND)
+        prefs.all.keys
+            .filter { it.startsWith("float_sticker_x_") || it.startsWith("float_sticker_y_") }
+            .forEach { edit.remove(it) }
+        edit.apply()
+    }
 
     /** 마지막으로 익명 GPS 집계를 **시도**한 시각 — 몰아 올리기(연속 입력) 판정에 쓴다 */
     var spotPingLastAttemptAt: Long

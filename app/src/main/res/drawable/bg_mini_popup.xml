@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 미니 아이콘을 탭했을 때 펼치는 작은 카드 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#F7141A23" />
+    <stroke
+        android:width="1dp"
+        android:color="#59FFC24B" />
+    <corners android:radius="18dp" />
+</shape>

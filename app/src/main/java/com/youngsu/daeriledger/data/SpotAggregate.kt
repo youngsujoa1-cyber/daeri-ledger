@@ -29,8 +29,21 @@ data class SpotReport(
     /** note 에 실린 시간대(0~23) — 없으면 null */
     val band: Int? get() = SpotTimeBands.bandOf(note)
 
-    /** 운행 기록(GPS)에서 만들어진 익명 제보인지 */
-    val rideBand: Boolean get() = band != null
+    /** 운행 기록(GPS)에서 만들어진 익명 제보인지 (`#t:`) */
+    val rideBand: Boolean get() = SpotTimeBands.isRideBand(note)
+
+    /**
+     * 콜 출발지(잡은 콜, v1.0.53)에서 만들어진 제보인지 — `address` 칸에 붙인 단계 표식으로 알아본다 (v1.0.51).
+     * 시간대 표식(`note`)은 운행 GPS 와 같은 `#t:` 를 그대로 써서, 예전 버전 앱이 이 제보를
+     * **직접 제보**로 잘못 읽지 않게 한다.
+     */
+    val callBand: Boolean get() = address.startsWith(SpotAggregator.LEVEL_PREFIX)
+
+    /** 동 이름만 있는 콜 제보인지 — 50m 정밀 핀에는 쓰지 않는다 */
+    val callAreaOnly: Boolean get() = address.startsWith(SpotAggregator.LEVEL_DONG)
+
+    /** 건물·상호·번지가 있는 콜 제보인지 — 50m 핀에도 쓴다 */
+    val callPrecise: Boolean get() = address.startsWith(SpotAggregator.LEVEL_PIN)
 }
 
 /**
@@ -136,6 +149,16 @@ object SpotAggregator {
     const val KIND_REMOVED = "삭제"
 
     /**
+     * 떴던 콜 자동 집계의 **단계 표식** — 서버 8칸 스키마를 바꾸지 않으려고 `address` 칸에 붙인다 (v1.0.51).
+     * 화면에는 주소로 쓰지 않고, 집계할 때만 읽는다.
+     */
+    const val LEVEL_PREFIX = "lvl="
+    /** 건물·상호·번지가 있는 출발지 — 50m 정밀 핀 + 500m 핫스팟 */
+    const val LEVEL_PIN = "lvl=pin"
+    /** 동 이름만 있는 출발지 — 500m 동네 핫스팟에만 */
+    const val LEVEL_DONG = "lvl=dong"
+
+    /**
      * 운영자 제보임을 알아보는 기기 해시 — `local.properties` 의 `ADMIN_PASS` 로만 만들어진다.
      * 일반 기기 해시와 **같은 형식(소문자 16진수 32자)** 으로 만들어, 서버 규칙(8~64자 문자열)을
      * 그대로 통과하게 한다. 암호가 다르면 값이 달라 일반 기기 해시와 섞이지 않는다.
@@ -171,7 +194,12 @@ object SpotAggregator {
         if (reports.isEmpty()) return SpotPublicState()
         val admin = adminHash?.takeIf { it.isNotBlank() }
         val removals = reports.filter { it.kind == KIND_REMOVED }
-        val direct = reports.filter { it.kind != KIND_REMOVED && !it.rideBand }
+        // 직접 제보(50m 핀): 운행 GPS 제보와 **동 이름만 있는 콜**은 한 점에 핀이 뭉치므로 뺀다.
+        //  콜 중 지점명이 있는 제보(`lvl=pin`)만 직접 제보로 함께 센다 (v1.0.51)
+        val direct = reports.filter {
+            it.kind != KIND_REMOVED && (!it.rideBand || it.callPrecise) && !it.callAreaOnly
+        }
+        // 500m 시간대 핫스팟: 운행 GPS(`#t:`) + 콜 출발지(지점·동네) 모두 보탠다
         val rides = reports.filter { it.kind != KIND_REMOVED && it.rideBand }
         val directGroups = groupReports(direct, GROUP_RADIUS_M)
         val removalGroups = groupReports(removals, GROUP_RADIUS_M)
@@ -228,7 +256,9 @@ object SpotAggregator {
                     name = group.bestName(),
                     lat = group.lat,
                     lng = group.lng,
-                    address = group.reports.firstOrNull { it.address.isNotBlank() }?.address.orEmpty(),
+                    // 단계 표식(`lvl=…`)은 주소가 아니다 — 보여 줄 주소가 있는 제보만 쓴다
+                    address = group.reports
+                        .firstOrNull { it.address.isNotBlank() && !it.callBand }?.address.orEmpty(),
                     reporters = group.devices.size,
                     lastAt = group.lastAt,
                     note = group.reports

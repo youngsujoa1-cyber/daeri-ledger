@@ -5,7 +5,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 /**
- * 로컬 SQLite 저장소. 운행(rides)·지출(expenses)·휴무일(off_days)·내 콜밭(my_spots) 네 테이블.
+ * 로컬 SQLite 저장소. 운행(rides)·지출(expenses)·휴무일(off_days)·내 콜밭(my_spots)과
+ * 접근성 서비스가 모은 떴던 콜(seen_calls) 다섯 테이블.
  * business_day 는 'yyyy-MM-dd' 문자열로 저장해 정렬·범위 조회가 쉽다.
  */
 class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -18,8 +19,13 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          * v3: 운행에 경유지(via_place) 칸 추가 — 기존 기록은 빈 문자열로 남는다.
          * v4: 내 콜밭(my_spots)에 구분(service)·지역(area) 칸 추가 — 예전에 저장한 콜밭은
          *     `대리`·빈 지역으로 남고 이름·좌표·피크·메모는 그대로다.
+         * v5: 떴던 콜(seen_calls) 테이블 추가 — Pro 판의 콜 화면 인식 목록. 기존 기록은 그대로.
+         * v6: 떴던 콜에 결제 수단(payment) 칸 추가 — 화면의 `후불`/`현금` 표시를 장부까지 넘긴다.
+         *     예전에 모은 콜은 `cash`(현금)로 남는다 (v1.0.55).
+         * v7: 떴던 콜에 경유콜 표시(via_badge) 칸 추가 — 300자로 잘린 원문 밖에 있던 `경)` 배지도 남긴다 (v1.0.70).
+         *     예전에 모은 콜은 `0`(표시 없음)으로 남는다.
          */
-        const val DB_VERSION = 4
+        const val DB_VERSION = 7
 
         const val T_RIDES = "rides"
         const val T_EXPENSES = "expenses"
@@ -50,6 +56,20 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         const val C_CREATED = "created_at"
         const val C_CATEGORY = "category"
         const val C_AMOUNT = "amount"
+
+        // ---- 떴던 콜 (seen_calls) — 접근성 서비스가 콜 앱 화면에서 읽어 모은 콜
+        const val T_SEEN_CALLS = "seen_calls"
+        const val C_CAPTURED_AT = "captured_at"
+        const val C_PROGRAM_ID = "program_id"
+        const val C_PROGRAM_LABEL = "program_label"
+        const val C_STATUS = "status"
+        const val C_PACKAGE = "package_name"
+        const val C_AUTO_ENTERED = "auto_entered"
+        const val C_RIDE_ID = "ride_id"
+        const val C_DISMISSED = "dismissed"
+        const val C_RAW = "raw_snippet"
+        const val C_SEEN_PAYMENT = "payment"
+        const val C_SEEN_VIA_BADGE = "via_badge"
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -99,6 +119,7 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         )
         db.execSQL("CREATE INDEX idx_expenses_day ON $T_EXPENSES($C_BUSINESS_DAY)")
         createOffDays(db)
+        createSeenCalls(db)
         db.execSQL(
             """
             CREATE TABLE $T_SPOTS (
@@ -125,6 +146,64 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         if (oldVersion < 3) addViaColumn(db)
         // v3 → v4: 내 콜밭에 구분·지역 칸만 더한다. 저장해 둔 콜밭 이름·좌표·피크·메모는 그대로.
         if (oldVersion < 4) addSpotColumns(db)
+        // v4 → v5: 떴던 콜 테이블만 더한다. 운행·지출·콜밭 기록은 건드리지 않는다.
+        if (oldVersion < 5) createSeenCalls(db)
+        // v5 → v6: 떴던 콜에 결제 수단 칸만 더한다. 예전 줄은 `cash`(현금)로 남는다.
+        if (oldVersion < 6) addSeenCallPaymentColumn(db)
+        // v6 → v7: 떴던 콜에 경유콜 표시 칸만 더한다. 예전 줄은 `0`(표시 없음)으로 남는다 (v1.0.70).
+        if (oldVersion < 7) addSeenCallViaBadgeColumn(db)
+    }
+
+    /**
+     * 떴던 콜 — 접근성 서비스가 읽은 콜 한 건에 한 줄.
+     * 같은 콜이 몇 초 간격으로 다시 잡히면 `captured_at` 만 새로 쓰지 않고,
+     * 상태(떴던 콜 → 배차 → 운행 완료)만 앞으로 옮긴다 (SeenCallStore 가 판단).
+     */
+    private fun createSeenCalls(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $T_SEEN_CALLS (
+                $C_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $C_CAPTURED_AT INTEGER NOT NULL,
+                $C_PROGRAM_ID TEXT NOT NULL,
+                $C_PROGRAM_LABEL TEXT NOT NULL DEFAULT '',
+                $C_FROM TEXT NOT NULL DEFAULT '',
+                $C_VIA TEXT NOT NULL DEFAULT '',
+                $C_TO TEXT NOT NULL DEFAULT '',
+                $C_AMOUNT INTEGER NOT NULL DEFAULT 0,
+                $C_STATUS TEXT NOT NULL DEFAULT 'dropped',
+                $C_PACKAGE TEXT NOT NULL DEFAULT '',
+                $C_AUTO_ENTERED INTEGER NOT NULL DEFAULT 0,
+                $C_RIDE_ID INTEGER NOT NULL DEFAULT 0,
+                $C_DISMISSED INTEGER NOT NULL DEFAULT 0,
+                $C_RAW TEXT NOT NULL DEFAULT '',
+                $C_SEEN_PAYMENT TEXT NOT NULL DEFAULT 'cash',
+                $C_SEEN_VIA_BADGE INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_seen_calls_time ON $T_SEEN_CALLS($C_CAPTURED_AT)"
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_seen_calls_key ON $T_SEEN_CALLS($C_PROGRAM_ID, $C_FROM, $C_TO)"
+        )
+    }
+
+    /** 떴던 콜에 결제 수단 칸 — 이미 있으면 건너뛴다 (v1.0.55) */
+    private fun addSeenCallPaymentColumn(db: SQLiteDatabase) {
+        if (hasColumn(db, T_SEEN_CALLS, C_SEEN_PAYMENT)) return
+        db.execSQL(
+            "ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_SEEN_PAYMENT TEXT NOT NULL DEFAULT 'cash'"
+        )
+    }
+
+    /** 떴던 콜에 경유콜 표시 칸 — 이미 있으면 건너뛴다 (v1.0.70) */
+    private fun addSeenCallViaBadgeColumn(db: SQLiteDatabase) {
+        if (hasColumn(db, T_SEEN_CALLS, C_SEEN_VIA_BADGE)) return
+        db.execSQL(
+            "ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_SEEN_VIA_BADGE INTEGER NOT NULL DEFAULT 0"
+        )
     }
 
     /** 내 콜밭에 구분(service)·지역(area) 칸 — 이미 있으면 건너뛴다 */

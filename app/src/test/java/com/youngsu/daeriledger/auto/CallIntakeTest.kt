@@ -1,0 +1,1862 @@
+package com.youngsu.daeriledger.auto
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.youngsu.daeriledger.data.CallSpotName
+import com.youngsu.daeriledger.data.CallStatus
+import com.youngsu.daeriledger.data.LedgerRepository
+import com.youngsu.daeriledger.data.LedgerDb
+import com.youngsu.daeriledger.data.PaymentType
+import com.youngsu.daeriledger.data.SeenCall
+import com.youngsu.daeriledger.data.SeenCallStore
+import com.youngsu.daeriledger.settings.AppSettings
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * 콜 화면 읽기 → 떴던 콜 저장 → **사용자가 눌러야 장부 등록** 까지의 흐름.
+ *
+ * 사용자가 강조한 조건: 잡았다가 취소하는 콜이 장부에 섞이면 안 된다.
+ * 그래서 기본값(자동 등록 OFF)에서는 어떤 콜도 저절로 운행 기록이 되지 않는다.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class CallIntakeTest {
+
+    private lateinit var context: Context
+    private lateinit var settings: AppSettings
+    private lateinit var store: SeenCallStore
+    private lateinit var repo: LedgerRepository
+    private lateinit var intake: CallIntake
+
+    private val kakao = "com.kakao.wheel.driver"
+    private val roji = "com.logisoft.Logi4"
+
+    private val assignedScreen = listOf(
+        // 카카오T 대리 배차 화면은 결제 정보를 함께 보여 준다 — v1.0.65 부터 현금만 역산을 건너뛰므로 후불 표시를 둔다
+        "카카오T 대리", "출발", "정자동", "도착", "역삼역", "예상요금 45,000원", "카드 | 확정", "배차완료"
+    )
+    private val droppedScreen = listOf(
+        "로지D1", "정자동 → 역삼역", "예상요금 45,000원", "수락", "거절"
+    )
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        context.deleteDatabase(LedgerDb.DB_NAME)
+        settings = AppSettings.get(context)
+        settings.callCaptureEnabled = true
+        settings.seenCallsEnabled = true
+        settings.autoEntryEnabled = false
+        settings.watchAllCallApps = false
+        store = SeenCallStore(context)
+        repo = LedgerRepository(context)
+        // 테스트에서는 콜밭 집계를 보내지 않는다 — 집계 횟수는 전용 테스트에서 센다 (v1.0.51)
+        intake = CallIntake(context) { _, _ -> }
+    }
+
+    @Test
+    fun `기본값은 확인 후 등록 - 배차 콜도 장부에 들어가지 않고 대기로 쌓인다`() {
+        val result = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)
+        assertNotNull(result)
+        assertTrue(result!!.storedNew)
+        assertNull(result.ride)
+        assertEquals(1, store.count())
+        // 운행 기록은 아직 0건 — 사용자가 `장부 등록` 을 눌러야 한다
+        assertEquals(0, repo.counts().first)
+        val pending = store.pending()
+        assertEquals(1, pending.size)
+        assertTrue(pending.first().pending)
+        assertEquals("정자동", pending.first().fromPlace)
+        assertEquals("역삼역", pending.first().toPlace)
+        assertEquals(45_000, pending.first().amount)
+        assertEquals("kakao", pending.first().programId)
+        assertEquals("카카오T 대리", pending.first().programLabel)
+    }
+
+    @Test
+    fun `장부 등록을 누르면 그때 계산 규칙대로 기록이 된다`() {
+        val call = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!.call
+        val ride = intake.addToRide(call)!!
+        assertEquals(1, repo.counts().first)
+        // 카카오T 45,000 받음 → 총매출 56,250 · 수수료 11,250 · 보험 0
+        assertEquals(56_250, ride.gross)
+        assertEquals(11_250, ride.feeAmount)
+        assertEquals(45_000, ride.net)
+        assertTrue(store.byId(call.id)!!.autoEntered)
+        assertEquals(ride.id, store.byId(call.id)!!.rideId)
+        // 두 번 눌러도 두 건이 되지 않는다
+        val again = intake.addToRide(store.byId(call.id)!!)!!
+        assertEquals(ride.id, again.id)
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `취소한 콜은 무시하면 장부에 들어가지 않는다`() {
+        val call = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!.call
+        intake.dismiss(call)
+        assertFalse(store.byId(call.id)!!.pending)
+        assertEquals(0, store.pendingCount())
+        assertEquals(0, repo.counts().first)
+        // 무시한 뒤 다시 같은 화면을 읽어도 대기로 되살아나지 않는다
+        intake.handleScreen(kakao, assignedScreen, now = 1_010_000L)
+        assertEquals(0, store.pendingCount())
+        assertEquals(0, repo.counts().first)
+    }
+
+    @Test
+    fun `같은 콜이 화면 갱신으로 다시 잡히면 한 줄만 남고 상태만 올라간다`() {
+        intake.handleScreen(kakao, droppedScreen, now = 1_000_000L)
+        assertEquals(1, store.count())
+        val dropped = store.recent(1).first()
+        assertEquals(com.youngsu.daeriledger.data.CallStatus.DROPPED, dropped.status)
+
+        // 10초 뒤 같은 콜이 배차 화면으로 바뀌었다 (배차 화면에는 `수락` 단추가 없다)
+        val assignedScreen = listOf(
+            "카카오T 대리", "출발", "정자동", "도착", "역삼역", "예상요금 45,000원", "배차완료"
+        )
+        val second = intake.handleScreen(kakao, assignedScreen, now = 1_010_000L)!!
+        assertFalse(second.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(com.youngsu.daeriledger.data.CallStatus.ASSIGNED, store.byId(dropped.id)!!.status)
+        assertEquals(1, store.pendingCount())
+    }
+
+    @Test
+    fun `1분·10분 뒤 같은 콜을 다시 읽어도 한 건으로 유지된다`() {
+        // 사용자: `05:01` 에 뜬 `송도동 → 원천동 38,400원` 이 `05:02` 에 또 쌓였다 — 콜마너 앱이 두 개
+        intake.handleScreen(kakao, droppedScreen, now = 1_000_000L)
+        assertEquals(1, store.count())
+
+        val again = intake.handleScreen(kakao, droppedScreen, now = 1_000_000L + 61_000L)
+        assertNotNull(again)
+        assertFalse(again!!.storedNew)
+        assertEquals(1, store.count())
+
+        // 10분 뒤 콜마너분할(다른 패키지, 프로그램도 다름)이 같은 콜을 다시 읽어도 한 건
+        intake.handleScreen(
+            "com.cmnp.dual.smart", droppedScreen,
+            now = 1_000_000L + 10 * 60_000L, appLabel = "콜마너분할"
+        )
+        assertEquals(1, store.count())
+    }
+
+    @Test
+    fun `30분이 지나면 같은 구간 콜도 새 콜로 쌓인다`() {
+        intake.handleScreen(kakao, droppedScreen, now = 1_000_000L)
+        intake.handleScreen(kakao, droppedScreen, now = 1_000_000L + 31 * 60_000L)
+        assertEquals(2, store.count())
+    }
+
+    @Test
+    fun `자동 등록을 켜면 배차 콜이 바로 장부에 들어간다`() {
+        settings.autoEntryEnabled = true
+        val result = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!
+        assertNotNull(result.ride)
+        assertEquals(1, repo.counts().first)
+        assertEquals(0, store.pendingCount())
+        val saved = repo.rideById(result.ride!!.id)!!
+        assertEquals("정자동", saved.fromPlace)
+        assertEquals("역삼역", saved.toPlace)
+        assertEquals(56_250, saved.gross)
+        // 같은 화면을 다시 읽어도 두 건이 되지 않는다
+        intake.handleScreen(kakao, assignedScreen, now = 1_001_000L)
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `자동 등록이 켜져 있어도 금액이 없으면 넣지 않는다`() {
+        settings.autoEntryEnabled = true
+        // 요금 표시가 없는 배차 화면 — 장부에 넣으면 0원 기록이 되므로 넣지 않는다
+        val screen = listOf("로지D1", "출발", "정자동", "도착", "역삼역", "배차완료")
+        val result = intake.handleScreen(roji, screen, now = 1_000_000L)!!
+        assertNull(result.ride)
+        assertEquals(0, repo.counts().first)
+    }
+
+    @Test
+    fun `감시하지 않는 앱 화면은 읽지 않는다`() {
+        val result = intake.handleScreen("com.android.chrome", assignedScreen, now = 1_000_000L)
+        assertNull(result)
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `화면 읽기를 끄면 아무것도 저장하지 않는다`() {
+        settings.callCaptureEnabled = false
+        assertNull(intake.handleScreen(kakao, assignedScreen, now = 1_000_000L))
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `이름으로 자동 감지된 분할 앱도 읽는다`() {
+        // 패키지는 낯설고 이름만 `콜마너분할` 인 앱 — 이름을 먼저 얻은 뒤 감시 대상인지 본다 (v1.0.34 버그 수정)
+        val pkg = "com.cmnp.dual.smart"
+        val screen = listOf("콜마너분할", "출발", "정자동", "도착", "역삼역", "30,000원", "운행 중")
+        val result = intake.handleScreen(pkg, screen, now = 1_000_000L, appLabel = "콜마너분할")!!
+        assertEquals("정자동", result.call.fromPlace)
+        assertTrue(result.call.pending)
+        // 이름으로만 잡힌 앱은 프로그램도 이름으로 정해진다
+        assertEquals("colmaner", result.call.programId)
+        assertEquals("콜마너분할", result.call.programLabel)
+    }
+
+    @Test
+    fun `이름을 못 얻으면 이름으로만 잡히는 앱은 읽지 않는다`() {
+        // 감시 목록에도 없고 패키지 키워드도 없는 앱 — 이름 없이는 콜 앱인지 알 수 없다
+        val pkg = "com.example.dual.smart"
+        val screen = listOf("콜마너분할", "출발", "정자동", "도착", "역삼역", "30,000원")
+        assertNull(intake.handleScreen(pkg, screen, now = 1_000_000L))
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `콜마너 분할 패키지는 이름을 못 읽어도 잡는다`() {
+        // v1.0.44 — `cmnp` 는 콜마너 분할판이 쓰는 패키지 낱말이라 이름 없이도 콜 앱이다
+        val pkg = "com.cmnp.dual.smart"
+        val screen = listOf("출발", "정자동", "도착", "역삼역", "30,000원")
+        val result = intake.handleScreen(pkg, screen, now = 1_000_000L)!!
+        assertEquals("colmaner", result.call.programId)
+        assertEquals("정자동", result.call.fromPlace)
+    }
+
+    @Test
+    fun `한 화면에 콜 카드가 여러 개면 각각 따로 쌓인다`() {
+        val screen = listOf(
+            "로지분할",
+            "정자동 → 역삼역", "45,000원", "수락",
+            "수내역 → 판교역", "32,000원", "수락",
+            "태평리 → 동탄", "28,000원", "수락"
+        )
+        val result = intake.handleScreen(roji, screen, now = 1_000_000L, appLabel = "로지분할")
+        assertNotNull(result)
+        assertEquals(3, store.count())
+        val routes = store.recent(3).map { it.fromPlace }.toSet()
+        assertEquals(setOf("정자동", "수내역", "태평리"), routes)
+        // 하나도 잡은 콜이 아니다 — 모두 대기 오더 목록의 떴던 콜
+        assertEquals(0, store.pendingCount())
+    }
+
+    @Test
+    fun `떴던 콜 목록은 두 갈래로 나뉜다`() {
+        intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)
+        // v1.0.37 — 잡은 콜과 같은 구간·금액의 화면이 다시 읽히면 한 줄로 합쳐진다(중복 금지).
+        // 두 갈래 조회는 **다른 구간**의 떴던 콜로 확인한다
+        intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "수내역 → 판교역", "예상요금 32,000원", "수락", "거절"),
+            now = 1_000_000L + 60_001
+        )
+        val driven = store.search("", 0L, SeenCallStore.Kind.DRIVEN)
+        val dropped = store.search("", 0L, SeenCallStore.Kind.DROPPED)
+        assertEquals(1, driven.size)
+        assertEquals(1, dropped.size)
+        assertTrue(driven.first().status.isDriven)
+        assertFalse(dropped.first().status.isDriven)
+    }
+
+    @Test
+    fun `전체 비우기는 목록만 지우고 운행 기록은 남긴다`() {
+        val call = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!.call
+        intake.addToRide(call)
+        store.clear()
+        assertEquals(0, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `검색어와 기간으로 걸러진다`() {
+        intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)
+        intake.handleScreen(roji, listOf("로지D1", "출발", "수내역", "도착", "판교역", "20,000원", "배차완료"), now = 2_000_000L)
+        val result = store.search("판교", 0L)
+        assertEquals(1, result.size)
+        assertEquals("수내역", result.first().fromPlace)
+        // 1.5초 뒤에 잡힌 콜만 = 판교 콜 하나
+        assertEquals(1, store.search("", 1_500_000L).size)
+        assertEquals("수내역", store.search("", 1_500_000L).first().fromPlace)
+    }
+
+    // ============================================================
+    // v1.0.36 — 로지 오더 목록 → 배차 화면 (실기기 제보)
+    // ============================================================
+
+    /** 실기기 로지분할 `오더` 탭 — 대기 오더 목록 (배차 아님) */
+    private fun rojiWaiting(priceLine: String) = listOf(
+        "로지분할", "오더", "배차", "완료", "화면전환", "빠른설정", "거부",
+        "3.0",
+        "$priceLine/분당야탑동490 → 2태강빌딩",
+        "1", "근처기사님수", "거부오더", "보기"
+    )
+
+    /** 같은 콜의 배차 화면 — 요금이 제대로 나온다 */
+    private fun rojiAssigned(priceLine: String) = listOf(
+        "로지분할", "오더", "배차", "완료",
+        "40ⓚgo후불/분당야탑동490 → 2태강빌딩", priceLine, "배차완료"
+    )
+
+    @Test
+    fun `로지 오더 목록의 콜은 잡은 콜이 아니라 떴던 콜로 쌓인다`() {
+        val result = intake.handleScreen(roji, rojiWaiting("40ⓚgo후불"), now = 1_000_000L, appLabel = "로지분할")!!
+        assertEquals("분당야탑동490", result.call.fromPlace)
+        assertEquals("2태강빌딩", result.call.toPlace)
+        assertEquals(40_000, result.call.amount)
+        assertEquals(com.youngsu.daeriledger.data.CallStatus.DROPPED, result.call.status)
+        assertFalse(result.call.pending)
+        assertEquals(0, store.pendingCount())
+    }
+
+    @Test
+    fun `오더에서 잡아 배차 화면으로 넘어가면 같은 줄이 배차로 올라가고 요금이 채워진다`() {
+        intake.handleScreen(roji, rojiWaiting("40ⓚgo후불"), now = 1_000_000L, appLabel = "로지분할")
+        assertEquals(1, store.count())
+
+        // 5분 뒤 실제 배차 화면 — 화면 요금은 30,000원
+        val second = intake.handleScreen(
+            roji, rojiAssigned("30,000원"), now = 1_000_000L + 5 * 60_000L, appLabel = "로지분할"
+        )!!
+        assertFalse("새 줄이 아니라 같은 줄이어야 해요", second.storedNew)
+        assertEquals(1, store.count())
+        val saved = store.byId(second.call.id)!!
+        assertEquals(com.youngsu.daeriledger.data.CallStatus.ASSIGNED, saved.status)
+        assertEquals("새로 읽힌 요금으로 덮어써야 해요", 30_000, saved.amount)
+        assertEquals(1, store.pendingCount())
+    }
+
+    @Test
+    fun `오더에서 금액이 비어 있었어도 배차 화면의 요금으로 채운다`() {
+        // 오더 목록에 요금 표시가 없는 화면
+        val noPrice = listOf(
+            "로지분할", "오더", "배차", "완료",
+            "분당야탑동490 → 2태강빌딩", "근처기사님수", "거부오더", "보기", "수락"
+        )
+        val first = intake.handleScreen(roji, noPrice, now = 1_000_000L, appLabel = "로지분할")!!
+        assertEquals(0, first.call.amount)
+
+        val second = intake.handleScreen(
+            roji, rojiAssigned("40,000원"), now = 1_000_000L + 20 * 60_000L, appLabel = "로지분할"
+        )!!
+        assertEquals(1, store.count())
+        assertEquals(40_000, store.byId(second.call.id)!!.amount)
+        assertEquals(com.youngsu.daeriledger.data.CallStatus.ASSIGNED, store.byId(second.call.id)!!.status)
+    }
+
+    @Test
+    fun `오더에서 잡은 콜은 장부 등록 때 배차 화면의 요금으로 계산된다`() {
+        intake.handleScreen(roji, rojiWaiting("40ⓚgo후불"), now = 1_000_000L, appLabel = "로지분할")
+        val assigned = intake.handleScreen(
+            roji, rojiAssigned("30,000원"), now = 1_000_000L + 60_000L, appLabel = "로지분할"
+        )!!
+        val ride = intake.addToRide(store.byId(assigned.call.id)!!)!!
+        assertEquals(30_000, ride.gross)
+        assertEquals(6_000, ride.feeAmount)
+        assertEquals(1_500, ride.insuranceAmount)
+        assertEquals(22_500, ride.net)
+    }
+
+    // ============================================================
+    // 실제 쓰는 다섯 앱 — 앱 매칭 → 화면 읽기 → 저장 → 수수료·보험 계산까지 한 번에
+    // ============================================================
+
+    /** 자동 입력을 켠 뒤 그 앱 화면을 읽어 — 앱 매칭·파싱·저장·계산을 모두 통과했는지 본다 */
+    private fun readAsApp(pkg: String, label: String, screen: List<String>): CallIntake.Outcome {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(pkg, screen, now = 1_000_000L, appLabel = label)
+        assertNotNull("$label 화면을 읽지 못했어요", outcome)
+        assertEquals("$label 콜이 목록에 쌓이지 않았어요", 1, store.count())
+        assertEquals("$label 콜이 장부에 들어가지 않았어요", 1, repo.counts().first)
+        return outcome!!
+    }
+
+    @Test
+    fun `카카오T 대리 기사용 - 실수령 45,000원이 총매출 56,250원으로 역산된다`() {
+        // 패키지가 `com.kakao.taxi.driver`(스토어 기본과 다른 실제 배포판) + 이름 `카카오 T 대리 기사용`
+        val outcome = readAsApp(
+            pkg = "com.kakao.taxi.driver",
+            label = "카카오 T 대리 기사용",
+            screen = listOf("카카오 T 대리 기사용", "출발", "정자동", "도착", "역삼역", "예상요금 45,000원", "카드 | 확정", "배차완료")
+        )
+        assertEquals("kakao", outcome.call.programId)
+        assertEquals(45_000, outcome.call.amount)
+        val ride = outcome.ride!!
+        assertEquals(56_250, ride.gross)      // 총매출 = 45,000 ÷ (1 − 20%)
+        assertEquals(11_250, ride.feeAmount)  // 수수료
+        assertEquals(0, ride.insuranceAmount) // 카카오T는 건당 보험료 없음
+        assertEquals(45_000, ride.net)        // 손에 쥐는 돈 = 실수령액
+    }
+
+    @Test
+    fun `TMAP 대리 기사님 - 요금에 원이 없어도 읽고 총매출을 역산한다`() {
+        val outcome = readAsApp(
+            pkg = "com.skt.tmap.driver",
+            label = "TMAP 대리 기사님",
+            screen = listOf("TMAP 대리 기사님", "출발지: 수내역 2번 출구", "도착지: 판교역", "요금 45,000", "운행 중")
+        )
+        assertEquals("tmap", outcome.call.programId)
+        assertEquals("수내역 2번 출구", outcome.call.fromPlace)
+        assertEquals("판교역", outcome.call.toPlace)
+        assertEquals(45_000, outcome.call.amount)
+        val ride = outcome.ride!!
+        assertEquals(56_250, ride.gross)
+        assertEquals(11_250, ride.feeAmount)
+        assertEquals(0, ride.insuranceAmount)
+        assertEquals(45_000, ride.net)
+    }
+
+    @Test
+    fun `로지 - 분할 앱 이름과 하이픈 구간도 잡는다`() {
+        val outcome = readAsApp(
+            pkg = "com.logisoft.Logi4",
+            label = "로지분할",
+            screen = listOf("로지분할", "정자동 - 역삼역", "45,000원", "배차완료")
+        )
+        assertEquals("roji", outcome.call.programId)
+        assertEquals("정자동", outcome.call.fromPlace)
+        assertEquals("역삼역", outcome.call.toPlace)
+        val ride = outcome.ride!!
+        // 로지는 화면 금액이 총매출 — 20% 수수료 + 건당 보험료 1,500원
+        assertEquals(45_000, ride.gross)
+        assertEquals(9_000, ride.feeAmount)
+        assertEquals(1_500, ride.insuranceAmount)
+        assertEquals(34_500, ride.net)
+    }
+
+    @Test
+    fun `로지D1 - 기본 목록의 패키지도 그대로 잡는다`() {
+        val outcome = readAsApp(
+            pkg = "com.logisoft.Logi4",
+            label = "로지D1",
+            screen = listOf("로지D1", "출발", "수내역", "도착", "판교역", "20,000원", "배차완료")
+        )
+        assertEquals("roji", outcome.call.programId)
+        assertEquals(20_000, outcome.call.amount)
+        assertEquals(4_000, outcome.ride!!.feeAmount)
+        assertEquals(1_500, outcome.ride!!.insuranceAmount)
+        assertEquals(14_500, outcome.ride!!.net)
+    }
+
+    @Test
+    fun `카카오T - 포인트로 보여 주는 36,000P 도 실수령액으로 역산한다`() {
+        // 사용자: "카카오핸들티맭은 포인트로 나오잖아"
+        val outcome = readAsApp(
+            pkg = "com.kakao.wheel.driver",
+            label = "카카오T 대리",
+            screen = listOf("카카오T 대리", "출발", "정자동", "도착", "역삼역", "36,000P", "배차완료")
+        )
+        assertEquals("kakao", outcome.call.programId)
+        assertEquals(36_000, outcome.call.amount)
+        val ride = outcome.ride!!
+        assertEquals(45_000, ride.gross)      // 36,000 ÷ 0.8
+        assertEquals(9_000, ride.feeAmount)
+        assertEquals(0, ride.insuranceAmount)
+        assertEquals(36_000, ride.net)
+    }
+
+    @Test
+    fun `핸들포유는 콜 화면을 읽지 않는다`() {
+        // v1.0.45 — FLAG_SECURE 로 콜 목록 글자를 안 내줘 감지에서 뺐다 (사용자: "핸들은 그럼 앱 감지에서 빼자")
+        val screen = listOf("기사님 핸들포유", "출발", "정자동", "도착", "역삼역", "28,000 포인트", "운행완료")
+        assertFalse(settings.isWatchedApp("com.handleforyou.driver2", "기사님 핸들포유"))
+        assertNull(intake.handleScreen("com.handleforyou.driver2", screen, now = 1_000_000L, appLabel = "기사님 핸들포유"))
+        assertNull(intake.handleScreen("com.handle4u.driver", screen, now = 1_000_000L, appLabel = "핸들포유 기사용"))
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `티맵 - 32,000P 를 읽고 실수령액으로 역산한다`() {
+        val outcome = readAsApp(
+            pkg = "com.tmapmobility.drive.driver",
+            label = "TMAP 대리 기사님",
+            screen = listOf("TMAP 대리 기사님", "출발", "수내역", "도착", "판교역", "32,000P", "운행 중")
+        )
+        assertEquals("tmap", outcome.call.programId)
+        assertEquals(32_000, outcome.call.amount)
+        assertEquals(40_000, outcome.ride!!.gross)
+        assertEquals(8_000, outcome.ride!!.feeAmount)
+        assertEquals(32_000, outcome.ride!!.net)
+    }
+
+    @Test
+    fun `보유 포인트 잔액은 콜 요금이 아니다`() {
+        settings.autoEntryEnabled = true
+        // 지갑 잔액 화면 — 요금이 없으므로 장부에 넣지 않고, 콜 카드도 아니다
+        val screen = listOf("카카오T 대리", "보유 포인트 150,000P", "출금가능 120,000P")
+        assertNull(intake.handleScreen(kakao, screen, now = 1_000_000L, appLabel = "카카오T 대리"))
+        assertEquals(0, store.count())
+        assertEquals(0, repo.counts().first)
+    }
+
+    @Test
+    fun `콜마너 - 현금 요금에 원이 없어도 읽는다`() {
+        val outcome = readAsApp(
+            pkg = "com.callmanerdriver2sharp1",
+            label = "콜마너",
+            screen = listOf("콜마너", "출발 태평리", "도착 동탄", "현금 32,000", "운행 중")
+        )
+        assertEquals("colmaner", outcome.call.programId)
+        assertEquals("태평리", outcome.call.fromPlace)
+        assertEquals("동탄", outcome.call.toPlace)
+        assertEquals(32_000, outcome.call.amount)
+        val ride = outcome.ride!!
+        assertEquals(32_000, ride.gross)
+        assertEquals(6_400, ride.feeAmount)
+        assertEquals(1_500, ride.insuranceAmount)
+        assertEquals(24_100, ride.net)
+    }
+
+    @Test
+    fun `콜마너분할 - 낯선 패키지도 이름으로 콜마너에 묶인다`() {
+        val outcome = readAsApp(
+            pkg = "com.cmnp.dual.smart",
+            label = "콜마너분할",
+            screen = listOf("콜마너분할", "정자동 ~ 역삼역", "4.5만원", "운행완료")
+        )
+        assertEquals("colmaner", outcome.call.programId)
+        assertEquals("정자동", outcome.call.fromPlace)
+        assertEquals("역삼역", outcome.call.toPlace)
+        assertEquals(45_000, outcome.call.amount)
+        assertEquals(com.youngsu.daeriledger.data.CallStatus.COMPLETED, outcome.call.status)
+        assertEquals(9_000, outcome.ride!!.feeAmount)
+        assertEquals(34_500, outcome.ride!!.net)
+    }
+
+    @Test
+    fun `핸들 수수료 계산은 그대로 남는다`() {
+        // 화면은 안 읽지만 수수료 계산(handle 플랫폼)은 예전 그대로 — 조건만 직접 넣어 확인한다
+        val terms = intake.termsFor("handle")
+        val ride = AutoRideBuilder.build(
+            terms = terms,
+            amount = 45_000,
+            capturedAt = 1_000_000L,
+            fromPlace = "정자동",
+            viaPlace = "",
+            toPlace = "역삼역",
+            cutoffHour = 12
+        )
+        assertEquals("handle", ride.platformId)
+        assertEquals(1_500, ride.insuranceAmount)
+        assertEquals(56_250, ride.gross)
+        assertEquals(43_500, ride.net)
+    }
+
+    // ============================================================
+    // 읽으면 안 되는 화면 — 대리장부 자신·가톡 앱, 홈·메신저·브라우저
+    // ============================================================
+
+    @Test
+    fun `대리장부 자신과 가톡 앱의 매출 화면은 떴던 콜로 잡지 않는다`() {
+        // 실제로 일어났던 일: 대리장부의 어제 매출(`태평리 → 동탄` · `총수입 348,100원`)이 콜로 잡혔다
+        val daeriToday = listOf(
+            "11월 30일 (월)", "오늘 총수입", "0원", "태평리 → 동탄", "총수입 348,100원", "오늘 운행 1건"
+        )
+        listOf("com.youngsu.daeriledger", "com.youngsu.daeriledger.pro").forEach { pkg ->
+            assertFalse(settings.isWatchedApp(pkg, "대리장부"))
+            assertNull(intake.handleScreen(pkg, daeriToday, now = 1_000_000L, appLabel = "대리장부"))
+        }
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `어떤 설정으로도 대리장부 가족 앱은 읽지 않는다`() {
+        // v1.0.44 — 자동 감지·모든 앱 인식 어느 길로도 가족 앱은 열리지 않는다
+        settings.watchAllCallApps = true
+        assertFalse(settings.isWatchedApp("com.youngsu.daeriledger", "대리장부"))
+        assertFalse(settings.isWatchedApp("com.youngsu.daeriledger.pro", "대리장부 Pro"))
+        assertFalse(settings.isWatchedApp("com.youngsu.somefuture", "대리장부 미래"))
+    }
+
+    @Test
+    fun `홈화면·시스템UI·메신저·브라우저는 모든 앱 인식을 켜도 읽지 않는다`() {
+        settings.watchAllCallApps = true
+        val blocked = listOf(
+            "com.sec.android.app.launcher" to "One UI 홈",
+            "com.android.systemui" to "시스템 UI",
+            "com.kakao.talk" to "카카오톡",
+            "com.android.settings" to "설정",
+            "com.google.android.apps.messaging" to "Messages",
+            "com.samsung.android.messaging" to "메시지"
+        )
+        blocked.forEach { (pkg, label) ->
+            assertFalse("$label 은 읽으면 안 돼요", settings.isWatchedApp(pkg, label))
+        }
+        // 실제로 잡혔던 홈 화면의 알림 미리보기
+        val homeScreen = listOf(
+            "One UI 홈", "오!! '떴던 콜 1건 (태평리 → 동탄)' 잡혔어요!!", "348,100원", "태평리 → 동탄", "대리장부 · 대리"
+        )
+        assertNull(
+            intake.handleScreen("com.sec.android.app.launcher", homeScreen, now = 1_000_000L, appLabel = "One UI 홈")
+        )
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `모든 앱 인식을 꺼 둔 기기는 한 번만 자동으로 꺼진다`() {
+        settings.watchAllCallApps = true
+        settings.turnOffWatchAllOnce()
+        assertFalse(settings.watchAllCallApps)
+        // 두 번째는 이미 꺼 두었으니 다시 건드리지 않는다 (사용자가 코드로 다시 켈 수는 있다)
+        settings.watchAllCallApps = true
+        settings.turnOffWatchAllOnce()
+        assertTrue(settings.watchAllCallApps)
+    }
+
+    @Test
+    fun `옛 저장값에 모든 앱 인식이 켜진 채 남아 있어도 시스템 UI는 읽지 않는다`() {
+        // v1.0.33 에서 스위치를 켰던 기기: SharedPreferences 에 true 가 그대로 살아 있다
+        settings.watchAllCallApps = true
+        assertFalse(settings.isWatchedApp("com.android.systemui", "시스템 UI"))
+        assertFalse(settings.isWatchedApp("com.sec.android.app.launcher", "One UI 홈"))
+        assertFalse(settings.isWatchedApp("com.example.random.app", "아무 앱"))
+        assertNull(
+            intake.handleScreen(
+                "com.android.systemui",
+                listOf(
+                    "시스템 UI",
+                    "[Web발신] 이영수님이름방송 → 미납금상환촉구요청 275,650원",
+                    "275,650원",
+                    "278,650원"
+                ),
+                now = 1_000_000L,
+                appLabel = "시스템 UI"
+            )
+        )
+        assertEquals(0, store.count())
+    }
+    // ============================================================ v1.0.38
+    // 실기기: 로지 3단 분할에서 잡지 않은 오더가 `잡은 콜` + 자동 입력으로 쌓이던 문제
+
+    @Test
+    fun `예전에 켜 둔 배차되면 자동 입력은 한 번 꺼져 잡은 콜에만 쌓인다`() {
+        // 실기기에는 `auto_entry_enabled = true` 가 남아 있었다 — 기본값이 꺼짐이어도 이미 켜진 폰은 그대로다
+        // (업데이트 전 폰을 흉내 낸다 — 앱을 새로 켠 기기라 한 번 끄기 표시가 아직 없다)
+        context.getSharedPreferences("daeri_settings", Context.MODE_PRIVATE)
+            .edit().remove("auto_entry_off_v1038").apply()
+        settings.autoEntryEnabled = true
+        settings.turnOffAutoEntryOnce()
+        assertFalse("한 번은 강제로 꺼야 해요", settings.autoEntryEnabled)
+
+        val result = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!
+        assertNull("자동 등록이 되면 안 돼요", result.ride)
+        assertEquals(0, repo.counts().first)
+        assertEquals("잡은 콜 (대기)에만 올라가요", 1, store.pendingCount())
+
+        // 사용자가 설정에서 다시 켜면 그때부터는 동작한다 — 두 번째 호출은 건드리지 않는다
+        settings.autoEntryEnabled = true
+        settings.turnOffAutoEntryOnce()
+        assertTrue("사용자가 다시 켠 값은 유지해요", settings.autoEntryEnabled)
+    }
+
+    @Test
+    fun `로지 오더 목록은 잡은 콜로 올라가지 않고 자동 등록도 되지 않는다`() {
+        // 사용자: "잡은 콜로 떴는데, 난 잡지 않았거든"
+        // `거리 | 출발지 | 도착지` 표 머리 + `탐색`·`기본순서`·`자동배차` 가 있는 `오더` 탭
+        val orderList = listOf(
+            "로지분할", "정산", "메뉴", "환경설정",
+            "오더", "배차", "완료", "화면전환", "빠른설정", "거부",
+            "자동배차", "탐색", "기본순서", "요금/거리",
+            "거리", "출발지", "도착지",
+            "1.3", "20ⓚ즉후/20:20출/금곡동 식구", "정자동 동양파라곤3단지아파트"
+        )
+        // 예전 기기처럼 자동 입력이 켜진 채로 읽혀도 잡은 콜·기록이 되면 안 된다
+        settings.autoEntryEnabled = true
+        settings.turnOffAutoEntryOnce()
+        settings.autoEntryEnabled = true // 사용자가 일부러 켠 상태에서도 상태가 떴던 콜이면 넣지 않는다
+
+        val result = intake.handleScreen(roji, orderList, now = 1_000_000L)!!
+        assertEquals(CallStatus.DROPPED, result.call.status)
+        assertNull(result.ride)
+        assertEquals(0, repo.counts().first)
+        assertEquals(0, store.pendingCount())
+        assertEquals(1, store.count())
+    }
+
+    @Test
+    fun `같은 콜이 금액만 다르게 여러 번 읽혀도 떴던 콜 한 줄로 남는다`() {
+        // 실기기: `20:20출 / 금곡동 식구 → 정자동 동양파라곤3단지아파트` 가 40,000원·45,000원으로 네 줄 쌓였다
+        settings.autoEntryEnabled = false
+        val fromList = listOf("로지분할", "20:20출/금곡동 식구 → 정자동 동양파라곤3단지아파트", "40,000원")
+        val fromPopup = listOf("로지분할", "금곡동 식구 → 정자동 동양파라곤3단지아파트", "45,000원")
+
+        intake.handleScreen(roji, fromList, now = 1_000_000L)
+        intake.handleScreen(roji, fromPopup, now = 1_030_000L)
+        intake.handleScreen(roji, fromPopup, now = 1_060_000L)
+
+        assertEquals("같은 구간은 한 줄이어야 해요", 1, store.count())
+        val only = store.recent(1).first()
+        assertEquals("금곡동 식구", only.fromPlace)
+        assertEquals("정자동 동양파라곤3단지아파트", only.toPlace)
+        assertEquals("최근에 읽힌 요금으로 맞춰요", 45_000, only.amount)
+        assertEquals(0, repo.counts().first)
+    }
+
+    // ============================================================ v1.0.39
+    // 실기기: 로지 3단 분할 — `배차` 창에서 잡은 콜이 `잡은 콜` 에 들어오지 않던 문제
+
+    /** 실기기 로지 `배차` 창 — 표 머리 `출발지 | 도착지 | 요금`, 행 `즉후/22:20출/30k` | `[21:50]신림동1730번지/` | `70` */
+    private val rojiAssignedPane = listOf(
+        "출발지", "도착지", "요금",
+        "즉후/22:20출/30k", "[21:50]신림동1730번지/", "70"
+    )
+
+    @Test
+    fun `로지 배차 창의 콜은 요금 칸 그대로 잡은 콜에 들어온다`() {
+        // 사용자: "내가 지금 잡은 콜인데, 잡은 콜에 입력이 안 되네. 이거 도저히 방법이 없는 건가?"
+        val result = intake.handleScreen(roji, rojiAssignedPane, now = 1_000_000L, appLabel = "로지분할")!!
+        assertEquals("즉후/22:20출/30k", result.call.fromPlace)
+        assertEquals("신림동1730번지/", result.call.toPlace)
+        // 출발지 글자 속 `30k`(30,000원)가 아니라 요금 칸 `70` = 70,000원
+        assertEquals(70_000, result.call.amount)
+        assertEquals(CallStatus.ASSIGNED, result.call.status)
+        assertTrue("잡은 콜 (대기)에 올라와야 해요", result.call.pending)
+        assertEquals(1, store.pendingCount())
+        assertEquals("자동 등록은 되지 않아요", 0, repo.counts().first)
+    }
+
+    @Test
+    fun `로지 3단 분할 - 오더 창과 배차 창을 따로 읽으면 잡은 콜 한 건만 올라온다`() {
+        // 창 단위로 읽으면 오더 창의 `탐색`·`자동배차` 가 배차 표를 덮어쓰지 않는다 (v1.0.39)
+        val orderPane = listOf(
+            "로지분할", "오더", "배차", "완료", "자동배차", "탐색", "기본순서", "요금/거리",
+            "거리", "출발지", "도착지",
+            "1.3", "20ⓚ즉후/20:20출/금곡동 식구", "정자동 동양파라곤3단지아파트"
+        )
+        intake.handleScreen(roji, orderPane, now = 1_000_000L, appLabel = "로지분할")
+        intake.handleScreen(roji, rojiAssignedPane, now = 1_000_600L, appLabel = "로지분할")
+
+        assertEquals(2, store.count())
+        assertEquals("잡은 콜은 배차 표 한 건뿐이어야 해요", 1, store.pendingCount())
+        val pending = store.pending().first()
+        assertEquals("신림동1730번지/", pending.toPlace)
+        assertEquals(70_000, pending.amount)
+    }
+
+    // ============================================================ v1.0.40
+    // 실기기: 01:13 카카오T 콜이 `오늘 운행` 에 1분 차이로 두 건 들어갔다
+
+    /** 실기기 `오늘 운행` 에 1분 차이로 두 번 들어간 그 콜 — 목록 화면에서 읽은 줄 */
+    private fun cheongdamListRow(at: Long) = SeenCall(
+        capturedAt = at,
+        programId = "kakao",
+        programLabel = "카카오T 대리",
+        fromPlace = "청담동",
+        toPlace = "신현동",
+        amount = 35_200,
+        // 화면이 `실수익 35,200원` 으로 차감 후 금액을 보여 준 카카오T 후불 콜 (v1.0.65)
+        payment = PaymentType.CARD,
+        status = CallStatus.ASSIGNED
+    )
+
+    /** 같은 콜 — 상세 화면에서는 도착지가 번지까지 나온다 */
+    private fun cheongdamDetailRow(at: Long) = SeenCall(
+        capturedAt = at,
+        programId = "kakao",
+        programLabel = "카카오T 대리",
+        fromPlace = "청담동",
+        toPlace = "경기 광주시 신현동 504-13",
+        amount = 35_200,
+        // 화면이 `실수익 35,200원` 으로 차감 후 금액을 보여 준 카카오T 후불 콜 (v1.0.65)
+        payment = PaymentType.CARD,
+        status = CallStatus.COMPLETED
+    )
+
+    @Test
+    fun `실기기 제보 - 목록과 상세의 주소가 달라 두 줄이 되어도 장부에는 한 건만 들어간다`() {
+        // 사용자 화면: `01:13 청담동 → 신현동` · `01:14 청담동 → 신현동` 이 똑같이 44,000원(실수익 35,200원)
+        val base = 1_000_000L
+        val idA = store.insert(cheongdamListRow(base))
+        val idB = store.insert(cheongdamDetailRow(base + 60_000L))
+
+        val first = intake.addToRide(store.byId(idA)!!)!!
+        val second = intake.addToRide(store.byId(idB)!!)!!
+
+        assertEquals("장부에는 한 건만 들어가야 해요", 1, repo.counts().first)
+        assertEquals("같은 기록을 돌려줘야 해요", first.id, second.id)
+        // 카카오T 실수령 35,200원 → 총매출 44,000 · 수수료 8,800 · 실수익 35,200 (제보 화면 그대로)
+        assertEquals(44_000, first.gross)
+        assertEquals(8_800, first.feeAmount)
+        assertEquals(35_200, first.net)
+        // 두 줄 모두 같은 기록에 걸린다 — 다시 눌러도 새 기록이 생기지 않는다
+        assertEquals(first.id, store.byId(idA)!!.rideId)
+        assertEquals(first.id, store.byId(idB)!!.rideId)
+        assertTrue(store.byId(idB)!!.autoEntered)
+        assertEquals(first.id, intake.addToRide(store.byId(idB)!!)!!.id)
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `목록과 상세에서 읽은 같은 콜은 떴던 콜에도 한 줄로 남는다`() {
+        val base = 1_000_000L
+        val listScreen = listOf("카카오T 대리", "출발", "청담동", "도착", "신현동", "35,200원", "배차완료")
+        val detailScreen = listOf(
+            "카카오T 대리", "출발", "청담동", "도착", "경기 광주시 신현동 504-13", "35,200원", "배차완료"
+        )
+        intake.handleScreen(kakao, listScreen, now = base)
+        val second = intake.handleScreen(kakao, detailScreen, now = base + 60_000L)!!
+
+        assertFalse("같은 콜은 새 줄이 아니어야 해요", second.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(1, store.pendingCount())
+        assertEquals(35_200, store.byId(second.call.id)!!.amount)
+    }
+
+    @Test
+    fun `같은 요금이라도 동이 다르면 따로 넣는다`() {
+        val base = 1_000_000L
+        val idA = store.insert(cheongdamListRow(base))
+        // 같은 플랫폼·같은 요금이지만 도착지 동이 `신림동` — 다른 콜이다
+        val idB = store.insert(cheongdamListRow(base + 60_000L).copy(toPlace = "관악구 신림동 12-3"))
+
+        val first = intake.addToRide(store.byId(idA)!!)!!
+        val second = intake.addToRide(store.byId(idB)!!)!!
+
+        assertEquals(2, repo.counts().first)
+        assertTrue(first.id != second.id)
+    }
+
+    @Test
+    fun `같은 동·같은 요금이어도 24시간 넘게 떨어지면 두 번 운행한 것으로 넣는다`() {
+        // 야간에 같은 곳으로 두 번 모셔다 주는 일은 실제로 있다 — 하루가 벌어지면 따로 남긴다
+        val base = 1_000_000L
+        val idA = store.insert(cheongdamListRow(base))
+        val idB = store.insert(cheongdamDetailRow(base + 24 * 60 * 60_000L + 60_000L))
+
+        intake.addToRide(store.byId(idA)!!)
+        intake.addToRide(store.byId(idB)!!)
+
+        assertEquals(2, repo.counts().first)
+    }
+
+    // ============================================================ v1.0.41
+    // 실기기: 02:07~02:10 — 도착지가 `경기 용인시 처인구 ...` 로 잘려 같은 콜이 1분 간격 네 건 등록됐다
+
+    /** 제보 화면 그대로 — 버전대리는 `분당동 → 경기 용인시 처인구 ...` 35,500원 */
+    private fun yonginTruncatedRow(at: Long, toPlace: String = "경기 용인시 처인구 ...") = SeenCall(
+        capturedAt = at,
+        programId = "kakao",
+        programLabel = "카카오T 대리",
+        fromPlace = "분당동",
+        toPlace = toPlace,
+        amount = 35_500,
+        status = CallStatus.COMPLETED
+    )
+
+    @Test
+    fun `실기기 제보 - 말줄임 주소 콜을 네 번 등록해도 장부에는 한 건만 들어간다`() {
+        val base = 1_000_000L
+        val ids = (0..3).map { minute ->
+            store.insert(yonginTruncatedRow(base + minute * 60_000L))
+        }
+        val rides = ids.map { id -> intake.addToRide(store.byId(id)!!)!! }
+
+        assertEquals("1분 간격 네 번을 눌렀어도 기록은 한 건이어야 해요", 1, repo.counts().first)
+        assertTrue("모두 같은 기록을 가리켜야 해요", rides.map { it.id }.toSet().size == 1)
+        assertTrue(ids.all { store.byId(it)!!.rideId == rides.first().id })
+    }
+
+    @Test
+    fun `말줄임 주소와 번지까지 나온 주소는 장부에서 한 건으로 합친다`() {
+        val base = 1_000_000L
+        val idA = store.insert(yonginTruncatedRow(base))
+        val idB = store.insert(yonginTruncatedRow(base + 60_000L, toPlace = "경기 용인시 처인구 역북동 123"))
+
+        val first = intake.addToRide(store.byId(idA)!!)!!
+        val second = intake.addToRide(store.byId(idB)!!)!!
+
+        assertEquals(1, repo.counts().first)
+        assertEquals(first.id, second.id)
+    }
+
+    @Test
+    fun `말줄임 주소라도 다른 곳으로 가는 콜은 따로 넣는다`() {
+        val base = 1_000_000L
+        val idA = store.insert(yonginTruncatedRow(base))
+        val idB = store.insert(yonginTruncatedRow(base + 60_000L, toPlace = "경기 성남시 분당구 정자동 12-3"))
+
+        intake.addToRide(store.byId(idA)!!)
+        intake.addToRide(store.byId(idB)!!)
+
+        assertEquals(2, repo.counts().first)
+    }
+
+    // ============================================================ v1.0.46
+    // 사용자: `"자동 등록을 켜 놓으면 같은 콜이 1분 뒤 두 번 등록된다"`
+    //        `"떴던 콜 25개 · 잡은 콜 10개 상한으로 순차적으로 지우면서 입력"`
+
+    @Test
+    fun `v1_0_46 - 자동 등록 상태에서 61초 뒤 같은 배차 화면을 다시 읽어도 한 건이다`() {
+        settings.autoEntryEnabled = true
+        val first = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!
+        assertEquals(1, repo.counts().first)
+        assertEquals(1, store.count())
+
+        // 배차 화면에 1분 넘게 미무른 뒤 같은 화면을 다시 읽었다 — 예전에는 여기서 두 번째로 들어갔다
+        val again = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L + 61_000L)!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", again.storedNew)
+        assertNull("같은 콜인데 장부에 또 들어갔어요", again.ride)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+
+        // 24시간이 지나 같은 구간·같은 요금 화면이 또 읽히면 새 콜로 남는다 (v1.0.51 창 확대)
+        intake.handleScreen(kakao, assignedScreen, now = 1_000_000L + 24 * 60 * 60_000L + 60_000L)
+        assertEquals(2, store.count())
+    }
+
+    @Test
+    fun `v1_0_46 - 잡은 콜 줄을 지우고 화면을 다시 읽어도 장부에 다시 들어가지 않는다`() {
+        settings.autoEntryEnabled = true
+        val first = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!
+        val rideId = first.ride!!.id
+        assertEquals(1, repo.counts().first)
+
+        // 사용자가 `잡은 콜` 목록에서 그 줄을 지웠다
+        store.delete(first.call.id)
+        assertEquals(0, store.count())
+
+        // 화면을 다시 읽었다 — 장부에 이미 있는 콜이므로 목록에도, 장부에도 새로 넣지 않는다
+        val again = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L + 120_000L)!!
+        assertFalse("지운 줄이 다시 목록에 들어왔어요", again.storedNew)
+        assertEquals(rideId, again.ride!!.id)
+        assertEquals(0, store.count())
+        assertEquals(1, repo.counts().first)
+        assertTrue(again.call.autoEntered)
+    }
+
+    @Test
+    fun `v1_0_46 - 자동 등록이 꺼져 있으면 지운 콜은 다시 잡은 콜로 들어온다`() {
+        settings.autoEntryEnabled = false
+        val first = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)!!
+        store.delete(first.call.id)
+
+        // 장부에 아직 안 들어갔다 — 사용자가 등록 여부를 정해야 하므로 다시 세워 준다
+        val again = intake.handleScreen(kakao, assignedScreen, now = 1_000_000L + 120_000L)!!
+        assertTrue(again.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(1, store.pendingCount())
+        assertEquals(0, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_46 - 떴던 콜 40개·잡은 콜 10개 상한을 목록에서 지킨다`() {
+        // 화면을 계속 읽어도 목록이 무한정 길어지지 않는다
+        repeat(SeenCallStore.MAX_DROPPED_ROWS + 5) { index ->
+            store.insert(
+                SeenCall(
+                    capturedAt = 1_000L + index, programId = "kakao", programLabel = "카카오T 대리",
+                    fromPlace = "뜬$index", viaPlace = "", toPlace = "도착$index", amount = 20_000 + index,
+                    status = CallStatus.DROPPED
+                )
+            )
+        }
+        repeat(SeenCallStore.MAX_DRIVEN_ROWS + 4) { index ->
+            store.insert(
+                SeenCall(
+                    capturedAt = 900_000L + index, programId = "kakao", programLabel = "카카오T 대리",
+                    fromPlace = "잡은$index", viaPlace = "", toPlace = "도착$index", amount = 30_000 + index,
+                    status = CallStatus.COMPLETED
+                )
+            )
+        }
+        assertEquals(SeenCallStore.MAX_DROPPED_ROWS, store.search("", 0L, SeenCallStore.Kind.DROPPED).size)
+        assertEquals(SeenCallStore.MAX_DRIVEN_ROWS, store.search("", 0L, SeenCallStore.Kind.DRIVEN).size)
+        assertEquals(
+            SeenCallStore.MAX_DROPPED_ROWS + SeenCallStore.MAX_DRIVEN_ROWS,
+            store.count()
+        )
+    }
+
+    // ============================================================ v1.0.47
+    // 실기기: 운행 중(10분~30분 뒤) 배차 화면 재인식 시 중복 등록 방지 (60분 창)
+
+    @Test
+    fun `v1_0_47 - 운행 중 18분 뒤 배차 화면을 다시 읽어도 장부에 중복으로 들어가지 않는다`() {
+        settings.autoEntryEnabled = true
+        val base = 10_000_000L
+        val first = intake.handleScreen(kakao, assignedScreen, now = base)!!
+        assertEquals(1, repo.counts().first)
+        val firstRideId = first.ride?.id
+
+        // 18분 뒤 (22:42 -> 23:00 실기기 상황: 10분 창 시절에는 2번째로 들어갔음)
+        val after18m = intake.handleScreen(kakao, assignedScreen, now = base + 18 * 60_000L)!!
+        assertFalse(after18m.storedNew)
+        assertEquals(1, repo.counts().first)
+        // 이미 장부에 들어간 콜이라 이번 화면에서는 새 기록을 만들지 않는다 (알림도 다시 띄우지 않는다)
+        assertNotNull(firstRideId)
+        assertNull(after18m.ride)
+
+        // 50분 뒤에도 여전히 같은 운행으로 인식
+        val after50m = intake.handleScreen(kakao, assignedScreen, now = base + 50 * 60_000L)!!
+        assertFalse(after50m.storedNew)
+        assertEquals(1, repo.counts().first)
+    }
+
+    // ============================================================ v1.0.51
+    // 사용자: 중복 방지 창을 24시간으로 늘리고, 그 사이 다른 콜을 잡았으면 이전 콜 차단을 풀어 달라
+
+    // ============================================================ v1.0.51
+    // 사용자: `"떴던 콜 자료도 자동으로 콜밭 핫플레이스에 수집되게 해 줘"`
+
+    // ============================================================ v1.0.53
+    // 사용자: `"떴던 콜이 너무 많아 서버 한도가 걱정된다 — 잡은 콜만 올려 줘"`
+
+    @Test
+    fun `v1_0_53 - 떴던 콜은 폰 안 목록에만 남고 서버 집계로 가지 않는다`() {
+        val sent = ArrayList<SeenCall>()
+        val counting = CallIntake(context) { call, _ -> sent.add(call) }
+
+        val result = counting.handleScreen(kakao, droppedScreen, now = 1_000_000L)!!
+        assertTrue("떴던 콜은 목록에 그대로 남아야 해요", result.storedNew)
+        assertEquals(1, store.count())
+        assertEquals("정자동", result.call.fromPlace)
+        assertEquals("떴던 콜을 서버로 보냈어요", 0, sent.size)
+
+        // 다른 떴던 콜도 마찬가지
+        val otherDropped = listOf("로지D1", "정자동 → 수내역", "예상요금 38,000원", "수락", "거절")
+        counting.handleScreen(kakao, otherDropped, now = 1_040_000L)
+        assertEquals(2, store.count())
+        assertEquals("떴던 콜을 서버로 보냈어요", 0, sent.size)
+    }
+
+    @Test
+    fun `v1_0_53 - 잡은 콜만 콜밭 집계로 한 번 보낸다`() {
+        val sent = ArrayList<SeenCall>()
+        val counting = CallIntake(context) { call, _ -> sent.add(call) }
+
+        counting.handleScreen(kakao, assignedScreen, now = 1_000_000L)
+        assertEquals("잡은 콜은 한 번 보내야 해요", 1, sent.size)
+        assertEquals("정자동", sent.first().fromPlace)
+
+        // 같은 콜이 화면 갱신으로 다시 읽혔다 — 중복으로 걸러진 콜은 집계로 보내지 않는다
+        counting.handleScreen(kakao, assignedScreen, now = 1_020_000L)
+        assertEquals("같은 콜을 다시 읽었는데 또 보냈어요", 1, sent.size)
+
+        // 다른 잡은 콜은 새로 한 번
+        counting.handleScreen(kakao, otherAssignedScreen, now = 1_040_000L)
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `v1_0_53 - 떴던 콜이 나중에 배차로 올라오면 그때 한 번 보낸다`() {
+        val sent = ArrayList<SeenCall>()
+        val counting = CallIntake(context) { call, _ -> sent.add(call) }
+
+        val dropped = counting.handleScreen(kakao, droppedScreen, now = 1_000_000L)!!
+        assertEquals("아직 잡지 않은 콜은 보내지 않는다", 0, sent.size)
+
+        // 같은 콜(정자동 → 역삼역 45,000원)이 배차 화면으로 바뀌었다
+        val assigned = counting.handleScreen(kakao, assignedScreen, now = 1_050_000L)!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", assigned.storedNew)
+        assertEquals(dropped.call.id, assigned.call.id)
+        assertEquals("잡은 순간 한 번 보내야 해요", 1, sent.size)
+        assertEquals("정자동", sent.first().fromPlace)
+
+        // 배차 → 운행 완료로만 바뀐 경우에는 다시 보내지 않는다
+        listOf("카카오T 대리", "출발", "정자동", "도착", "역삼역", "요금 45,000원", "운행 완료")
+            .let { done -> counting.handleScreen(kakao, done, now = 1_400_000L) }
+        assertEquals("이미 잡은 콜의 상태 변화로 또 보냈어요", 1, sent.size)
+    }
+
+    @Test
+    fun `v1_0_53 - 법인콜 0원이라도 잡은 콜이면 집계로 보낸다`() {
+        val sent = ArrayList<SeenCall>()
+        val counting = CallIntake(context) { call, _ -> sent.add(call) }
+
+        counting.handleScreen(kakao, corporateNoFareScreen, now = 1_000_000L)
+        assertEquals("요금이 아직 0원이어도 배차된 콜이면 보낸다", 1, sent.size)
+        assertEquals("성남시 분당구 정자동", sent.first().fromPlace)
+    }
+
+    @Test
+    fun `v1_0_54 - 집계로는 앞 기호를 뗀 상세 출발지를 보낸다`() {
+        // 사용자 승인(2026-12-03): 장부 카드는 `정자동` 처럼 짧게, 서버에는 `정자동 힐튼호텔서울판교` 처럼 상세하게
+        val sent = ArrayList<SeenCall>()
+        val counting = CallIntake(context) { call, _ -> sent.add(call) }
+        val screen = listOf(
+            "카카오T 대리", "출발", "♥법/정자동 힐튼호텔서울판교", "도착", "역삼역",
+            "예상요금 45,000원", "배차완료"
+        )
+        counting.handleScreen(kakao, screen, now = 1_000_000L)
+        assertEquals("잡은 콜은 집계로 한 번 보낸다", 1, sent.size)
+        // 폰 안 기록도, 서버로 넘기는 글자도 앞 기호·태그만 뗀 상세 출발지다
+        assertEquals("정자동 힐튼호텔서울판교", sent.first().fromPlace)
+        val name = CallSpotName.detailed(sent.first().fromPlace)!!
+        assertEquals("정자동 힐튼호텔서울판교", name)
+        assertEquals("건물·상호가 있으면 50m 정밀 핀", "pin", CallSpotName.levelOf(name))
+    }
+
+    /** 카카오T — 정자동 → 수내역 38,000원 배차 화면 (앞 콜과 도착지·요금이 다르다) */
+    private val otherAssignedScreen = listOf(
+        "카카오T 대리", "출발", "정자동", "도착", "수내역", "예상요금 38,000원", "배차완료"
+    )
+
+    /** 카카오T 법인콜 — 처음에는 요금이 없이 `0원` 으로 잡혔다 (출발지 표기도 길다) */
+    private val corporateNoFareScreen = listOf(
+        "카카오T 대리", "출발", "성남시 분당구 정자동", "도착", "역삼역", "배차완료"
+    )
+
+    /** 1시간 뒤 같은 콜에 요금이 붙고 출발지 표기도 짧게 바뀌었다 */
+    private val corporateFareScreen = listOf(
+        "카카오T 대리", "출발", "정자동", "도착", "역삼역", "예상요금 35,000원", "배차완료"
+    )
+
+    @Test
+    fun `v1_0_51 - 법인콜 0원은 1시간 뒤 35,000원으로 다시 읽혀도 한 건이고 요금만 채운다`() {
+        // 사용자: `"법인콜 같은 경우는 처음에는 0원이었다가 나중에 요금 바뀌거든. 글자도 일부 바뀔 텐데."`
+        settings.autoEntryEnabled = false
+        val base = 10_000_000L
+        val first = intake.handleScreen(kakao, corporateNoFareScreen, now = base)!!
+        assertTrue(first.storedNew)
+        assertEquals(0, first.call.amount)
+        assertEquals(1, store.count())
+
+        val second = intake.handleScreen(kakao, corporateFareScreen, now = base + 60 * 60_000L)!!
+        assertFalse("요금만 바뀐 같은 콜인데 새 줄이 생겼어요", second.storedNew)
+        assertEquals("콜은 한 건만 남아야 해요", 1, store.count())
+        assertEquals("0원 기록의 요금이 새 요금으로 갱신돼야 해요", 35_000, store.byId(first.call.id)!!.amount)
+        assertEquals(35_000, second.call.amount)
+        // 요금이 붙었으니 이제 장부 등록 대기로 올라온다 — 등록은 사용자가 정한다
+        assertEquals(1, store.pendingCount())
+        assertEquals(0, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_51 - 이미 요금이 있는 잡은 콜은 요금이 바뀌어도 새 줄을 만들지 않는다`() {
+        settings.autoEntryEnabled = false
+        val base = 10_000_000L
+        intake.handleScreen(kakao, assignedScreen, now = base)!!
+
+        val higherFare = listOf(
+            "카카오T 대리", "출발", "정자동", "도착", "역삼역", "예상요금 52,000원", "배차완료"
+        )
+        val again = intake.handleScreen(kakao, higherFare, now = base + 60 * 60_000L)!!
+        assertFalse(again.storedNew)
+        assertEquals(1, store.count())
+        assertEquals("저장된 요금은 처음 값 그대로", 45_000, store.recent(1).first().amount)
+    }
+
+    @Test
+    fun `v1_0_51 - 2시간 뒤 배차 화면을 다시 읽어도 24시간 창에서는 장부에 중복으로 들어가지 않는다`() {
+        settings.autoEntryEnabled = true
+        val base = 10_000_000L
+        intake.handleScreen(kakao, assignedScreen, now = base)!!
+        assertEquals(1, repo.counts().first)
+
+        val after2h = intake.handleScreen(kakao, assignedScreen, now = base + 120 * 60_000L)!!
+        assertFalse("2시간 뒤 같은 콜인데 새 줄이 생겼어요", after2h.storedNew)
+        assertNull(after2h.ride)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_57 - 그 사이 다른 콜을 잡았어도 이전 콜은 다시 장부에 들어가지 않는다`() {
+        // 실기기 2026-12-04 21:51~22:52 — 콜마너·티맵 콜을 번갈아 다시 열어 이전 콜이 연쇄 중복 입력됐다.
+        // v1.0.51 은 다른 콜을 잡으면 차단을 풀었는데, 이제는 같은 콜이면 그대로 막는다.
+        settings.autoEntryEnabled = true
+        val base = 10_000_000L
+        val first = intake.handleScreen(kakao, assignedScreen, now = base)!!
+        assertEquals(1, repo.counts().first)
+
+        // 30분 뒤 도착지가 다른 콜을 새로 잡았다
+        intake.handleScreen(kakao, otherAssignedScreen, now = base + 30 * 60_000L)!!
+        assertEquals(2, repo.counts().first)
+
+        // 1시간 뒤 이전과 같은 조건의 배차 화면을 다시 읽었다 — 다른 콜을 잡았어도 같은 콜이다
+        val again = intake.handleScreen(kakao, assignedScreen, now = base + 60 * 60_000L)!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", again.storedNew)
+        assertEquals(first.call.id, again.call.id)
+        assertNull("같은 콜인데 장부에 또 들어갔어요", again.ride)
+        assertEquals("장부에는 두 건만", 2, repo.counts().first)
+        assertEquals("목록에도 두 줄만", 2, store.count())
+    }
+
+    @Test
+    fun `v1_0_57 - 오늘 연쇄 중복 네 건은 앞 두 건만 장부에 들어간다`() {
+        // 실기기 2026-12-04 — 21:51 콜마너 `논현동 → 동천동(50,000)` → 22:40 티맵 `고기동 → 마장면(73,250)`
+        // → 22:51 콜마너 `논현동 → 동천동` 재인식 → 22:52 티맵 `고기동 → 마장면` 재인식.
+        // 이전 앱 화면을 다시 열었을 뿐인데 뒤 두 건이 장부에 또 들어갔다.
+        settings.autoEntryEnabled = true
+        val base = 1_622_000_000_000L
+        val colmaner = "com.callmanerdriver2sharp1"
+        val tmap = "com.tmapmobility.drive.driver"
+        val nonhyeon = listOf("콜마너", "논현동 → 동천동", "50,000원", "운행시작", "배차 취소")
+        val gogi = listOf("티맵 대리", "출발", "고기동", "도착", "마장면", "예상요금 73,250원", "배차완료")
+
+        intake.handleScreen(colmaner, nonhyeon, now = base, appLabel = "콜마너")
+        intake.handleScreen(tmap, gogi, now = base + 49 * 60_000L, appLabel = "티맵 대리")
+        assertEquals(2, repo.counts().first)
+
+        val againA = intake.handleScreen(colmaner, nonhyeon, now = base + 60 * 60_000L, appLabel = "콜마너")!!
+        val againB = intake.handleScreen(tmap, gogi, now = base + 61 * 60_000L, appLabel = "티맵 대리")!!
+        assertFalse("논현동 → 동천동이 다시 들어왔어요", againA.storedNew)
+        assertFalse("고기동 → 마장면이 다시 들어왔어요", againB.storedNew)
+        assertNull(againA.ride)
+        assertNull(againB.ride)
+        assertEquals("장부에는 두 건만", 2, repo.counts().first)
+        assertEquals("목록에도 두 줄만", 2, store.count())
+    }
+
+    @Test
+    fun `v1_0_57 - 마장면오천리 뒤 마장면은 1분 만에 와도 한 건이다`() {
+        // 실기기 제보(2026-12-05 00:11~00:12): `마장면오천리 → 갈산동 30,000원` 직후
+        // `마장면 → 갈산동 30,000원` — 같은 콜의 출발지 표기만 달라졌다
+        val base = 1_622_000_000_000L
+        val colmaner = "com.callmanerdriver2sharp1"
+        val a = intake.handleScreen(
+            colmaner, listOf("콜마너", "마장면오천리 → 갈산동", "30,000원", "수락"),
+            now = base, appLabel = "콜마너"
+        )!!
+        assertTrue(a.storedNew)
+
+        val b = intake.handleScreen(
+            colmaner, listOf("콜마너", "마장면 → 갈산동", "30,000원", "수락"),
+            now = base + 60_000L, appLabel = "콜마너"
+        )!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", b.storedNew)
+        assertEquals(a.call.id, b.call.id)
+        assertEquals(1, store.count())
+    }
+
+    // ============================================================ v1.0.55
+    // 같은 콜이 리스트·상세 화면에서 출발지 표기만 달라져 두 번 등록되던 문제 (실기기 `50558`·`50562`)
+
+    @Test
+    fun `v1_0_55 - 3분 안에 도착지·금액이 같으면 출발지 표기가 달라도 한 건`() {
+        val base = 20_000_000L
+        val listScreen = listOf("콜마너", "풍덕천동 → 삼동", "35,000원", "수락", "거절")
+        val detailScreen = listOf(
+            "콜마너", "즉후)카/수지구청지하주차장 → 삼동 뉴서울CC입구", "35,000원", "운행시작", "배차 취소"
+        )
+
+        val first = intake.handleScreen("com.callmanerdriver2sharp1", listScreen, now = base, appLabel = "콜마너")!!
+        assertTrue(first.storedNew)
+        assertEquals(1, store.count())
+
+        // 40초 뒤 배차 상세 — 같은 콜인데 출발지 표기가 `풍덕천동` → `수지구청지하주차장` 으로 달라졌다
+        val second = intake.handleScreen(
+            "com.callmanerdriver2sharp1", detailScreen, now = base + 40_000L, appLabel = "콜마너"
+        )!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", second.storedNew)
+        assertEquals("콜 목록에는 한 건만 남아야 해요", 1, store.count())
+        assertEquals(CallStatus.ASSIGNED, store.byId(first.call.id)!!.status)
+        // 화면에서 본 결제 표시(`즉후)카/`)도 같이 올라온다
+        assertEquals(PaymentType.CARD, store.byId(first.call.id)!!.payment)
+    }
+
+    @Test
+    fun `v1_0_55 - 리스트와 상세가 같은 콜이면 장부에도 한 건만 들어간다`() {
+        settings.autoEntryEnabled = true
+        val base = 20_000_000L
+        intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "풍덕천동 → 삼동", "35,000원", "수락", "거절"),
+            now = base, appLabel = "콜마너"
+        )
+        assertEquals(0, repo.counts().first)
+
+        val second = intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "즉후)카/수지구청지하주차장 → 삼동 뉴서울CC입구", "35,000원", "운행시작"),
+            now = base + 40_000L, appLabel = "콜마너"
+        )!!
+        assertNotNull(second.ride)
+        assertEquals("장부에도 한 건만", 1, repo.counts().first)
+        val saved = repo.rideById(second.ride!!.id)!!
+        assertEquals(35_000, saved.gross)
+        // `즉후)카/` 표시를 읽어 후불로 기록된다
+        assertEquals(PaymentType.CARD, saved.payment)
+    }
+
+    @Test
+    fun `v1_0_55 - 도착지나 금액이 다르면 새 콜이다`() {
+        val base = 20_000_000L
+        intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "풍덕천동 → 삼동", "35,000원", "수락"),
+            now = base, appLabel = "콜마너"
+        )
+        // 도착지가 다르다 — 콜을 취소하고 다른 콜을 잡은 경우는 막지 않는다
+        intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "풍덕천동 → 수지", "35,000원", "수락"),
+            now = base + 30_000L, appLabel = "콜마너"
+        )
+        assertEquals(2, store.count())
+
+        // 금액이 다르다
+        intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "죽전동 → 삼동", "40,000원", "수락"),
+            now = base + 60_000L, appLabel = "콜마너"
+        )
+        assertEquals(3, store.count())
+    }
+
+    @Test
+    fun `v1_0_55 - 3분이 지나면 같은 도착지·금액이어도 새 콜로 쌓인다`() {
+        val base = 20_000_000L
+        intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "풍덕천동 → 삼동", "35,000원", "수락"),
+            now = base, appLabel = "콜마너"
+        )
+        intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "죽전동 → 삼동", "35,000원", "수락"),
+            now = base + 3 * 60_000L + 1_000L, appLabel = "콜마너"
+        )
+        assertEquals(2, store.count())
+    }
+
+    @Test
+    fun `v1_0_55 - 후불 콜은 장부에 후불로, 현금 콜은 현금으로 기록된다`() {
+        settings.autoEntryEnabled = true
+        val base = 20_000_000L
+        val card = intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "정자동 → 역삼역", "45,000원", "카드", "운행 중"),
+            now = base, appLabel = "콜마너"
+        )!!
+        assertEquals(PaymentType.CARD, repo.rideById(card.ride!!.id)!!.payment)
+
+        val cash = intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "수내역 → 판교역", "32,000원", "현금", "운행 중"),
+            now = base + 5 * 60_000L, appLabel = "콜마너"
+        )!!
+        assertEquals(PaymentType.CASH, repo.rideById(cash.ride!!.id)!!.payment)
+    }
+
+    // ============================================================ v1.0.65
+    // 사용자 2026-12-07: 카카오T `현금` 콜은 손님이 그대로 주는 금액이 총 요금이고,
+    // `실수익 24,000P` 처럼 `P` 가 붙은 콜만 수수료 차감 후 금액(후불)이다.
+
+    @Test
+    fun `v1_0_65 - 카카오T 현금 콜은 화면의 50,000원을 그대로 총매출로 넣는다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "정자동", "도착", "배곧동", "현금 50,000원", "배차완료"),
+            now = 40_000_000L,
+            appLabel = "카카오T 대리"
+        )!!
+        assertEquals(PaymentType.CASH, outcome.call.payment)
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals(50_000, ride.gross)
+        assertEquals(10_000, ride.feeAmount)
+        assertEquals(40_000, ride.net)
+    }
+
+    @Test
+    fun `v1_0_65 - 카카오T 실수익 21,100P 콜은 후불이라 26,375원으로 역산한다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "울동", "도착", "판교동", "실수익 21,100P", "배차완료"),
+            now = 40_100_000L,
+            appLabel = "카카오T 대리"
+        )!!
+        assertEquals(PaymentType.CARD, outcome.call.payment)
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals(26_375, ride.gross)
+        assertEquals(5_275, ride.feeAmount)
+        assertEquals(21_100, ride.net)
+    }
+
+    // ============================================================ v1.0.58
+    // 실기기 제보(2026-12-05) — 같은 날 `정자동 젤존빌딩 → 수내동` 뒤 `정자동 백궁빌딩 → 수내동`.
+    // 동 단위가 같아 두 번째 콜이 자동 입력되지 않았고, 1시간 뒤 옛 화면에서는 같은 콜이 또 들어갔다.
+
+    @Test
+    fun `v1_0_58 - 같은 동이어도 건물이 다른 콜은 2시간이 지나면 장부에 두 건 들어간다`() {
+        settings.autoEntryEnabled = true
+        val base = 30_000_000L
+        val first = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "정자동 젤존빌딩", "도착", "수내동", "예상요금 15,000원", "배차완료"),
+            now = base
+        )!!
+        assertTrue(first.storedNew)
+        assertNotNull(first.ride)
+        assertEquals(1, repo.counts().first)
+
+        // 2시간이 지난 뒤 같은 동·같은 도착지·같은 요금이라도 출발 건물이 다르면 새 운행이다
+        val second = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "정자동 백궁빌딩", "도착", "수내동", "예상요금 15,000원", "배차완료"),
+            now = base + 121 * 60_000L
+        )!!
+        assertTrue("상세 주소가 다른 새 콜인데 중복으로 막혔어요", second.storedNew)
+        assertNotNull("두 번째 운행이 장부에 안 들어갔어요", second.ride)
+        assertEquals(2, store.count())
+        assertEquals(2, repo.counts().first)
+        // 두 기록 모두 지역은 짧게 들어간다
+        val rides = repo.ridesForDay(com.youngsu.daeriledger.util.BizTime.businessDayOf(base, settings.cutoffHour))
+        assertEquals(listOf("정자동", "정자동"), rides.map { it.fromPlace })
+        assertEquals(listOf("수내동", "수내동"), rides.map { it.toPlace })
+    }
+
+    @Test
+    fun `v1_0_58 - 2시간 안에 건물만 달라진 같은 콜은 한 건으로 막는다`() {
+        // v1.0.64 — 2시간 안에는 출발지 표기가 살짝 달라도 같은 콜이다 (실기기 캡처 `51330`)
+        settings.autoEntryEnabled = true
+        val base = 30_000_000L
+        val first = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "정자동 젤존빌딩", "도착", "수내동", "예상요금 15,000원", "배차완료"),
+            now = base
+        )!!
+        assertTrue(first.storedNew)
+
+        val second = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "정자동 백궁빌딩", "도착", "수내동", "예상요금 15,000원", "배차완료"),
+            now = base + 30 * 60_000L
+        )!!
+        assertFalse("2시간 안 같은 콜인데 새 콜로 들어갔어요", second.storedNew)
+        assertNull("두 번째 운행이 장부에 또 들어갔어요", second.ride)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_58 - 20분 안 목록과 상세 전환은 동·면만 같아도 한 건이다`() {
+        settings.autoEntryEnabled = true
+        val base = 30_000_000L
+        val first = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "마장면오천리", "도착", "갈산동", "예상요금 30,000원", "배차완료"),
+            now = base
+        )!!
+        assertTrue(first.storedNew)
+        val second = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "마장면", "도착", "갈산동", "예상요금 30,000원", "배차완료"),
+            now = base + 60_000L
+        )!!
+        assertFalse("화면 전환일 뿐인데 새 줄이 생겼어요", second.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_58 - 1시간 뒤 같은 상세 주소는 중복으로 막는다`() {
+        settings.autoEntryEnabled = true
+        val base = 30_000_000L
+        val screen = listOf(
+            "카카오T 대리", "출발", "논현.서울황태본점", "도착", "용인동천동14", "예상요금 50,000원", "배차완료"
+        )
+        val first = intake.handleScreen(kakao, screen, now = base)!!
+        assertTrue(first.storedNew)
+        // 1시간 뒤 옛 화면을 다시 열었다 — 같은 콜이다
+        val again = intake.handleScreen(kakao, screen, now = base + 60 * 60_000L)!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", again.storedNew)
+        assertNull("같은 콜인데 장부에 또 들어갔어요", again.ride)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_58 - 출발지가 지사명으로 읽힌 화면은 콜로 잡지 않는다`() {
+        settings.autoEntryEnabled = true
+        val base = 30_000_000L
+        val first = intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf("콜마너", "증포동 → 세곡동", "55,000원", "운행 중"),
+            now = base, appLabel = "콜마너"
+        )!!
+        assertTrue(first.storedNew)
+
+        // 01:58 — 콜마너 화면에 `지사명` 칸 이름표가 섞여 왔다. 장소를 못 읽은 화면이라 콜이 아니다
+        assertNull(
+            intake.handleScreen(
+                "com.callmanerdriver2sharp1",
+                listOf("콜마너", "지사명 → 세곡동", "55,000원", "운행 중"),
+                now = base + 54 * 60_000L, appLabel = "콜마너"
+            )
+        )
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    // ============================================================ v1.0.62
+    // 실기기 캡처(2026-12-06 00:45·00:50 로지D1) — 00:45 `송도 → 송정동 65,000원` 을 잡고 5분 뒤,
+    // 배차 표에 같은 콜이 `즉후/^송도프렌즈스크린 → [0:45]광주시)**광주송정동우림필 65` 로 떴다.
+
+    @Test
+    fun `v1_0_62 - 로지 즉후 꼬리표가 붙은 같은 콜은 5분 뒤 다시 읽혀도 장부에 한 건이다`() {
+        settings.autoEntryEnabled = true
+        val base = 40_000_000L
+        val first = intake.handleScreen(
+            roji,
+            listOf("로지D1", "송도 → 송정동", "65,000원", "배차완료"),
+            now = base, appLabel = "로지분할"
+        )!!
+        assertTrue(first.storedNew)
+        assertNotNull(first.ride)
+        assertEquals(1, repo.counts().first)
+
+        val second = intake.handleScreen(
+            roji,
+            listOf(
+                "출발지", "도착지", "요금", "오더", "배차", "완료",
+                "즉후/^송도프렌즈스크린", "[0:45]광주시)**광주송정동우림필", "65"
+            ),
+            now = base + 5 * 60_000L, appLabel = "로지분할"
+        )!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요: ${second.call.fromPlace}", second.storedNew)
+        assertNull("같은 콜인데 장부에 또 들어갔어요: ${second.call.fromPlace}", second.ride)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        // 목록 카드에 남는 출발지도 꼬리표 없는 이름이다
+        assertFalse(second.call.fromPlace.contains("즉후"))
+    }
+
+    @Test
+    fun `v1_0_62 - 30분 뒤 다른 곳으로 잡은 콜은 그대로 새 운행이다`() {
+        settings.autoEntryEnabled = true
+        val base = 40_000_000L
+        intake.handleScreen(
+            roji,
+            listOf("로지D1", "송도 → 송정동", "65,000원", "배차완료"),
+            now = base, appLabel = "로지분할"
+        )
+        val next = intake.handleScreen(
+            roji,
+            listOf("로지D1", "죽전동 → 수내동", "45,000원", "배차완료"),
+            now = base + 30 * 60_000L, appLabel = "로지분할"
+        )!!
+        assertTrue("다른 콜인데 중복으로 막혔어요", next.storedNew)
+        assertNotNull(next.ride)
+        assertEquals(2, repo.counts().first)
+    }
+
+    // ============================================================ v1.0.66
+    // 실기기 2026-12-08 — 카카오T 배정 완료 화면 아래 안내문 `출발지에 도착하시면 도착완료 해주세요.` 가
+    // 행정구역 `면` 으로 읽혀 `도착하시면 → 정자동 110,000원` 이 잡혔고, 5분 뒤 진짜 배차
+    // `정자동 → 성거읍 110,000원` 이 또 들어가 같은 후불이 두 건 등록됐다 (캡처 `51508`·`51512`).
+
+    /** 실기기 캡처 `51512` 그대로 — 카카오T 제휴콜 배정 완료(카드 | 확정 88,000 P) */
+    private val kakaoPartnerScreen = listOf(
+        "카카오T 대리",
+        "제휴콜 배정 완료",
+        "배정취소", "메뉴",
+        "배정취소 가능 잔여 시간 : 54초",
+        "성남시분당구 정자동 느티로 16",
+        "젤존타워1(정자동 17-1)",
+        "천안시서북구 성거읍천흥리 충남예스고등학교",
+        "카드 | 확정", "88,000 P",
+        "고객", "상황실", "메모",
+        "고객과 만날 장소 길찾기",
+        "출발지에 도착하시면 도착완료 해주세요.",
+        "밀어서 고객에게 도착알림"
+    )
+
+    @Test
+    fun `v1_0_66 - 카카오T 안내문 오인식으로 생기던 110,000원 후불 중복이 사라진다`() {
+        settings.autoEntryEnabled = true
+        val base = 50_000_000L
+        // 20:06 — 배정 완료 화면 아래 안내문만 보이는 화면 (예전에는 `도착하시면 → 정자동 110,000원`)
+        val misread = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "정자동", "출발지에 도착하시면 도착완료 해주세요.", "밀어서 고객에게 도착알림", "110,000원"),
+            now = base, appLabel = "카카오T 대리"
+        )
+        assertNull("안내문만 있는 화면에서 콜이 만들어졌어요", misread)
+        assertEquals("안내문 화면이 목록에 쌓였어요", 0, store.count())
+
+        // 20:11 — 진짜 제휴콜 배차 화면
+        val real = intake.handleScreen(kakao, kakaoPartnerScreen, now = base + 5 * 60_000L, appLabel = "카카오T 대리")
+        assertNotNull("진짜 배차 화면을 읽지 못했어요", real)
+        assertEquals(PaymentType.CARD, real!!.call.payment)
+        val ride = repo.rideById(real.ride!!.id)!!
+        assertEquals("88,000 P 는 후불이므로 110,000원으로 역산돼요", 110_000, ride.gross)
+        assertEquals(22_000, ride.feeAmount)
+        assertEquals(88_000, ride.net)
+        assertEquals("정자동", ride.fromPlace)
+        assertEquals("성거읍", ride.toPlace)
+        assertEquals("잡은 콜 줄은 한 개여야 해요", 1, store.count())
+        assertEquals("장부 기록은 한 건이어야 해요", 1, repo.counts().first)
+
+        // 배차 화면을 한 번 더 읽어도 새 줄·새 기록이 생기지 않는다
+        intake.handleScreen(kakao, kakaoPartnerScreen, now = base + 6 * 60_000L, appLabel = "카카오T 대리")
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_66 - 카카오T 현금 29,000원은 그대로 29,000원이고 수익 23,200 은 요금이 아니다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            kakao,
+            listOf(
+                "카카오T 대리",
+                "야탑동", "운동생활PT 분당야탑점",
+                "경기 용인 수지구 성복동", "성동마을엘지빌리지1차아파트",
+                "현금 | 확정", "29,000원", "수익 23,200",
+                "고객과 통화", "고객과 메시지", "고객과 만날 장소 길찾기",
+                "고객에게 위치정보가 공유됩니다.", "밀어서 고객에게 도착알림"
+            ),
+            now = 51_000_000L, appLabel = "카카오T 대리"
+        )!!
+        assertEquals("현금 표시는 현금이에요", PaymentType.CASH, outcome.call.payment)
+        assertEquals(29_000, outcome.call.amount)
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals("현금은 역산하지 않고 29,000원 그대로예요", 29_000, ride.gross)
+        assertEquals("수익 23,200 = 29,000 의 80%", 23_200, ride.net)
+    }
+
+    @Test
+    fun `v1_0_66 - 콜마너 배차 상세 현금 0원은 후불 40,000원으로 기록된다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf(
+                "콜마너",
+                "지사명", "청방(청방)",
+                "출발지", "성/후)경기 성남시분당구 금곡동",
+                "도착지", "서울 강남구 개포동",
+                "적요", "[자택]분당이매동.동부코오롱 @501동604호]이매동121|",
+                "요금 40,000원 (예상 수익금:31,624원)",
+                "현금 0원",
+                "합계 : 40,000원 예상 후불요금 : 40,000원",
+                "운행 상태", "운행시작", "배차 취소", "서 명"
+            ),
+            now = 52_000_000L, appLabel = "콜마너"
+        )!!
+        assertEquals(PaymentType.CARD, outcome.call.payment)
+        assertEquals(40_000, outcome.call.amount)
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals("콜마너는 화면 금액이 총매출이에요", 40_000, ride.gross)
+        assertEquals("금곡동", ride.fromPlace)
+        assertEquals("개포동", ride.toPlace)
+    }
+
+    // 실기기 제보(2026-12-09 01:45~01:47, 로지D1~D3) — `65,000원` 경유콜 하나가
+    // `경)석촌동[노랑… → 안산원시동` · `석촌동 → 성곡동` · `석촌동 → 안산원시동` 으로 세 번 읽혀
+    // `떴던 콜` 과 장부에 세 건이 들어갔다.
+
+    private val rojiOrderScreen = listOf(
+        "로지D1", "오더", "경)석촌동[노랑... → 안산원시동", "65,000원", "수락", "거절"
+    )
+    private val rojiTableScreen = listOf("로지D2", "석촌동 → 성곡동", "65,000원", "배차완료")
+    // 실기기 캡처 `51655`(로지D3 `상세배차정보`)를 그대로 흉밈한다 — `TextView` 가 14줄 연속으로 읽혔다
+    private val rojiDetailScreen = listOf(
+        "로지D3", "상세배차정보", "경로 안내", "출발지 지도", "완료 처리", "배차 취소",
+        "생신", "닫기", "운행 시작", "16분 58초 남음"
+    ) + List(14) { "TextView" } + listOf("석촌동 → 안산원시동", "65,000원")
+
+    @Test
+    fun `v1_0_68 - 경유콜이 세 화면에서 다르게 읽혀도 떴던 콜은 한 줄이고 경유지가 보탠다`() {
+        settings.autoEntryEnabled = true
+        val t = 1_000_000L
+        intake.handleScreen(roji, rojiOrderScreen, now = t, appLabel = "로지D1")
+        assertEquals(1, store.count())
+        intake.handleScreen(roji, rojiTableScreen, now = t + 30_000L, appLabel = "로지D2")
+        intake.handleScreen(roji, rojiDetailScreen, now = t + 120_000L, appLabel = "로지D3")
+
+        // 세 화면을 읽어도 한 줄 — 장부에도 한 건
+        assertEquals("경유콜이 여러 줄로 쌓였어요", 1, store.count())
+        assertEquals("장부에 여러 건이 들어갔어요", 1, repo.counts().first)
+        val call = store.recent(1).first()
+        assertEquals("석촌동", call.fromPlace)
+        assertEquals("성곡동", call.viaPlace)
+        assertEquals("안산원시동", call.toPlace)
+        assertEquals(65_000, call.amount)
+        // 장부 기록도 경유지를 포함한 같은 경로다
+        val ride = repo.rideById(call.rideId)!!
+        assertEquals("석촌동", ride.fromPlace)
+        assertEquals("성곡동", ride.viaPlace)
+        assertEquals("안산원시동", ride.toPlace)
+        assertEquals(65_000, ride.gross)
+    }
+
+    @Test
+    fun `v1_0_68 - 경유지가 도착지로 먼저 들어와도 장부 기록이 최종 도착지로 고쳐진다`() {
+        settings.autoEntryEnabled = true
+        val t = 1_000_000L
+        // 배차 표가 먼저 읽혀 `석촌동 → 성곡동` 으로 장부에 들어간다
+        val first = intake.handleScreen(roji, rojiTableScreen, now = t, appLabel = "로지D2")!!
+        assertEquals(1, repo.counts().first)
+        assertEquals("성곡동", repo.rideById(first.ride!!.id)!!.toPlace)
+
+        // 1분 뒤 오더 목록이 `경)석촌동[노랑… → 안산원시동` 으로 보여 준다
+        intake.handleScreen(roji, rojiOrderScreen, now = t + 60_000L, appLabel = "로지D1")
+        assertEquals("같은 콜이 두 줄이 됐어요", 1, store.count())
+        assertEquals("같은 콜이 장부에 두 번 들어갔어요", 1, repo.counts().first)
+
+        val ride = repo.rideById(first.ride!!.id)!!
+        assertEquals("석촌동", ride.fromPlace)
+        assertEquals("성곡동", ride.viaPlace)
+        assertEquals("안산원시동", ride.toPlace)
+        // 금액·계산은 건드리지 않는다
+        assertEquals(65_000, ride.gross)
+    }
+
+    @Test
+    fun `v1_0_68 - 경유콜이 아닌 다른 구간은 5분 안이어도 따로 남긴다`() {
+        settings.autoEntryEnabled = true
+        val t = 1_000_000L
+        intake.handleScreen(kakao, droppedScreen, now = t)
+        intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "정자동 → 압구정동", "예상요금 45,000원", "수락", "거절"),
+            now = t + 60_000L
+        )
+        assertEquals("다른 콜인데 합쳤어요", 2, store.count())
+    }
+
+    // 실기기 제보 2026-12-09 01:00 (`51643` · `51670`) — 콜마너 배차 상세는 `현금 0원` ·
+    // `예상 후불요금 : 35,000원` 인데 `오늘` 카드에 `삼평동 → 신천동 35,000원 (콜마너 · 현금)` 으로 들어갔다.
+
+    private val callmaner = "com.callmanerdriver2sharp1"
+
+    /** 결제 칸이 **없는** 목록·배차 표 화면 — 결제 방식을 알 수 없어 기본값(현금)이 된다 */
+    private val callmanerListNoPayment = listOf(
+        "콜마너", "삼평동 → 신천동", "35,000원", "운행 시작", "배차 취소"
+    )
+
+    /** 캡처 `51643` 그대로 — 잡은 콜 배차 상세 (`현금 0원` · `예상 후불요금 : 35,000원`) */
+    private val callmanerDetail51643 = listOf(
+        "콜마너",
+        "지사명", "청방(청방)",
+        "고객전화", "상황실",
+        "고객명", "송태정/상무",
+        "출발지", "청/후)경기 성남시분당구 삼평동", "H스퀘어N동 ㏛청방㏛", "분당삼평동.H스퀘어N동",
+        "도착지", "서울 송파구 신천동 더샵스타리버아파트 101동", "신천동.더샵스타리버101동",
+        "출도", "경로거리 : 20.6km", "(예상소요시간 : 22분)",
+        "적요", "/[자택: 송파구 올림픽로 35길 93 (더샵스타리버) 101동][차량:232버 7162]",
+        "요금", "35,000원 (예상 수익금:27,671원)",
+        "현금", "0원",
+        "입금합계", "합계 : 35,000원", "예상 후불요금 : 35,000원",
+        "고객위치", "출도경로", "길안내", "배차 취소", "서 명", "운행 시작"
+    )
+
+    @Test
+    fun `v1_0_69 - 목록에서 현금으로 먼저 들어간 콜이 상세에서 후불로 고쳐진다`() {
+        settings.autoEntryEnabled = true
+        val t = 1_000_000L
+        // 결제 칸이 없는 목록이 먼저 읽혀 기본값 `현금` 으로 장부에 들어간다
+        val first = intake.handleScreen(callmaner, callmanerListNoPayment, now = t, appLabel = "콜마너")!!
+        assertEquals(1, repo.counts().first)
+        val started = repo.rideById(first.ride!!.id)!!
+        assertEquals(PaymentType.CASH, started.payment)
+
+        // 바로 이어진 배차 상세가 `현금 0원` · `예상 후불요금 : 35,000원` 이다
+        val detail = intake.handleScreen(callmaner, callmanerDetail51643, now = t + 20_000L, appLabel = "콜마너")!!
+        assertEquals("같은 콜이 두 줄이 됐어요", 1, store.count())
+        assertEquals("같은 콜이 장부에 두 번 들어갔어요", 1, repo.counts().first)
+        assertEquals(PaymentType.CARD, detail.call.payment)
+
+        val ride = repo.rideById(first.ride!!.id)!!
+        assertEquals("장부 기록이 현금으로 남았어요", PaymentType.CARD, ride.payment)
+        assertEquals("콜마너는 화면 금액이 총매출이에요", 35_000, ride.gross)
+        assertEquals("삼평동", ride.fromPlace)
+        assertEquals("신천동", ride.toPlace)
+    }
+
+    @Test
+    fun `v1_0_69 - 결제 칸이 없는 화면을 다시 읽어도 새로 안 후불이 현금으로 뒤집히지 않는다`() {
+        settings.autoEntryEnabled = true
+        val t = 1_000_000L
+        val detail = intake.handleScreen(callmaner, callmanerDetail51643, now = t, appLabel = "콜마너")!!
+        assertEquals(PaymentType.CARD, detail.call.payment)
+
+        // 결제 칸이 없는 목록·배차 표가 다시 읽힌다
+        intake.handleScreen(callmaner, callmanerListNoPayment, now = t + 60_000L, appLabel = "콜마너")
+        assertEquals(1, store.count())
+        assertEquals(PaymentType.CARD, store.recent(1).first().payment)
+        assertEquals(PaymentType.CARD, repo.rideById(detail.ride!!.id)!!.payment)
+    }
+
+    @Test
+    fun `v1_0_69 - 결제 방식이 바뀌면 역산 여부가 갈리는 카카오T는 금액도 다시 계산한다`() {
+        settings.autoEntryEnabled = true
+        val t = 1_000_000L
+        val noPay = listOf("카카오T 대리", "정자동 → 역삼역", "예상요금 50,000원", "배차 취소", "운행 시작")
+        val card = listOf("카카오T 대리", "정자동 → 역삼역", "예상요금 50,000원", "카드 | 확정", "배차 취소", "운행 시작")
+        val first = intake.handleScreen(kakao, noPay, now = t)!!
+        assertEquals("현금 콜은 화면 금액이 총 요금이에요", 50_000, repo.rideById(first.ride!!.id)!!.gross)
+
+        val second = intake.handleScreen(kakao, card, now = t + 30_000L)!!
+        assertEquals(PaymentType.CARD, second.call.payment)
+        val ride = repo.rideById(first.ride!!.id)!!
+        assertEquals(PaymentType.CARD, ride.payment)
+        assertEquals("후불 50,000원은 20% 역산한 62,500원이에요", 62_500, ride.gross)
+    }
+
+    // ---------------------------------------------------------------- v1.0.70
+
+    @Test
+    fun `v1_0_70 - 같은 구간이라도 요금이 다른 두 콜이 모두 목록에 남는다`() {
+        // 오더 목록에 같은 구간 콜이 두 건 떴다 — 예전에는 두 번째 카드를 버려 한 건만 남았다
+        val screen = listOf(
+            "로지D1", "오더",
+            "[20:20] 정자동 → 역삼역", "45,000원", "수락", "거절",
+            "[20:40] 정자동 → 역삼역", "55,000원", "수락", "거절"
+        )
+        intake.handleScreen(roji, screen, now = 1_000_000L, appLabel = "로지D1")
+        assertEquals("같은 구간 두 콜이 한 줄로 합쳐졌어요", 2, store.count())
+        assertEquals(setOf(45_000, 55_000), store.recent(10).map { it.amount }.toSet())
+    }
+
+    @Test
+    fun `v1_0_70 - 같은 화면이 여러 스레드로 겹쳐 들어와도 한 줄만 저장된다`() {
+        val threads = 8
+        val start = java.util.concurrent.CountDownLatch(1)
+        val done = java.util.concurrent.CountDownLatch(threads)
+        val errors = java.util.Collections.synchronizedList(ArrayList<Throwable>())
+        val workers = (1..threads).map {
+            Thread {
+                try {
+                    start.await()
+                    intake.handleScreen(kakao, assignedScreen, now = 1_000_000L)
+                } catch (t: Throwable) {
+                    errors.add(t)
+                } finally {
+                    done.countDown()
+                }
+            }
+        }
+        workers.forEach { it.start() }
+        start.countDown()
+        assertTrue("스레드가 끝나지 않았어요", done.await(20, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue("스레드에서 오류: $errors", errors.isEmpty())
+        assertEquals("같은 콜이 여러 줄로 저장됐어요", 1, store.count())
+        assertEquals(0, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_0_70 - 경로와 결제를 고치면 화면 갱신 신호를 함께 보낸다`() {
+        settings.autoEntryEnabled = true
+        val seen = java.util.Collections.synchronizedList(ArrayList<Pair<SeenCall, com.youngsu.daeriledger.data.Ride?>>())
+        val listener = object : SeenCallBus.Listener {
+            override fun onSeenCall(call: SeenCall, ride: com.youngsu.daeriledger.data.Ride?) {
+                seen.add(call to ride)
+            }
+        }
+        SeenCallBus.add(listener)
+        try {
+            val t = 1_000_000L
+            val first = intake.handleScreen(callmaner, callmanerListNoPayment, now = t, appLabel = "콜마너")!!
+            assertEquals(PaymentType.CASH, repo.rideById(first.ride!!.id)!!.payment)
+            seen.clear()
+
+            // 바로 이어진 배차 상세가 `현금 0원` · `예상 후불요금 : 35,000원` — 장부 기록의 결제가 바뀐다
+            intake.handleScreen(callmaner, callmanerDetail51643, now = t + 20_000L, appLabel = "콜마너")
+            assertTrue("결제를 고친 뒤 화면 갱신 신호가 없었어요", seen.isNotEmpty())
+            val (call, ride) = seen.last()
+            assertEquals(PaymentType.CARD, call.payment)
+            assertNotNull("고친 운행 기록을 함께 넘겨야 해요", ride)
+            assertEquals(PaymentType.CARD, ride!!.payment)
+        } finally {
+            SeenCallBus.remove(listener)
+        }
+    }
+}

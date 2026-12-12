@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 새 콜이 잡힐 때 아이콘 옆에 잠깐 뜨는 짧은 칩 -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_float_chip"
+    android:ellipsize="end"
+    android:fontFeatureSettings="tnum"
+    android:gravity="center_vertical"
+    android:maxLines="1"
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="7dp"
+    android:text="정자동 → 역삼역 · 45,000원"
+    android:textColor="#FFD27A"
+    android:textSize="11sp"
+    android:textStyle="bold" />

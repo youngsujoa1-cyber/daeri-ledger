@@ -239,6 +239,19 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/reportButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_pill"
+                android:paddingHorizontal="11dp"
+                android:paddingVertical="7dp"
+                android:text="리포트"
+                android:textColor="@color/profit"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/addForDayButton"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

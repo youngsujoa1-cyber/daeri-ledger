@@ -1,0 +1,93 @@
+package com.youngsu.daeriledger.data
+
+/**
+ * 접근성 서비스가 콜 앱 화면에서 읽어 낸 **떴던 콜** 한 건.
+ *
+ * - `status` = 화면에서 읽은 콜의 상태(떴던 콜 / 배차 / 운행 완료)
+ * - `amount` = 예상요금(원). 화면에 요금이 없으면 0
+ * - `autoEntered` = 이 콜을 오늘 운행 기록에 자동으로 넣었는지, 넣었다면 그 기록 id
+ */
+data class SeenCall(
+    val id: Long = 0L,
+    /** 포착한 시각(밀리초) */
+    val capturedAt: Long,
+    /** 어느 프로그램에서 떴는지 — 대리장부 플랫폼 id (kakao, tmap, roji, colmaner, …) */
+    val programId: String,
+    /** 화면에 보이던 앱 이름 (예: `카카오T 대리`) */
+    val programLabel: String = "",
+    val fromPlace: String = "",
+    val viaPlace: String = "",
+    val toPlace: String = "",
+    val amount: Int = 0,
+    /**
+     * 화면에서 읽은 결제 수단 — [CallScreenParser.detectPayment] 결과 (v1.0.55).
+     * 장부에 등록할 때 운행 기록의 결제 칸이 된다 (`후불`·`현금`).
+     */
+    val payment: PaymentType = PaymentType.CASH,
+    /**
+     * 화면 원문에 **경유 콜 표시(`경)`)** 가 있었는지 (v1.0.70).
+     *
+     * 원문 일부([rawSnippet])는 300자에서 잘려 화면 아래쪽의 `경)` 배지가 사라질 수 있어,
+     * 파서가 잘리기 전 원문으로 먼저 판정해 둔 값을 같이 남긴다.
+     * 같은 경유콜이 화면마다 다른 구간으로 읽힐 때 한 줄로 묶는 단서가 된다.
+     */
+    val hasViaBadge: Boolean = false,
+    val status: CallStatus = CallStatus.DROPPED,
+    /** 읽어 낸 앱의 패키지 이름 */
+    val packageName: String = "",
+    val autoEntered: Boolean = false,
+    /** 자동 입력으로 만든 운행 기록 id (0 = 없음) */
+    val rideId: Long = 0L,
+    /** 사용자가 `취소됨 · 무시` 를 눌러 장부에서 뺀 콜 — 목록에 남지만 대기로 세지 않는다 */
+    val dismissed: Boolean = false,
+    /** 화면에서 읽은 글자 일부 — 나중에 파서를 고칠 때 참고용 */
+    val rawSnippet: String = ""
+) {
+    /**
+     * 잡은 콜인데 아직 장부에 넣지 않은 상태 — **확인 후 등록** 모드에서 목록 위쪽에 뜬다.
+     * 잡았다가 취소하는 콜이 장부에 섞이지 않도록, 사용자가 `장부 등록` 을 눌러야만 기록이 된다.
+     */
+    val pending: Boolean
+        get() = status.isDriven && !autoEntered && !dismissed
+
+    val routeLabel: String
+        get() = listOf(fromPlace, viaPlace, toPlace)
+            .filter { it.isNotBlank() }
+            .joinToString(" → ")
+}
+
+/** 콜 화면에서 읽은 콜의 상태 */
+enum class CallStatus(val id: String, val label: String) {
+    /** 그냥 떴다가 지나간 콜 (배차 전) */
+    DROPPED("dropped", "떴던 콜"),
+
+    /** 내가 잡아 배차된 콜 */
+    ASSIGNED("assigned", "배차"),
+
+    /** 운행을 마친 콜 */
+    COMPLETED("completed", "운행 완료"),
+
+    /** 화면에 상태 표시가 없음 */
+    UNKNOWN("unknown", "확인 중");
+
+    /** 배차·운행 완료처럼 `자동 입력` 대상이 되는 상태인지 */
+    val isDriven: Boolean get() = this == ASSIGNED || this == COMPLETED
+
+    /**
+     * 같은 콜이 화면 갱신으로 다시 잡혔을 때 상태를 앞으로만 옮긴다.
+     * 떴던 콜 → 배차 → 운행 완료 순서이고, 뒤로는 되돌리지 않는다.
+     */
+    fun upgrade(other: CallStatus): CallStatus = if (other.rank > rank) other else this
+
+    val rank: Int
+        get() = when (this) {
+            DROPPED -> 0
+            UNKNOWN -> 1
+            ASSIGNED -> 2
+            COMPLETED -> 3
+        }
+
+    companion object {
+        fun from(id: String?): CallStatus = entries.firstOrNull { it.id == id } ?: UNKNOWN
+    }
+}

@@ -1,0 +1,1004 @@
+package com.youngsu.daeriledger.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+
+/**
+ * 떴던 콜(seen_calls) 저장소 — 접근성 서비스가 읽은 콜을 시간순으로 모으고,
+ * 같은 콜이 몇 초 간격으로 다시 잡힐 때 중복으로 쌓이지 않게 한다.
+ *
+ * 중복 판정의 기준은 [DEDUPE_WINDOW_MS] 안에서 **프로그램 + 출발 + 도착 + 금액**이 같은지다.
+ * 같은 콜이 떴던 콜 → 배차 → 운행 완료로 상태만 바뀌면 새 줄을 만들지 않고 그 줄의 상태만 올린다.
+ *
+ * v1.0.37 — **분할 앱(콜마너분할·SMART DUAL 등)이 같은 콜을 한 번 더 읽어도** 30분 안의 같은 구간·같은 금액이면
+ * 프로그램이 달라도 한 건으로 본다 (사용자: `"내가콜마너가두개잖아 이건 누가봐도 중복이잖아"`).
+ */
+class SeenCallStore(context: Context) {
+
+    companion object {
+        /** 같은 콜로 볼 시간 창 — 60초 안에 같은 프로그램·구간·금액이면 한 건으로 본다 */
+        const val DEDUPE_WINDOW_MS = 60_000L
+
+        /**
+         * **같은 구간이 다시 잡혔을 때** 한 건으로 올리는 시간 창 (30분, v1.0.36).
+         *
+         * 오더 목록에서 요금이 없거나(`0원`) `40ⓚ`·`3.0` 으로만 읽힌 콜을 사용자가 실제로 잡으면
+         * 배차 화면에 요금이 제대로 나온다. 그때 금액이 달라도 새 줄을 만들지 않고 그 줄을
+         * `배차`로 올리고 요금을 채운다 — 같은 콜이 `잡은 콜`과 `떴던 콜`에 두 번 생기지 않게.
+         */
+        const val SAME_ROUTE_WINDOW_MS = 30 * 60_000L
+
+        /**
+         * **주소 상세도만 다른 같은 콜**을 한 줄로 묶는 시간 창 (2시간, v1.0.64 — v1.0.40 은 3분).
+         *
+         * 콜 앱 화면(목록 ↔ 상세)에 따라 같은 콜의 도착지가 `신현동` / `경기 광주시 신현동 504-13` 처럼
+         * 다르게 읽혀 두 줄이 생기던 문제(실기기 2026-12-02 01:13)를 막는다.
+         *
+         * **v1.0.64** — 실기기 캡처 `51330`: 같은 `정자동 → 대장동 31,000원` 이 22:35 에 잡힌 뒤
+         * 22:39 에 한 번 더(출발지를 `등록된 차량정보가…` 로 잘못 읽은 채), 22:56 에 또 한 번 들어와
+         * 21분 사이에 세 건이 됐다. 20분 창을 넘어서면 상세 주소만 견주는 규칙이
+         * 두 가지 다른 표기(`등록된 차량정보가…` ↔ `정자동`)를 다른 콜로 봤기 때문이다.
+         * 그래서 **같은 프로그램·같은 도착지·같은 금액**이면 2시간 안에는 출발지 표기가 살짝 달라도
+         * (`정자동` ↔ `정자동 OO빌딩`) 한 건으로 본다. 2시간이 지나면 아래 [DRIVEN_DEDUPE_WINDOW_MS]
+         * 안에서 상세 주소(건물명·지번)까지 같을 때만 막는다.
+         */
+        const val DONG_WINDOW_MS = 3 * 60_000L
+
+        /**
+         * **이미 잡은 콜을 다시 읽었을 때** 한 건으로 보는 시간 창 (24시간, v1.0.51).
+         *
+         * 사용자: `"아직두개가뜨네"` (21:24 → 21:34 10분 차이, 22:42 → 23:00 18분 차이) —
+         * 실제 대리운전은 20~50분 걸리므로, 운행 중 배차 화면을 다시 읽어도 같은 콜이 새 줄로
+         * 또 들어오지 않도록 **잡은 콜(배차·운행 완료)** 은 24시간 안에 같은 프로그램·같은 요금·
+         * 같은 구간으로 다시 읽히면 같은 콜로 본다 (v1.0.47 60분 → v1.0.51 24시간).
+         *
+         * **v1.0.57 — 창 안에서는 다른 콜을 잡았어도 차단이 풀리지 않는다.** 실기기 제보
+         * (2026-12-04 21:51~22:52): v1.0.51 은 그 콜 뒤에 다른 콜을 새로 잡으면 이전 콜의 차단을
+         * 풀었는데, 그 때문에 `논현→동천동(50,000)` · `고기동→마장면(73,250)` 을 번갈아 다시 읽을 때
+         * **이전 앱 화면을 여는 것만으로 두 콜이 연쇄 중복 입력**됐다. 이제 같은 영업일/중복 창 안의
+         * **동일한 콜(플랫폼 + 출발지 + 도착지 + 금액)** 은 중간에 다른 콜을 잡았더라도 그대로 차단한다.
+         * (0원 법인콜이 나중에 실제 금액으로 채워지는 `0원 → 요금` 갱신은 그대로 둔다 —
+         *  그때는 금액이 달라 [findFareChangedTwin] 이 맡는다.)
+         */
+        const val DRIVEN_DEDUPE_WINDOW_MS = 24 * 60 * 60_000L
+
+        /**
+         * **동/면만 보고 같은 콜로 보는 시간 창** (2시간, v1.0.64 — v1.0.58 은 20분).
+         *
+         * 실기기 제보(2026-12-05): 같은 날 `정자동 젤존빌딩 → 수내동`(15,000원)을 탄 뒤
+         * `정자동 백궁빌딩 → 수내동`(15,000원)을 탔는데, 동 단위(`정자동→수내동`)가 같아 두 번째 콜이
+         * 자동 입력되지 않았다. 반대로 1시간 뒤 **같은 콜의 옛 화면**(콜마너 운행 내역)을 다시 열었을 때는
+         * 새 콜로 들어가면 안 된다.
+         *
+         * 그래서 잡은 콜의 중복 판정을 두 단계로 나눈다:
+         * - **[DETAIL_WINDOW_MS] 안**(그 사이 다른 콜을 잡지 않았을 때) — 목록 ↔ 상세 화면 전환이므로
+         *   [PlaceNormalizer.samePlace] 의 **동/면 단위**만 같아도 같은 콜
+         *   (`00:11 마장면오천리 → 갈산동` 뒤 `00:12 마장면 → 갈산동`)
+         * - **2시간이 지났거나 그 사이 다른 콜을 탔을 때**(24시간 창 안) —
+         *   [PlaceNormalizer.sameDetailPlace] 로 **상세 주소(건물명·지번)까지** 견준다.
+         *   상세가 다르면 새 콜(`정자동 젤존빌딩` ↔ `정자동 백궁빌딩`), 같으면 옛 화면 재오픈이다
+         */
+        const val DETAIL_WINDOW_MS = 120 * 60_000L
+
+        /**
+         * **글자 일부만 다른 같은 콜**로 보는 시간 창 (2시간, v1.0.64 — v1.0.62 는 20분).
+         *
+         * 실기기 제보(2026-12-06 00:45·00:50 로지D1): `송도 → 송정동 65,000원` 을 잡은 5분 뒤
+         * 배차 표에서 같은 콜이 `즉후/^송도프렌즈스크린 → 광주송정동우림필` 로 읽혀 장부에 한 건 더 들어갔다.
+         * 한쪽은 목록의 짧은 지명(`송도`), 다른 쪽은 상세 지명(`송도프렌즈스크린`)이라
+         * 동 이름([PlaceNormalizer.samePlace])으로는 견줄 수 없었다.
+         *
+         * 그래서 잡은 콜은 [DETAIL_WINDOW_MS] 안에서 **한쪽 글자가 다른 쪽을 담고 있어도** 같은 콜로 본다
+         * ([sameRoutePlace]). 동 이름을 못 찾는 짧은 지명(`송도`)까지 넓히는 규칙이라, 이미 동으로
+         * 견주던 글자(`정자동` ↔ `정자동 백궁빌딩`)는 지금까지와 같게 본다.
+         * 2시간이 지나면 상세 주소까지 같은 때만 막는다 — `정자동 GS` 처럼 상세가 분명히 다르면 새 콜이다.
+         */
+        const val SAME_ROUTE_LOOSE_WINDOW_MS = DETAIL_WINDOW_MS
+
+        /**
+         * **출발지 표기가 달라도 같은 콜**로 보는 시간 창 (2시간, v1.0.64 — v1.0.55 는 3분).
+         *
+         * 실기기 제보(2026-12-04 `50558`·`50562`): 00:25 콜마너 리스트에 `풍덕천동 → 삼동 35,000원`,
+         * 같은 시각 배차 상세에 `즉후)카/수지구청지하주차장 → 삼동 뉴서울CC입구 35,000원` 이 떠
+         * 1분도 안 되어 두 건이 등록됐다. 같은 콜인데 화면(리스트 ↔ 상세)에 따라 출발지 표기가 달라진 것이다.
+         * 그래서 **같은 플랫폼 + 같은 도착지 + 같은 금액**이고 새로 읽힌 콜이 **잡은 콜**이면,
+         * [SAME_DEST_WINDOW_MS] 안에서는 출발지가 달라도 같은 콜로 본다. 도착지나 금액이 다르면 당연히 새 콜이다 —
+         * 콜을 취소하고 다른 콜을 잡는 경우를 막지 않는다.
+         *
+         * **v1.0.64** — 창을 3분에서 2시간으로 넓혔다 (사용자: 실기기 캡처 `51330` 의 21분짜리 중복).
+         * 그 사이 다른 콜을 새로 잡았으면 차단을 풀어 새 콜로 받으므로([hasNewerDifferentDrivenCall])
+         * 한 시간 넘게 실제로 연달아 도는 운행을 막지 않는다.
+         */
+        const val SAME_DEST_WINDOW_MS = 120 * 60_000L
+
+        /**
+         * **경유콜이 화면마다 다른 구간으로 읽혔을 때** 한 줄로 묶는 시간 창 (5분, v1.0.68).
+         *
+         * 실기기 제보(2026-12-09 01:45~01:47, 로지D1~D3) — 한 건의 `65,000원` 경유콜이 세 화면에서
+         * 이렇게 다르게 읽혀 장부에 세 건이 들어갔다.
+         *  · `경)석촌동[노랑… → 안산원시동` (오더 목록)
+         *  · `석촌동 → 성곡동` (배차 표 — 경유지가 도착지 칸에 왔다)
+         *  · `석촌동 → 안산원시동` (배차 상세)
+         * 경유콜 하나를 여러 화면으로 읽은 것은 **같은 프로그램·같은 금액·같은 출발지**인데
+         * 도착지 칸에 경유지가 들어와 구간이 달라진 경우다. 5분 안에 그런 콜이 또 들어오면
+         * 새 줄을 만들지 않고 그 줄에 합친다.
+         *
+         * 단, **경유 표시(`경)`·경유지 칸)가 한쪽에라도 있을 때만** 합친다 — 경유콜이 아닌
+         * `정자동 → 수내역 45,000원` 과 `정자동 → 역삼역 45,000원` 은 서로 다른 콜이다.
+         */
+        const val VIA_CALL_WINDOW_MS = 5 * 60_000L
+
+        /**
+         * `떴던 콜` 목록에 남기는 최대 건수 — 넘치면 오래된 것부터 지운다 (기기 저장 공간 보호).
+         * v1.0.46: 25 → **v1.0.71: 40** (사용자: `"떳던콜보관도 40개정도가자"` — 놓친 콜을 더 오래 본다)
+         */
+        const val MAX_DROPPED_ROWS = 40
+        /** `잡은 콜` 목록에 남기는 최대 건수 — 넘치면 오래된 것부터 지운다 (v1.0.46) */
+        const val MAX_DRIVEN_ROWS = 10
+    }
+
+    private val helper = LedgerDb(context.applicationContext)
+    private val db: SQLiteDatabase get() = helper.writableDatabase
+
+    // -------------------------------------------------------------- 쓰기
+
+    /** 새 콜을 넣고 그 id 를 돌려준다 */
+    fun insert(call: SeenCall): Long {
+        val id = db.insert(LedgerDb.T_SEEN_CALLS, null, values(call))
+        trimOldRows()
+        return id
+    }
+
+    /** 이미 있는 콜의 상태만 올린다 (떴던 콜 → 배차 → 운행 완료) */
+    fun updateStatus(
+        id: Long,
+        status: CallStatus,
+        amount: Int = -1,
+        payment: PaymentType? = null
+    ) {
+        val v = ContentValues().apply {
+            put(LedgerDb.C_STATUS, status.id)
+            if (amount >= 0) put(LedgerDb.C_AMOUNT, amount)
+            if (payment != null) put(LedgerDb.C_SEEN_PAYMENT, payment.id)
+        }
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+        // 떴던 콜 → 배차로 넘어가면 `잡은 콜` 칸으로 자리를 옮기므로 두 칸 모두 다시 맞춘다 (v1.0.46)
+        trimOldRows()
+    }
+
+    /** 자동 입력으로 운행 기록을 만들었을 때 그 기록 id 를 남긴다 — 같은 콜을 두 번 넣지 않으려고 */
+    fun markAutoEntered(id: Long, rideId: Long) {
+        val v = ContentValues().apply {
+            put(LedgerDb.C_AUTO_ENTERED, 1)
+            put(LedgerDb.C_RIDE_ID, rideId)
+        }
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+    }
+
+    /** 사용자가 `취소됨 · 무시` 를 눌렀다 — 장부에 넣지 않고 대기에서도 뺀다 */
+    fun markDismissed(id: Long, dismissed: Boolean = true) {
+        val v = ContentValues().apply { put(LedgerDb.C_DISMISSED, if (dismissed) 1 else 0) }
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+    }
+
+    /**
+     * 줄의 **경로(출발·경유·도착)만** 고친다 — 경유콜이 화면마다 다르게 읽혀 경유지가 빠졌거나
+     * 도착지가 경유지로 들어온 줄을 보났을 때 (v1.0.68). 바뀐 것이 없으면 쓰지 않고 `false`.
+     */
+    fun updateRouteIfChanged(id: Long, fromPlace: String, viaPlace: String, toPlace: String): Boolean {
+        val current = byId(id) ?: return false
+        if (current.fromPlace == fromPlace && current.viaPlace == viaPlace && current.toPlace == toPlace) {
+            return false
+        }
+        val v = ContentValues().apply {
+            put(LedgerDb.C_FROM, fromPlace)
+            put(LedgerDb.C_VIA, viaPlace)
+            put(LedgerDb.C_TO, toPlace)
+        }
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+        return true
+    }
+
+    /**
+     * 아직 장부에 넣지 않은 `잡은 콜 (대기)` — 배차·운행 완료로 읽혔지만 사용자가 결정하지 않은 콜.
+     * 최근 것부터.
+     */
+    fun pending(limit: Int = 20): List<SeenCall> =
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_AUTO_ENTERED} = 0 AND ${LedgerDb.C_DISMISSED} = 0 " +
+                "AND ${LedgerDb.C_STATUS} IN (?, ?)",
+            arrayOf(CallStatus.ASSIGNED.id, CallStatus.COMPLETED.id),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC", limit.toString()
+        ).use { c -> c.mapCalls() }
+
+    fun pendingCount(): Int =
+        db.rawQuery(
+            "SELECT COUNT(*) FROM ${LedgerDb.T_SEEN_CALLS} " +
+                "WHERE ${LedgerDb.C_AUTO_ENTERED} = 0 AND ${LedgerDb.C_DISMISSED} = 0 " +
+                "AND ${LedgerDb.C_STATUS} IN (?, ?)",
+            arrayOf(CallStatus.ASSIGNED.id, CallStatus.COMPLETED.id)
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    fun delete(id: Long) {
+        db.delete(LedgerDb.T_SEEN_CALLS, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+    }
+
+    /** 전체 비우기 — 사용자가 `전체 비우기` 를 눌렀을 때만 */
+    fun clear() {
+        db.delete(LedgerDb.T_SEEN_CALLS, null, null)
+    }
+
+    /**
+     * 목록에 너무 많이 쌓이지 않게 오래된 줄을 지운다 (v1.0.46).
+     *
+     * 사용자: `"그리고떳던콜 한25개정도돼면 순착적으로지우면서입력해줘 잡은콜은 10개정도"`
+     * (v1.0.71 에서 `떴던 콜` 만 40건으로 늘렸다 — [MAX_DROPPED_ROWS])
+     * — `떴던 콜` 은 [MAX_DROPPED_ROWS] 건, `잡은 콜` 은 [MAX_DRIVEN_ROWS] 건까지만 남기고
+     * 넘치면 오래된 것부터 지운다. **`seen_calls` 목록만** 정리하며, 장부(`rides`)에 이미 들어간
+     * 운행 기록은 건드리지 않는다.
+     */
+    private fun trimOldRows() {
+        trimBucket(isDriven = true, limit = MAX_DRIVEN_ROWS)
+        trimBucket(isDriven = false, limit = MAX_DROPPED_ROWS)
+    }
+
+    /**
+     * **조회할 때도 상한을 맞춘다** (v1.0.48).
+     *
+     * 실기기 제보(2026-12-03 01:59)에서 앱 위쪽 카드가 `떴던 콜 35건` 을 보여 줬다. 35 = 떴던 콜 25 + 잡은 콜 10
+     * — 저장소는 상한을 지키고 있었는데, 그 수를 **두 칸을 합쳐** 세고 있었다. 상한이 없는 예전 버전에서
+     * 올라온 줄이 남아 있어도 다음 콜이 들어올 때까지 그대로 보이므로, 목록을 열 때도 한 번 확인해 정리한다.
+     */
+    private fun trimIfNeeded() {
+        if (countBucket(isDriven = false) > MAX_DROPPED_ROWS || countBucket(isDriven = true) > MAX_DRIVEN_ROWS) {
+            trimOldRows()
+        }
+    }
+
+    /** 한 칸(`잡은 콜` / `떴던 콜`)의 줄 수 */
+    private fun countBucket(isDriven: Boolean): Int {
+        val inBucket = if (isDriven) {
+            "${LedgerDb.C_STATUS} IN (?, ?)"
+        } else {
+            "${LedgerDb.C_STATUS} NOT IN (?, ?)"
+        }
+        return db.rawQuery(
+            "SELECT COUNT(*) FROM ${LedgerDb.T_SEEN_CALLS} WHERE $inBucket",
+            arrayOf(CallStatus.ASSIGNED.id, CallStatus.COMPLETED.id)
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    /** 한 칸(`잡은 콜` / `떴던 콜`)에서 최신 [limit] 건만 남기고 지운다 */
+    private fun trimBucket(isDriven: Boolean, limit: Int) {
+        val inBucket = if (isDriven) {
+            "${LedgerDb.C_STATUS} IN (?, ?)"
+        } else {
+            "${LedgerDb.C_STATUS} NOT IN (?, ?)"
+        }
+        val args = arrayOf(CallStatus.ASSIGNED.id, CallStatus.COMPLETED.id)
+        db.execSQL(
+            "DELETE FROM ${LedgerDb.T_SEEN_CALLS} WHERE $inBucket AND ${LedgerDb.C_ID} NOT IN " +
+                "(SELECT ${LedgerDb.C_ID} FROM ${LedgerDb.T_SEEN_CALLS} WHERE $inBucket " +
+                "ORDER BY ${LedgerDb.C_CAPTURED_AT} DESC, ${LedgerDb.C_ID} DESC LIMIT $limit)",
+            args + args
+        )
+    }
+
+    // -------------------------------------------------------------- 읽기
+
+    /**
+     * 같은 콜이 이미 잡혀 있는지 — 여러 시간 창으로 찾는다.
+     *
+     * 0. **[VIA_CALL_WINDOW_MS](5분) 안 · 경유콜** (v1.0.68) — 같은 프로그램·같은 금액·같은 출발지인데
+     *    도착지 칸에 경유지가 들어와 구간이 달라진 줄이면 한 줄로 합치고 경유지를 보탠다
+     *    ([findViaRouteTwin]). 한쪽에라도 경유 표시(`경)` 배지·경유지 칸)가 있을 때만 본다.
+     *
+     * 1. **[windowMs](기본 60초) 안** — 프로그램·출발·도착이 같고 금액이 같거나, 어느 한쪽 금액이 0이면 같은 콜.
+     *    요금 표시가 늦게 뜨는 화면을 한 건으로 묶는다.
+     * 2. **[SAME_ROUTE_WINDOW_MS](30분) 안** — 프로그램·출발·도착이 같은 줄이 아직 **배차 전(떴던 콜)** 이거나
+     *    **금액이 없던 줄**이면, 배차 화면에서 다시 잡힌 같은 콜로 보고 그 줄을 돌려준다.
+     *    금액이 달라도(`40ⓚ` → 실제 `30,000원`) 새 줄을 만들지 않고 [updateStatus] 로 덮어쓴다 (v1.0.36).
+     *
+     * 이미 장부에 들어간 콜([SeenCall.autoEntered])은 건드리지 않는다 — 30분 뒤 같은 구간의 **다른 콜**을
+     * 같은 건으로 묶어 버리면 기록이 사라진다.
+     *
+     * 3. **[SAME_ROUTE_WINDOW_MS](30분) 안 · 프로그램 무관** — 출발·도착·금액이 **정확히 같고** 아직 장부에
+     *    넣지 않은 줄이 있으면 같은 콜로 본다 (v1.0.37). `콜마너분할`·`SMART DUAL` 처럼 같은 콜을 두 앱이
+     *    함께 읽어 1분 뒤에 똑같은 줄이 하나 더 생기던 문제를 막는다.
+     *
+     * 4. **[DONG_WINDOW_MS](3분) 안 · 같은 장소** — 출발·도착 글자가 달라도(`신현동` ↔ `경기 광주시 신현동 504-13`,
+     *    `경기 용인시 처인구 ...` ↔ `경기 용인시 처인구 역북동`) 같은 프로그램·같은 금액이고
+     *    [PlaceNormalizer.samePlace] 가 같은 곳이라고 하면 같은 콜로 본다 (v1.0.40 · v1.0.41).
+     *
+     * 5. **[DRIVEN_DEDUPE_WINDOW_MS](24시간) 안 · 잡은 콜** — 들어온 콜이 배차·운행 완료이고 금액이 있으면,
+     *    같은 프로그램·같은 금액·같은 구간(글자 또는 [PlaceNormalizer.samePlace])의 **잡은 콜** 줄이 있는지
+     *    먼저 본다. 이미 장부에 넣은 콜([SeenCall.autoEntered])이어도 같은 콜로 돌려준다 (v1.0.46).
+     *    자동 등록이 켜진 상태에서 배차 화면에 61초 넘게 머무르면 같은 콜이 두 줄로 쌓이던 문제를 막는다.
+     *    **그 콜을 잡은 뒤에 다른 콜을 새로 잡았더라도** 이 차단은 풀리지 않는다 (v1.0.57 — 연쇄 중복 방지).
+     *    20분 안이면 **글자 일부만 다른 같은 콜**(`송도` ↔ `송도프렌즈스크린`)도 같은 콜로 본다 (v1.0.62).
+     *    **v1.0.64** — 그 창을 2시간으로 넓혔다 — 목록 ↔ 상세 표기가 조금만 달라도(21분짜리 중복) 한 건이다.
+     *
+     * 6. **[DRIVEN_DEDUPE_WINDOW_MS](24시간) 안 · 요금만 바뀐 같은 콜** — 같은 프로그램이고 구간이 같거나
+     *    글자 일부만 다른(`성남시 분당구 정자동` ↔ `정자동`) **잡은 콜** 인데 금액만 다르면 그 줄을 돌려준다
+     *    ([findFareChangedTwin], v1.0.51). 법인콜처럼 `0` 원으로 잡혔다가 나중에 요금이 붙는 경우
+     *    새 줄을 만들지 않고 그 줄의 요금만 채운다 — 이미 요금이 있던 줄이면 새 줄도 새 금액도 만들지 않는다.
+     *
+     * 7. **[SAME_DEST_WINDOW_MS](2시간) 안 · 같은 도착지·같은 금액** — 새로 읽힌 콜이 **잡은 콜**이고
+     *    같은 프로그램·같은 금액·같은 도착지인데 출발지 표기만 다르면 같은 콜의 화면 전환으로 본다
+     *    ([findSameDestinationTwin], v1.0.55). `풍덕천동 → 삼동 35,000원` 뒤에
+     *    `즉후)카/수지구청지하주차장 → 삼동 뉴서울CC입구 35,000원` 이 떠도 한 건이다.
+     */
+    fun findRecentDuplicate(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long,
+        windowMs: Long = DEDUPE_WINDOW_MS,
+        newStatus: CallStatus = CallStatus.UNKNOWN,
+        /** 새로 읽힌 콜의 경유지 — 표에 경유지 칸이 있을 때만 채워진다 (v1.0.68) */
+        viaPlace: String = "",
+        /** 새로 읽힌 콜의 화면 글자 — 경유콜 표식(`경)`)을 알아보는 단서 (v1.0.68) */
+        newRaw: String = "",
+        /**
+         * 새로 읽힌 콜의 원문(300자로 잘리기 전)에 `경)` 배지가 있었는지 (v1.0.70).
+         * [newRaw] 가 300자에서 잘려도 경유콜임을 알 수 있게 파서가 미리 판정해 넘긴다.
+         */
+        newViaBadge: Boolean = false
+    ): SeenCall? {
+        // 0. **경유콜이 화면마다 다른 구간으로 읽혔다** (v1.0.68) — 도착지 칸에 경유지가 들어와
+        //   `석촌동 → 성곡동` 처럼 같은 콜이 다른 구간으로 또 들어오는 것을 한 줄로 합친다
+        findViaRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now, newRaw, newViaBadge)
+            ?.let { return it }
+        // 5. 잡은 콜을 다시 읽었다 — 장부에 이미 넣었어도 24시간 안의 같은 콜이면 새 줄을 만들지 않는다
+        if (newStatus.isDriven) {
+            // 5-0. 출발지가 이름표 글자(`지사명`·`기사명`)이거나 비어 있다 (v1.0.58) —
+            //   장소를 못 읽은 화면이다. 같은 프로그램·같은 도착지·같은 금액의 잡은 콜이 24시간 안에 있으면 그 콜이다
+            if (fromPlace.isBlank() || isLabelPlace(fromPlace)) {
+                findSameDestinationDriven(programId, toPlace, amount, now)?.let { return it }
+            }
+            findDrivenTwin(programId, fromPlace, toPlace, amount, now)?.let { return it }
+            // 6. 요금만 바뀐 같은 콜 — `0원` → 실제 요금(법인콜), 요금 정정 (v1.0.51)
+            findFareChangedTwin(programId, fromPlace, toPlace, amount, now)?.let { return it }
+        }
+        // 7. 같은 도착지·같은 금액 (2시간) — 출발지 표기만 달라진 같은 콜의 화면 전환 (v1.0.55 · v1.0.64)
+        //    상세(잡은 콜) 화면에서 출발지가 다르게 읽힌 경우만 본다 — 스쳐간 떴던 콜끼리 묶지 않는다
+        if (newStatus.isDriven) {
+            findSameDestinationTwin(programId, fromPlace, toPlace, amount, now)?.let { return it }
+        }
+        val since = now - maxOf(windowMs, SAME_ROUTE_WINDOW_MS)
+        var mergeCandidate: SeenCall? = null
+        var routeTwin: SeenCall? = null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_FROM} = ? AND ${LedgerDb.C_TO} = ?",
+            arrayOf(since.toString(), fromPlace, toPlace),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                val sameProgram = call.programId == programId
+                val inFastWindow = call.capturedAt >= now - windowMs
+                if (sameProgram && inFastWindow && (amount <= 0 || call.amount <= 0 || call.amount == amount)) {
+                    return call
+                }
+                // 같은 구간·같은 금액 — 프로그램이 달라도(분할 앱) 아직 장부에 안 들어갔으면 같은 콜
+                if (routeTwin == null && amount > 0 && call.amount == amount &&
+                    !call.autoEntered && call.rideId <= 0L
+                ) {
+                    routeTwin = call
+                }
+                if (sameProgram && mergeCandidate == null && canUpgrade(call, amount, newStatus, now)) {
+                    mergeCandidate = call
+                }
+            }
+        }
+        return routeTwin ?: mergeCandidate ?: findPlaceTwin(programId, fromPlace, toPlace, amount, now)
+    }
+
+    /**
+     * **출발지로 쓰이면 안 되는 이름표 글자** (v1.0.58) — 실기기 캡처 `51000`.
+     *
+     * 01:04 `증포동 → 세곡동 (55,000원)` 을 탄 뒤 01:58 `지사명 → 세곡동 (55,000원)` 이 또 잡혔다.
+     * 콜마너 배차 상세·운행 종료·정산 화면의 칸 이름표(`지사명`)가 출발지로 들어온 것이다.
+     * 파서([CallScreenParser])가 이런 칸을 장소로 읽지 않게 막았지만, 이미 저장된 줄이나
+     * 다른 모양으로 들어오는 경우를 위해 같은 도착지·같은 금액의 잡은 콜을 한 번 더 본다.
+     */
+    private val LABEL_PLACE_WORDS = setOf(
+        "지사명", "지사", "지점명", "업체명", "상호명", "기사명", "고객명",
+        "소속명", "담당자명", "차량번호", "운행상태", "배차상태"
+    )
+
+    /** 출발지 칸이 이름표뿐인지 — `지사명` · `지사명)세종지사` · `기사명` (v1.0.58) */
+    private fun isLabelPlace(place: String): Boolean {
+        val value = place.trim().trim('·', '-', ':', '：', ',', ')', '）', ']', '】', '=').trim()
+        if (value.isEmpty()) return false
+        if (value in LABEL_PLACE_WORDS) return true
+        return LABEL_PLACE_WORDS.any { word ->
+            value.startsWith("$word)") || value.startsWith("$word]") ||
+                value.startsWith("$word:") || value.startsWith("$word：") || value.startsWith("$word ")
+        }
+    }
+
+    /**
+     * **같은 프로그램·같은 도착지·같은 금액의 잡은 콜** — [DRIVEN_DEDUPE_WINDOW_MS] 안 (v1.0.58).
+     *
+     * 출발지를 이름표 글자(`지사명`)로밖에 못 읽은 화면에서 같은 콜이 새 줄로 또 들어오는 것을 막는다.
+     * 출발지가 _제대로_ 읽힌 콜끼리는 쓰지 않는다 — 같은 목적지로 같은 요금을 두 번 받는 일은 실제로 있다.
+     */
+    private fun findSameDestinationDriven(
+        programId: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0 || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - DRIVEN_DEDUPE_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                if (call.fromPlace.isBlank() || isLabelPlace(call.fromPlace)) continue
+                if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                return call
+            }
+        }
+        return null
+    }
+
+    /**
+     * **이미 잡은 콜을 다시 읽었는지** — [DRIVEN_DEDUPE_WINDOW_MS] 안에 같은 프로그램·같은 금액이고
+     * 출발·도착이 같은 곳인 **잡은 콜** 줄 (v1.0.46).
+     *
+     * 자동 등록이 켜져 있으면 첫 콜이 곧바로 장부에 들어가 [SeenCall.autoEntered] 가 되는데,
+     * 배차 화면을 61초 넘게 보고 있으면 60초 창에서 빠져 같은 콜이 `잡은 콜` 에 두 건으로 쌓였다.
+     * 그래서 이 창에서는 **장부에 넣은 콜도** 같은 콜로 돌려준다 — 새 줄도, 새 기록도 만들지 않는다.
+     *
+     * **v1.0.51** — 창을 24시간으로 넓혔다.
+     * **v1.0.57** — 그 사이에 다른 콜을 새로 잡았더라도 차단을 풀지 않는다. 실기기(2026-12-04
+     * 21:51~22:52)에서 콜마너·티맵 콜을 번갈아 다시 열면 이전 콜이 **연쇄 중복 입력**됐다.
+     * 24시간을 넘기면 같은 구간을 실제로 또 운행한 것으로 보아 새 콜로 남긴다.
+     */
+    private fun findDrivenTwin(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ?",
+            arrayOf((now - DRIVEN_DEDUPE_WINDOW_MS).toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (call.programId != programId) continue
+                if (!call.status.isDriven) continue
+                if (call.amount != amount) continue
+                // 2시간 안에(그 사이 다른 콜을 잡지 않고) 다시 읽혔다 — 목록 ↔ 상세 화면 전환이다.
+                // 동/면만 같아도 같은 콜 (v1.0.58 · v1.0.64 2시간)
+                val nearChange = call.capturedAt >= now - DETAIL_WINDOW_MS &&
+                    !hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)
+                if (nearChange &&
+                    PlaceNormalizer.samePlace(call.fromPlace, fromPlace) &&
+                    PlaceNormalizer.samePlace(call.toPlace, toPlace)
+                ) {
+                    // 그 콜을 잡은 뒤에 다른 콜을 새로 잡았더라도 차단은 그대로다 (v1.0.57)
+                    return call
+                }
+                // v1.0.62 — 창 안이면 **글자 일부만 다른 같은 콜**도 한 건으로 본다 (v1.0.64 2시간).
+                //  목록은 `송도`, 배차 상세는 `즉후/^송도프렌즈스크린`(`송도프렌즈스크린`) 처럼
+                //  짧은 지명과 상세 지명이 서로를 담고 있으면 같은 콜이다 (실기기 2026-12-06 00:45·00:50).
+                val looseNear = nearChange && call.capturedAt >= now - SAME_ROUTE_LOOSE_WINDOW_MS
+                if (looseNear &&
+                    sameRoutePlace(call.fromPlace, fromPlace) &&
+                    sameRoutePlace(call.toPlace, toPlace)
+                ) {
+                    return call
+                }
+                // 2시간이 지났거나 그 사이 다른 콜을 탔다 — 상세 주소(건물명·지번)까지 같아야 같은 콜이다.
+                // `정자동 젤존빌딩` ↔ `정자동 백궁빌딩` 은 다른 콜, `논현.서울황태본점` 재인식은 같은 콜 (v1.0.58)
+                if (PlaceNormalizer.sameDetailPlace(call.fromPlace, fromPlace) &&
+                    PlaceNormalizer.sameDetailPlace(call.toPlace, toPlace)
+                ) return call
+            }
+        }
+        return null
+    }
+
+    /**
+     * **같은 동·같은 요금인데 상세 주소가 다른 잡은 콜**이 있는지 (v1.0.58).
+     *
+     * 장부(`rides`)에는 v1.0.45 부터 **동 이름만** 들어가서, `정자동 젤존빌딩` 과 `정자동 백궁빌딩` 이
+     * 둘 다 `정자동` 이 된다. 그래서 [LedgerRepository.findDuplicateRide] 의 동 단위 검사만으로는
+     * 두 번째 콜이 장부에 들어가지 못한다. [CallIntake] 는 이 함수로 "같은 동이지만 다른 건물에서
+     * 출발한 새 운행" 임을 알아보고 장부 중복 검사를 건너뛴 뒤 따로 기록한다.
+     *
+     * - 24시간 안, 같은 프로그램·같은 금액·[PlaceNormalizer.samePlace] 로 같은 동네인 잡은 콜
+     * - 그런데 [PlaceNormalizer.sameDetailPlace] 로는 다른 곳 (건물·지번이 다르다)
+     * - 2시간이 지났거나 그 사이 다른 콜을 탔다 ([DETAIL_WINDOW_MS])
+     *
+     * 위 셋을 모두 만족하는 줄이 하나라도 있으면 `true`.
+     */
+    fun hasDifferentDetailDriven(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): Boolean {
+        if (amount <= 0) return false
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - DRIVEN_DEDUPE_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                val nearChange = call.capturedAt >= now - DETAIL_WINDOW_MS &&
+                    !hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)
+                if (nearChange) continue
+                if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
+                if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                if (PlaceNormalizer.sameDetailPlace(call.fromPlace, fromPlace) &&
+                    PlaceNormalizer.sameDetailPlace(call.toPlace, toPlace)
+                ) continue
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * **같은 도착지·같은 금액인데 출발지 표기만 다른 줄** — [SAME_DEST_WINDOW_MS] 안 (v1.0.55 · v1.0.64).
+     *
+     * 사용자 제보(2026-12-04 `50558`·`50562`): 콜마너 콜이 리스트에서는 `풍덕천동 → 삼동 35,000원`,
+     * 배차 상세에서는 `즉후)카/수지구청지하주차장 → 삼동 뉴서울CC입구 35,000원` 으로 읽혀 한 콜이 두 번 등록됐다.
+     * 출발지 표기가 화면마다 달라져도 **같은 플랫폼 + 같은 도착지 + 같은 금액**이면 같은 콜의 화면 전환으로 본다.
+     *
+     * - 도착지가 다거나 금액이 다르면 새 콜이다 — 콜을 취소하고 다른 콜을 잡는 경우를 막지 않는다.
+     * - **출발지가 서로 다른 동으로 분명하게 읽힌 경우**는 표기가 달라진 것이 아니라 다른 곳에서 떠난 콜이다
+     *   (1시간 안에 같은 목적지로 같은 요금을 받고 다른 동에서 손님을 또 태우는 일은 실제로 있다).
+     * - 이미 장부에 넣은 줄([SeenCall.autoEntered])이어도 돌려준다 — 새 줄도 새 기록도 만들지 않는다.
+     * - 잡은 콜 뒤에 **다른 콜을 새로 잡았으면** 차단을 풀어 새 콜로 받는다 ([hasNewerDifferentDrivenCall]).
+     *
+     * **v1.0.64** — 창을 3분에서 2시간으로 넓혔다 (실기기 캡처 `51330` — 22:35·22:39·22:56 의 21분짜리 중복).
+     * 2시간 안에서 같은 목적지·같은 요금을 여러 화면으로 다시 읽어도 장부에는 한 건만 남긴다.
+     */
+    private fun findSameDestinationTwin(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0 || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - SAME_DEST_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                // 출발지가 서로 다른 동으로 분명하게 읽혔다 — 화면 전환이 아니라 다른 곳에서 떠난 콜이다 (v1.0.64)
+                val differentTown = PlaceNormalizer.dongOf(call.fromPlace).isNotEmpty() &&
+                    PlaceNormalizer.dongOf(fromPlace).isNotEmpty() &&
+                    !PlaceNormalizer.sameDong(call.fromPlace, fromPlace)
+                if (differentTown) continue
+                // 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 이 줄의 차단은 이미 풀렸다
+                if (call.status.isDriven && hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)) continue
+                return call
+            }
+        }
+        return null
+    }
+
+    /**
+     * **그 콜을 잡은 뒤에 다른 콜을 새로 잡았는지** — [DRIVEN_DEDUPE_WINDOW_MS] 차단을 풀어도 되는지 (v1.0.51).
+     *
+     * **v1.0.57** — 이제 **금액이 다른** 짝([findFareChangedTwin])·출발지만 다른 짝
+     * ([findSameDestinationTwin]) 에서만 본다. 동일한 콜(플랫폼 + 출발 + 도착 + 금액)은
+     * 다른 콜을 잡았더라도 [findDrivenTwin] 이 그대로 차단한다 — 연쇄 중복 입력 방지.
+     *
+     * 사용자: `"그 콜을 잡은 이후(더 최근 시각)에 다른 콜(출발지/도착지/요금 중 하나라도 다른 잡은 콜)을
+     * 새로 잡은 기록이 존재하면, 이전 콜에 대한 중복 차단은 해제되어 다시 들어올 수 있도록"`.
+     *
+     * [afterMs] 뒤부터 [now] 까지 잡힌 기록 중 구간이 **같은 곳**인 줄은 같은 콜을 다시 읽은 것으로 본다 —
+     * 분할 앱이 같은 콜을 한 번 더 읽은 경우, 주소 상세도만 다른 경우, **법인콜처럼 요금만 나중에 붙은 경우**가
+     * 모두 여기에 든다 (v1.0.51 — 요금 차이만으로는 다른 콜이 아니다). 구간이 다른 줄이 하나라도 있으면
+     * 그 시간은 이미 다음 콜로 넘어간 것이므로 true.
+     * 프로그램은 따지지 않는다 — 다른 대리 앱에서 다른 콜을 잡아도 마찬가지다.
+     */
+    private fun hasNewerDifferentDrivenCall(
+        fromPlace: String,
+        toPlace: String,
+        afterMs: Long,
+        now: Long
+    ): Boolean {
+        if (now <= afterMs) return false
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} > ? AND ${LedgerDb.C_CAPTURED_AT} <= ? AND ${LedgerDb.C_STATUS} IN (?, ?)",
+            arrayOf(afterMs.toString(), now.toString(), CallStatus.ASSIGNED.id, CallStatus.COMPLETED.id),
+            null, null, null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                val sameRoute = sameRoutePlace(call.fromPlace, fromPlace) &&
+                    sameRoutePlace(call.toPlace, toPlace)
+                // 구간이 같으면 요금이 달라도 같은 콜이다 (법인콜 0원 → 실제 요금)
+                if (sameRoute) continue
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * **요금만 바뀐 같은 콜** — 같은 프로그램·같은 구간인데 금액만 다른 **잡은 콜** 줄 (v1.0.51).
+     *
+     * 사용자: `"그리고 잡은 콜 중에 요금만 바뀌는 거 다시 입력 안 되게 해줘. 법인콜 같은 경우는
+     * 처음에는 0원이었다가 나중에 요금 바뀌거든. 글자도 일부 바뀔 텐데."`
+     *
+     * - 저장된 줄이 `0원` 이면 → 그 줄을 돌려주고 [CallIntake] 가 이번에 읽힌 요금만 채운다
+     * - 이미 요금이 있던 줄이면 → 그 줄을 돌려주고 새 줄도 새 금액도 만들지 않는다 (중복 무시)
+     * - 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 차단을 풀어 새 콜로 받는다 ([hasNewerDifferentDrivenCall])
+     *
+     * 구간은 [PlaceNormalizer.samePlace] 에 더해 **공백을 뺀 글자의 포함 관계**까지 같은 곳으로 본다
+     * (`성남시 분당구 정자동` ↔ `정자동` 처럼 한쪽이 다른 쪽을 담고 있으면 같은 곳).
+     */
+    private fun findFareChangedTwin(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ?",
+            arrayOf((now - DRIVEN_DEDUPE_WINDOW_MS).toString(), programId),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                // 잡은 콜, 또는 아직 요금을 못 읽은 `0원` 줄만 본다 — 요금이 찍힌 떴던 콜은 각각 남긴다
+                if (!call.status.isDriven && call.amount > 0) continue
+                if (call.amount == amount) continue // 같은 요금은 [findDrivenTwin] 이 먼저 잡는다
+                if (!sameRoutePlace(call.fromPlace, fromPlace)) continue
+                if (!sameRoutePlace(call.toPlace, toPlace)) continue
+                // 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 이 줄의 차단은 이미 풀렸다
+                if (hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)) continue
+                return call
+            }
+        }
+        return null
+    }
+
+    /**
+     * 같은 곳으로 보는지 — [PlaceNormalizer.samePlace] 가 놓친 **글자 일부 차이**까지 본다 (v1.0.51).
+     *
+     * `성남시 분당구 정자동` ↔ `정자동`, `금곡동` ↔ `금곡동청솔20` 처럼 공백을 빼고 한쪽이 다른 쪽을
+     * 담고 있으면 같은 곳으로 본다 — 법인콜 요금이 바뀔 때 콜 앱이 주소를 조금 다르게 보여 준다.
+     */
+    private fun sameRoutePlace(a: String, b: String): Boolean {
+        if (PlaceNormalizer.samePlace(a, b)) return true
+        val left = a.replace(" ", "")
+        val right = b.replace(" ", "")
+        if (left.isEmpty() || right.isEmpty()) return false
+        return left.contains(right) || right.contains(left)
+    }
+
+    /**
+     * **주소 글자만 다른 같은 콜** — [DONG_WINDOW_MS] 안에 같은 프로그램·같은 금액이고
+     * 출발·도착이 **같은 곳**인 줄 (v1.0.40 · v1.0.41).
+     *
+     * `청담동 → 신현동` 과 `청담동 → 경기 광주시 신현동 504-13` 은 글자는 다르지만 같은 콜이다.
+     * 동 이름을 못 찾는 글자(`경기 용인시 처인구 ...` — 말줄임으로 잘린 주소, v1.0.41 제보)도
+     * [PlaceNormalizer.samePlace] 가 말줄임을 떼고 남은 글자로 견준다.
+     * 아직 장부에 넣지 않은 줄만 본다 — 이미 넣은 줄에 새 콜을 묶어 버리면 매출 기록이 사라진다.
+     */
+    private fun findPlaceTwin(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ?",
+            arrayOf((now - DONG_WINDOW_MS).toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (call.programId != programId) continue
+                if (call.amount != amount) continue
+                if (call.autoEntered || call.rideId > 0L) continue
+                if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
+                if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                return call
+            }
+        }
+        return null
+    }
+
+    /**
+     * 30분 창에서 같은 구간의 옛 줄을 **같은 콜로 올려도 되는지**.
+     *
+     * - 요금이 새로 읽혔고(`amount > 0`), 아직 장부에 넣지 않았으며
+     * - 금액이 없던 줄이거나,
+     * - 아직 배차 전(떴던 콜)인 줄에 **다른 요금**이 찍혔거나 **배차로 넘어가는** 중이면 같은 콜
+     *
+     * 오더 목록에서 `40ⓚ`·`3.0` 으로만 읽힌 콜을 잡아 배차 화면에 `30,000원`이 찍혀도 한 줄로 남기고,
+     * 스쳐간 같은 구간의 콜 두 건은 각각 남긴다 (사용자가 놓친 콜 기록을 지우지 않는다).
+     *
+     * **v1.0.70** — 같은 화면에서 **함께 읽힌 다른 카드**([call].capturedAt == [now])라면
+     * 구간이 같아도 요금이 다를 때 합치지 않는다. 오더 목록에 같은 구간 콜이 두 건 떴을 때
+     * 두 번째 카드가 첫 카드 줄로 묻히지 않게 하려는 것이다.
+     */
+    private fun canUpgrade(call: SeenCall, amount: Int, newStatus: CallStatus, now: Long): Boolean {
+        if (amount <= 0) return false
+        if (call.autoEntered || call.rideId > 0L) return false
+        if (call.capturedAt == now && call.amount != amount) return false
+        if (call.amount == 0) return true
+        if (call.status != CallStatus.DROPPED) return false
+        return call.amount != amount || newStatus.isDriven
+    }
+
+    /**
+     * **경유콜이 화면마다 다른 구간으로 읽혔는지** — [VIA_CALL_WINDOW_MS] 안 (v1.0.68).
+     *
+     * 실기기 제보(2026-12-09 01:45~01:47, 로지D1~D3): `65,000원` 경유콜 하나가
+     * `경)석촌동[노랑… → 안산원시동` · `석촌동 → 성곡동` · `석촌동 → 안산원시동` 으로 세 번 읽혀
+     * `떴던 콜` 과 장부에 세 건으로 남았다.
+     *
+     * 합치는 조건:
+     * - [VIA_CALL_WINDOW_MS](5분) 안 · 같은 프로그램 · 같은 금액
+     * - [PlaceNormalizer.samePlace] 로 **같은 출발지** (`경)`·`[노랑…` 를 떼고 견준다)
+     * - 도착지가 다르다 (같은 도착지면 위 1~7 규칙이 먼저 맞는다)
+     * - 그리고 **한쪽에라도 경유 표시가 있다** — 경유지 칸이 있거나 `경)` 배지가 화면 글자에 있다.
+     *   표시가 없는 두 콜(`정자동 → 수내역 45,000원` ↔ `정자동 → 역삼역 45,000원`)은 다른 콜이다.
+     *   **v1.0.70** — `경)` 배지가 원문 300자 밖에 있어 [SeenCall.rawSnippet] 에서 잘렸어도,
+     *   파서가 미리 판정한 [SeenCall.hasViaBadge] 와 새로 읽힌 콜의 `newViaBadge` 로 알아본다.
+     *
+     * 합칠 때의 경로는 **경유 표시가 있는 쪽**을 따른다 — 경유콜의 도착지가 최종 도착지다.
+     * 다른 쪽의 도착지는 경유지 칸이 비었을 때만 경유지로 채워 넣는다 (`석촌동 → 성곡동 → 안산원시동`).
+     */
+    private fun findViaRouteTwin(
+        programId: String,
+        fromPlace: String,
+        viaPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long,
+        newRaw: String,
+        newViaBadge: Boolean = false
+    ): SeenCall? {
+        if (amount <= 0) return null
+        if (fromPlace.isBlank() || toPlace.isBlank()) return null
+        val incomingScore = viaScore(fromPlace, viaPlace, newRaw, newViaBadge)
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - VIA_CALL_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                val existingScore = viaScore(call.fromPlace, call.viaPlace, call.rawSnippet, call.hasViaBadge)
+                // 경유 표시가 어느 쪽에도 없는 콜은 합치지 않는다 — 같은 출발지·같은 요금의 다른 콜일 수 있다
+                if (incomingScore <= 0 && existingScore <= 0) continue
+                if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
+                // 같은 도착지는 위 1~7 규칙이 맡는다 — 여기서는 도착지가 갈린 경우만 본다
+                if (PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                // 경유 표시가 있는 쪽의 도착지가 최종 도착지다 (점수가 같으면 먼저 잡힌 줄을 지킨다)
+                val keepIncoming = incomingScore > existingScore
+                val from = (if (keepIncoming) fromPlace else call.fromPlace)
+                    .let { PlaceNormalizer.stripLeadNoise(it).ifBlank { it } }
+                var via = if (keepIncoming) viaPlace else call.viaPlace
+                val to = if (keepIncoming) toPlace else call.toPlace
+                val otherTo = if (keepIncoming) call.toPlace else toPlace
+                // 경유지 칸이 비었으면 다른 쪽 도착지를 경유지로 채운다 — `석촌동 → 성곡동 → 안산원시동`
+                if (via.isBlank() && otherTo.isNotBlank() &&
+                    !PlaceNormalizer.samePlace(otherTo, to) &&
+                    !PlaceNormalizer.samePlace(otherTo, from)
+                ) {
+                    via = otherTo
+                }
+                return call.copy(fromPlace = from, viaPlace = via, toPlace = to)
+            }
+        }
+        return null
+    }
+
+    /**
+     * 경유콜 표시 점수 — 경유지 칸이 있으면 2, `경)` 배지가 있으면 1. 둘 다면 3 (v1.0.68).
+     *
+     * 배지는 **저장된 원문**(300자에서 잘릴 수 있다)과 파서가 미리 판정한 [badge] 를 함께 본다 (v1.0.70).
+     */
+    private fun viaScore(fromPlace: String, viaPlace: String, raw: String, badge: Boolean = false): Int {
+        var score = 0
+        if (viaPlace.isNotBlank()) score += 2
+        if (badge || PlaceNormalizer.hasViaBadge(fromPlace) || PlaceNormalizer.hasViaBadge(raw)) score += 1
+        return score
+    }
+
+    fun recent(limit: Int = 60): List<SeenCall> {
+        trimIfNeeded()
+        return db.query(
+            LedgerDb.T_SEEN_CALLS, null, null, null, null, null,
+            "${LedgerDb.C_CAPTURED_AT} DESC", limit.toString()
+        ).use { c -> c.mapCalls() }
+    }
+
+    /**
+     * 목록을 두 갈래로 나누는 기준 —
+     * `DRIVEN` 은 배차·운행 화면에서 잡힌 **잡은 콜**, `DROPPED` 는 오퍼 목록에서 스쳐간 **떴던 콜**.
+     */
+    enum class Kind {
+        ALL, DRIVEN, DROPPED;
+
+        fun matches(status: CallStatus): Boolean = when (this) {
+            ALL -> true
+            DRIVEN -> status.isDriven
+            DROPPED -> !status.isDriven
+        }
+    }
+
+    /** 검색어(구간·프로그램)와 기간으로 거른 목록 — 최신 순 */
+    fun search(
+        query: String = "",
+        sinceMs: Long = 0L,
+        kind: Kind = Kind.ALL,
+        limit: Int = 200
+    ): List<SeenCall> {
+        trimIfNeeded()
+        val where = StringBuilder("${LedgerDb.C_CAPTURED_AT} >= ?")
+        val args = ArrayList<String>(listOf(sinceMs.toString()))
+        when (kind) {
+            Kind.DRIVEN -> {
+                where.append(" AND ${LedgerDb.C_STATUS} IN (?, ?)")
+                args.add(CallStatus.ASSIGNED.id)
+                args.add(CallStatus.COMPLETED.id)
+            }
+            Kind.DROPPED -> {
+                where.append(" AND ${LedgerDb.C_STATUS} NOT IN (?, ?)")
+                args.add(CallStatus.ASSIGNED.id)
+                args.add(CallStatus.COMPLETED.id)
+            }
+            Kind.ALL -> Unit
+        }
+        val q = query.trim()
+        if (q.isNotEmpty()) {
+            where.append(
+                " AND (${LedgerDb.C_FROM} LIKE ? OR ${LedgerDb.C_TO} LIKE ? " +
+                    "OR ${LedgerDb.C_VIA} LIKE ? OR ${LedgerDb.C_PROGRAM_LABEL} LIKE ?)"
+            )
+            repeat(4) { args.add("%$q%") }
+        }
+        return db.query(
+            LedgerDb.T_SEEN_CALLS, null, where.toString(), args.toTypedArray(),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC", limit.toString()
+        ).use { c -> c.mapCalls() }
+    }
+
+    fun byId(id: Long): SeenCall? =
+        db.query(LedgerDb.T_SEEN_CALLS, null, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()), null, null, null)
+            .use { c -> if (c.moveToFirst()) c.toSeenCall() else null }
+
+    fun count(): Int =
+        db.rawQuery("SELECT COUNT(*) FROM ${LedgerDb.T_SEEN_CALLS}", null).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+
+    /**
+     * 기간 안의 콜 수 — [kind] 로 `잡은 콜`·`떴던 콜` 한 칸만 셀 수 있다 (v1.0.48).
+     *
+     * 실기기 제보(2026-12-03 01:59): 오늘 탭 위쪽 카드가 `떴던 콜 35건` 을 보여 줬다.
+     * 35 = 떴던 콜 상한 25 + 잡은 콜 상한 10 이다 — 카드가 **두 칸을 합쳐** 세고 있었다.
+     * 이제 오늘 탭은 칸마다 따로 세어 `떴던 콜 25건 · 잡은 콜 10건` 처럼 보여 준다.
+     */
+    fun countSince(sinceMs: Long, kind: Kind = Kind.ALL): Int {
+        val where = StringBuilder("${LedgerDb.C_CAPTURED_AT} >= ?")
+        val args = arrayListOf(sinceMs.toString())
+        when (kind) {
+            Kind.DRIVEN -> {
+                where.append(" AND ${LedgerDb.C_STATUS} IN (?, ?)")
+                args.add(CallStatus.ASSIGNED.id)
+                args.add(CallStatus.COMPLETED.id)
+            }
+            Kind.DROPPED -> {
+                where.append(" AND ${LedgerDb.C_STATUS} NOT IN (?, ?)")
+                args.add(CallStatus.ASSIGNED.id)
+                args.add(CallStatus.COMPLETED.id)
+            }
+            Kind.ALL -> Unit
+        }
+        return db.rawQuery(
+            "SELECT COUNT(*) FROM ${LedgerDb.T_SEEN_CALLS} WHERE $where",
+            args.toTypedArray()
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    /** 오늘(영업일) 포착한 콜 수 — 오늘 탭 배너에 쓴다 (칸을 나눠 셀 수 있다, v1.0.48) */
+    fun countSinceBusinessDay(
+        cutoffHour: Int,
+        now: Long = System.currentTimeMillis(),
+        kind: Kind = Kind.ALL
+    ): Int {
+        val start = com.youngsu.daeriledger.util.BizTime.businessDayRange(
+            com.youngsu.daeriledger.util.BizTime.businessDayOf(now, cutoffHour),
+            cutoffHour
+        ).first
+        return countSince(start, kind)
+    }
+
+    /** 가장 최근에 잡힌 콜 — 미니 팝업·오늘 탭 배너의 미리보기 */
+    fun latest(): SeenCall? = recent(1).firstOrNull()
+
+    /** 한 칸([kind])에서 가장 최근에 잡힌 콜 — 오늘 탭 배너의 미리보기 (v1.0.48) */
+    fun latest(kind: Kind): SeenCall? = search(sinceMs = 0L, kind = kind, limit = 1).firstOrNull()
+
+    // ------------------------------------------------------------ mapping
+
+    private fun values(call: SeenCall): ContentValues = ContentValues().apply {
+        put(LedgerDb.C_CAPTURED_AT, call.capturedAt)
+        put(LedgerDb.C_PROGRAM_ID, call.programId)
+        put(LedgerDb.C_PROGRAM_LABEL, call.programLabel)
+        put(LedgerDb.C_FROM, call.fromPlace)
+        put(LedgerDb.C_VIA, call.viaPlace)
+        put(LedgerDb.C_TO, call.toPlace)
+        put(LedgerDb.C_AMOUNT, call.amount)
+        put(LedgerDb.C_SEEN_PAYMENT, call.payment.id)
+        put(LedgerDb.C_SEEN_VIA_BADGE, if (call.hasViaBadge) 1 else 0)
+        put(LedgerDb.C_STATUS, call.status.id)
+        put(LedgerDb.C_PACKAGE, call.packageName)
+        put(LedgerDb.C_AUTO_ENTERED, if (call.autoEntered) 1 else 0)
+        put(LedgerDb.C_RIDE_ID, call.rideId)
+        put(LedgerDb.C_DISMISSED, if (call.dismissed) 1 else 0)
+        put(LedgerDb.C_RAW, call.rawSnippet)
+    }
+
+    private fun Cursor.mapCalls(): List<SeenCall> {
+        val out = ArrayList<SeenCall>(count)
+        while (moveToNext()) out.add(toSeenCall())
+        return out
+    }
+
+    private fun Cursor.toSeenCall(): SeenCall = SeenCall(
+        id = getLong(getColumnIndexOrThrow(LedgerDb.C_ID)),
+        capturedAt = getLong(getColumnIndexOrThrow(LedgerDb.C_CAPTURED_AT)),
+        programId = getString(getColumnIndexOrThrow(LedgerDb.C_PROGRAM_ID)),
+        programLabel = getString(getColumnIndexOrThrow(LedgerDb.C_PROGRAM_LABEL)).orEmpty(),
+        fromPlace = getString(getColumnIndexOrThrow(LedgerDb.C_FROM)).orEmpty(),
+        viaPlace = getString(getColumnIndexOrThrow(LedgerDb.C_VIA)).orEmpty(),
+        toPlace = getString(getColumnIndexOrThrow(LedgerDb.C_TO)).orEmpty(),
+        amount = getInt(getColumnIndexOrThrow(LedgerDb.C_AMOUNT)),
+        payment = PaymentType.from(getString(getColumnIndexOrThrow(LedgerDb.C_SEEN_PAYMENT))),
+        hasViaBadge = getInt(getColumnIndexOrThrow(LedgerDb.C_SEEN_VIA_BADGE)) == 1,
+        status = CallStatus.from(getString(getColumnIndexOrThrow(LedgerDb.C_STATUS))),
+        packageName = getString(getColumnIndexOrThrow(LedgerDb.C_PACKAGE)).orEmpty(),
+        autoEntered = getInt(getColumnIndexOrThrow(LedgerDb.C_AUTO_ENTERED)) == 1,
+        rideId = getLong(getColumnIndexOrThrow(LedgerDb.C_RIDE_ID)),
+        dismissed = getInt(getColumnIndexOrThrow(LedgerDb.C_DISMISSED)) == 1,
+        rawSnippet = getString(getColumnIndexOrThrow(LedgerDb.C_RAW)).orEmpty()
+    )
+}

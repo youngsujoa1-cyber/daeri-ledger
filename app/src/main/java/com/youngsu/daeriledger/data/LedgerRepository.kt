@@ -174,6 +174,46 @@ class LedgerRepository(context: Context) {
             if (c.moveToFirst()) c.toRide() else null
         }
 
+    /**
+     * **같은 콜이 이미 장부에 들어갔는지** — [atMs] 앞뒤 [windowMs] 안에서
+     * 같은 플랫폼 · 같은 요금(총매출 또는 실수익) · 같은 출발/도착 장소의 기록을 찾는다 (v1.0.40 · v1.0.41).
+     *
+     * 실기기 제보: 같은 콜의 도착지가 화면에 따라 `신현동` 으로도 `경기 광주시 신현동 504-13` 으로도
+     * 읽혀 `떴던 콜` 에 두 줄이 생겼고, 두 줄을 모두 장부에 넣어 `오늘 운행` 에 1분 차이로 두 건이 들어갔다.
+     * 주소 글자가 달라도 같은 곳이고 플랫폼·요금이 같으면 같은 운행으로 본다.
+     *
+     * v1.0.41 — 도착지가 `경기 용인시 처인구 ...` 처럼 말줄임으로 잘리면 동 이름을 못 찾아
+     * (`처인구` 는 동이 아니다) 중복 검사를 통째로 건너뛰어 같은 콜이 네 건까지 들어갔다.
+     * 이제 동을 못 찾아도 [PlaceNormalizer.samePlace] 가 말줄임을 떼고 남은 글자로 견준다.
+     *
+     * 글자도 비어 있는 쪽은 견주지 않는다 — 서로 다른 운행을 지우지 않기 위해서다.
+     */
+    fun findDuplicateRide(
+        platformId: String,
+        gross: Int,
+        net: Int,
+        fromPlace: String,
+        toPlace: String,
+        atMs: Long,
+        windowMs: Long
+    ): Ride? {
+        db.query(
+            LedgerDb.T_RIDES, null,
+            "${LedgerDb.C_PLATFORM} = ? AND ${LedgerDb.C_TIME} BETWEEN ? AND ?",
+            arrayOf(platformId, (atMs - windowMs).toString(), (atMs + windowMs).toString()),
+            null, null, "${LedgerDb.C_TIME} ASC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val ride = c.toRide()
+                if (ride.gross != gross && ride.net != net) continue
+                if (!PlaceNormalizer.samePlace(ride.fromPlace, fromPlace)) continue
+                if (!PlaceNormalizer.samePlace(ride.toPlace, toPlace)) continue
+                return ride
+            }
+        }
+        return null
+    }
+
     /** 그 영업일의 운행 — 기록 순서대로(이른 시간이 위, 늦은 시간이 아래). */
     fun ridesForDay(day: LocalDate): List<Ride> =
         db.query(

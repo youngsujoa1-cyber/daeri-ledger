@@ -14,6 +14,8 @@ class DaeriLedgerApp : Application() {
         applyThemeMode(AppSettings.get(this).themeMode)
         AdManager.initialize(this)
         migrateNetShownGrossOnce()
+        // v1.0.38 — 예전에 켜 둔 `배차되면 자동 입력` 을 한 번 끈다. 등록은 사용자가 `장부 등록` 으로 정한다
+        AppSettings.get(this).turnOffAutoEntryOnce()
     }
 
     /**
