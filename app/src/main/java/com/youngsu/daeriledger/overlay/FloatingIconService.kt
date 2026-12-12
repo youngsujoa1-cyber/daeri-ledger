@@ -313,6 +313,8 @@ class FloatingIconService : Service(), SeenCallBus.Listener {
 
     /** 지금 감시 중인(=스티커로 띄울) 앱들 — 이름 사전순 */    private fun selectedApps(): List<Pair<String, String>> {
         val pm = packageManager
+        // v1.1.4 — QUERY_ALL_PACKAGES 가 없어서, 돌려받는 목록은 매니페스트 `<queries>` 에 적은 앱뿐이다.
+        //  목록에 없는 앱은 스티커로 뜨지 않는다 (아이콘·실행 인텐트를 읽을 수 없으므로)
         return runCatching {
             pm.getInstalledApplications(0)
                 .asSequence()

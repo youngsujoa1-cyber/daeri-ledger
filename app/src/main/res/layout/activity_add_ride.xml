@@ -441,7 +441,7 @@
                 android:layout_marginTop="8dp"
                 android:background="?attr/selectableItemBackground"
                 android:paddingVertical="8dp"
-                android:text="▾ 상세 입력 (건당 보험료 · 운행 시간)"
+                android:text="▴ 상세 입력 접기"
                 android:textColor="@color/accent"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -451,7 +451,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:visibility="gone">
+                android:visibility="visible">
 
                 <LinearLayout
                     android:layout_width="match_parent"

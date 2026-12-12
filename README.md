@@ -210,8 +210,13 @@ JAVA_HOME=… GRADLE_USER_HOME=… ./gradlew bundleRelease --offline
 > 작업 환경 메모리가 작을 때(4GB 이하)는 R8 단계에서 Gradle 데몬이 죽을 수 있습니다.
 > 이때는 데몬 없이 워커 1개로 돌립니다. v1.0.32 는 아래 설정으로 성공했습니다(700m 는 `packageReleaseBundle` 에서 OOM):
 > `./gradlew bundleRelease --offline --no-daemon --max-workers=1 -Dorg.gradle.parallel=false -Dkotlin.compiler.execution.strategy=in-process -Dorg.gradle.jvmargs="-Xmx2300m -XX:MaxMetaspaceSize=512m"`
+>
+> **v1.1.4(2026-12-12)** 는 다른 빌드가 같이 돌아 여유 메모리가 적어 2GB·1.5GB 힙에서 데몬이 `SIGKILL`(OOM)됐고, 아래처럼 힙을 낮추고 GC·스레드를 줄이자 APK·AAB 모두 성공했습니다:
+> `./gradlew assembleRelease bundleRelease --offline -Dorg.gradle.jvmargs="-Xmx768m -XX:MaxMetaspaceSize=256m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC" -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=1`
+> (`ActiveProcessorCount=1` 이 R8 스레드 수를 줄여 메모리가 가장 많이 절약됩니다)
 
 ## 참고
+- **설치된 앱 조회 (v1.1.4)** — Google Play 정책상 `QUERY_ALL_PACKAGES`(설치된 앱 전체 조회)는 앱의 핵심 기능이 모든 앱을 찾는 경우에만 쓸 수 있어 권한을 없앴습니다. 대신 `AndroidManifest.xml` 의 `<queries>` 에 대리 콜 앱·내비·지도·카톡·음악 앱의 패키지를 `<package android:name="…" />` 로 하나씩 적었고, 시스템은 **그 목록에 있는 앱만** `getInstalledApplications()`·`getLaunchIntentForPackage()`·아이콘 조회에 돌려줍니다. 새 앱을 지원하려면 `<queries>` 에 한 줄을 더하면 됩니다(`app/src/test/.../auto/ManifestVisibilityTest.kt` 가 `CallPrograms.KNOWN` 누락을 잡습니다).
 - 콜밭 정보는 지역 특성과 기사님들의 지도 즐겨찾기를 정리한 참고 자료이며, 카카오T·로지 등 플랫폼의 실시간 콜 수량이 아닙니다.
 - 공용 제보 서버는 Firebase **Spark(무료)** `daeri-ledger-spots` · Firestore `spot_reports` 입니다. 인증 없는 공개 쓰기라 규칙이 형식·크기만 제한하며(수정·삭제 불가), 집계는 앱이 합니다. 개인정보는 `ANDROID_ID` 를 SHA-256 으로 돌린 32자 기기 해시만 씁니다.
 - 모든 기록은 기기 내부 SQLite에만 저장됩니다.

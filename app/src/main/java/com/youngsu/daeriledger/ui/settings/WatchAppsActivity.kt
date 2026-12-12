@@ -41,7 +41,11 @@ import com.youngsu.daeriledger.util.toast
  * ([EXTRA_ONBOARDING]). 그때는 아래에 `스티커 켜기 · N개` 단추가 생기고, 고른 앱이 하나라도 있으면
  * 단추 하나로 스티커가 켜지고 화면이 닫힌다 — 다시 설정으로 돌아가 한 번 더 누를 필요가 없다.
  *
- * 개인 테스트 APK 라서 `QUERY_ALL_PACKAGES` 로 설치된 앱 전체를 볼 수 있다.
+ * **v1.1.4 — 목록은 `AndroidManifest.xml` 의 `<queries>` 에 적은 앱만 보인다.**
+ * `QUERY_ALL_PACKAGES`(설치된 앱 전체 조회)를 Google Play 정책 때문에 없애서, 이제 시스템은
+ * 매니페스트에 이름을 적어 둔 앱만 `getInstalledApplications` 결과에 넣어 준다.
+ * 그래서 이 화면에는 대리 콜 앱과 내비·지도·카톡·음악처럼 운전 중에 스티커로 띄우는 앱만 나온다.
+ * 새 앱을 넣으려면 매니페스트 `<queries>` 에 `<package android:name="…" />` 한 줄을 더한다.
  */
 class WatchAppsActivity : AppCompatActivity() {
 
@@ -107,7 +111,7 @@ class WatchAppsActivity : AppCompatActivity() {
         binding.screenSubtitle.text = if (onboarding) {
             "띄울 앱을 고르고 아래 `스티커 켜기` 를 누르세요 · 콜 감지와 따로예요"
         } else {
-            "화면에 띄울 앱을 고르세요 · 콜 감지와 따로예요"
+            "띄울 앱을 고르세요 — 대리·내비·지도·카톡·음악 앱 · 콜 감지와 따로예요"
         }
         binding.onboardingButton.visibility = if (onboarding) View.VISIBLE else View.GONE
         binding.onboardingButton.setOnClickListener { finishOnboarding() }
@@ -139,6 +143,8 @@ class WatchAppsActivity : AppCompatActivity() {
 
     private fun loadInstalledApps(): List<InstalledApp> {
         val pm = packageManager
+        // v1.1.4 — QUERY_ALL_PACKAGES 없이도 `<queries>` 에 이름을 적은 앱은 여기 들어온다.
+        //  시스템은 매니페스트에 선언한 앱만 돌려주므로, 목록이 비어도 크래시 없이 빈 목록으로 둔다.
         val apps = runCatching {
             pm.getInstalledApplications(PackageManager.GET_META_DATA)
                 .asSequence()
@@ -218,8 +224,15 @@ class WatchAppsActivity : AppCompatActivity() {
             list.add(PickerRow(header = "스티커 앱 (${selected.size})"))
             if (selected.isEmpty()) list.add(PickerRow(header = "  아직 고른 앱이 없어요 — 아래에서 추가하세요"))
             selected.forEach { list.add(PickerRow(app = it, selected = true)) }
-            list.add(PickerRow(header = "전체 앱 목록"))
+            list.add(PickerRow(header = "고를 수 있는 앱"))
             others.forEach { list.add(PickerRow(app = it, selected = false)) }
+            if (others.isEmpty() && selected.isEmpty()) {
+                list.add(
+                    PickerRow(
+                        header = "  지금은 보이는 앱이 없어요 — 대리·내비 앱을 설치하면 여기에 나와요"
+                    )
+                )
+            }
             rows = list
             notifyDataSetChanged()
         }

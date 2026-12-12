@@ -54,13 +54,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.3 — 요금 0 가짜 콜 차단(로지 `PM 09: → AM 08:00 메시지 수신` 안내,
-        //  콜마너 오더 목록의 `0원` 카드), 법인 후불 0원은 잡은 콜 자리에서만 살림
+        // 대리장부 v1.1.4 — Play 심사용 권한 정리: `QUERY_ALL_PACKAGES` 를 없애고
+        //  `<queries>` 에 대리 콜·내비 앱을 이름으로 선언, 접근성 안내에 결제수단·기기 내 저장·동의 단추 보강
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 44
-        versionName = "1.1.3"
+        versionCode = 45
+        versionName = "1.1.4"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

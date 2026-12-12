@@ -712,7 +712,7 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         binding.settingsColumn.addView(button, lp)
     }
 
-    /** 설치돼 있고 실행할 수 있는 앱 — 패키지 이름과 이름 */
+    /** 설치돼 있고 실행할 수 있는 앱 — 패키지 이름과 이름 (매니페스트 `<queries>` 에 적은 앱만 돌아온다, v1.1.4) */
     private fun installedApps(): List<Pair<String, String>> {
         val pm = activity.packageManager
         return runCatching {

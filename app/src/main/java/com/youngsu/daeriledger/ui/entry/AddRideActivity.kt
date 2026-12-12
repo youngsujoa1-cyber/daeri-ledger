@@ -237,6 +237,10 @@ class AddRideActivity : AppCompatActivity() {
             updatePreview()
         })
         binding.advancedToggle.setOnClickListener { toggleAdvanced() }
+        // v1.1.4 — 상세 입력(건당 보험료 · 운행 시간)은 처음부터 펼쳐 둔다.
+        //  사용자 요청(2026-12-12): `"상세저기 펼쳐져잇게해줘안보여ㅎ"` — 운행 시간 칸이 바로 보이게.
+        //  접고 싶으면 `▴ 상세 입력 접기` 를 눌러 접는다.
+        toggleAdvanced(forceOpen = true)
         binding.currentLocationChip.setOnClickListener { useCurrentLocation() }
         trackLocationTargets()
     }

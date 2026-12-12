@@ -66,6 +66,7 @@ class TodayScreen(private val activity: MainActivity) : Screen {
         val settings = activity.settings
         if (settings.stickerAppsMigrated) return settings.stickerApps.size
         val pm = activity.packageManager
+        // v1.1.4 — QUERY_ALL_PACKAGES 를 없애서 돌아오는 목록은 매니페스트 `<queries>` 에 적은 앱뿐이다
         return runCatching {
             pm.getInstalledApplications(0).count { info ->
                 info.packageName != activity.packageName &&
