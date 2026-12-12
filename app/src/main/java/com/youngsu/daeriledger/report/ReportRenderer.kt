@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -312,8 +313,18 @@ object ReportRenderer {
         })
     }
 
-    /** 지도 배율 — 화면에 보이는 영역의 중심(정규 좌표)과 타일 줌 */
-    internal data class Fit(val zoom: Int, val centerX: Double, val centerY: Double)
+    /**
+     * 지도 배율 — 화면에 보이는 영역의 중심(정규 좌표)과 타일 줌.
+     *
+     * v1.1.2 부터 [RouteMapView][com.youngsu.daeriledger.ui.report.RouteMapView] 가 리포트·화면 크기가
+     * 바뀔 때 한 번만 계산해 두고([frameOf]) 매 프레임 그대로 넘긴다 — 확대·이동할 때마다
+     * 좌표 전체를 다시 훑지 않아도 된다.
+     */
+    data class Fit(val zoom: Int, val centerX: Double, val centerY: Double)
+
+    /** 리포트와 화면 크기로 지도 틀을 잡는다 — 매 프레임 같은 계산을 되풀이하지 않게 밖에서 한 번만 */
+    fun frameOf(report: DayReportCalc.Report, width: Float, height: Float): Fit =
+        fit(pointsOf(report), width, height)
 
     /** 좌표들이 지도 칸 안에 다 들어오는 줌·중심을 고른다 (테스트에서 직접 확인한다) */
     internal fun fit(points: List<GeoPoint>, w: Float, h: Float): Fit {
@@ -372,11 +383,13 @@ object ReportRenderer {
         height: Float,
         zoom: Float,
         panX: Float,
-        panY: Float
+        panY: Float,
+        frame: Fit? = null
     ): List<TileRef> {
+        if (width <= 0f || height <= 0f) return emptyList()
         val points = pointsOf(report)
-        if (points.isEmpty() || width <= 0f || height <= 0f) return emptyList()
-        val base = fit(points, width, height)
+        if (points.isEmpty()) return emptyList()
+        val base = frame ?: fit(points, width, height)
         val z = RouteMapMath.clampZoom(zoom)
         val tileZoom = RouteMapMath.tileZoom(base.zoom, z)
         val f = RouteMapMath.tileScale(base.zoom, z, tileZoom)
@@ -420,7 +433,8 @@ object ReportRenderer {
         tiles: TileSource,
         zoom: Float,
         panX: Float,
-        panY: Float
+        panY: Float,
+        frame: Fit? = null
     ) {
         val rect = RectF(0f, 0f, width, height)
         canvas.drawRect(rect, Paint().apply { color = MAP_BACKDROP })
@@ -437,7 +451,7 @@ object ReportRenderer {
             return
         }
 
-        val base = fit(points, width, height)
+        val base = frame ?: fit(points, width, height)
         val z = RouteMapMath.clampZoom(zoom)
         val tileZoom = RouteMapMath.tileZoom(base.zoom, z)
         val f = RouteMapMath.tileScale(base.zoom, z, tileZoom)
@@ -453,7 +467,8 @@ object ReportRenderer {
         val originY = centerY - height / 2.0 / f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val dst = RectF()
-        var hits = 0
+        val src = Rect()
+        var drawn = 0
         val x0 = floor(originX / 256.0).toInt()
         val x1 = floor((originX + width / f) / 256.0).toInt()
         val y0 = floor(originY / 256.0).toInt()
@@ -468,11 +483,22 @@ object ReportRenderer {
                 val bmp = tiles.tile(tileZoom, wrapped, ty)
                 if (bmp != null) {
                     canvas.drawBitmap(bmp, null, dst, paint)
-                    hits++
+                    drawn++
+                    continue
+                }
+                // v1.1.2 — 이 배율의 타일이 아직 없으면, 이미 받아 둔 상위 줌 타일에서 같은 자리를 잘라
+                //  확대해 그린다. 확대하는 순간 네트워크로 새 타일을 받는 1~2초 동안 지도가
+                //  까맣게 비던 문제(실기기 녹화 제보)를 막는다. 뭉개질 뿐 같은 지도다.
+                for (p in RouteMapMath.parentTiles(tileZoom, wrapped, ty)) {
+                    val parent = tiles.tile(p.z, p.x, p.y) ?: continue
+                    src.set(p.srcLeft, p.srcTop, p.srcLeft + p.srcSize, p.srcTop + p.srcSize)
+                    canvas.drawBitmap(parent, src, dst, paint)
+                    drawn++
+                    break
                 }
             }
         }
-        if (hits == 0) drawGrid(canvas, rect, s)
+        if (drawn == 0) drawGrid(canvas, rect, s)
 
         // ---- 경로선 — 확대해도 선이 묽지 않게 조금씩 두껍게
         val strokeBase = 9f * s * (1f + (z - RouteMapMath.MIN_ZOOM) * 0.18f)
@@ -567,8 +593,8 @@ object ReportRenderer {
             }
         }
 
-        // 출처 표기 (OSM 이용 정책)
-        if (hits > 0) {
+        // 출처 표기 (OSM 이용 정책) — 상위 타일을 잘라 그린 경우에도 지도는 OSM 이다
+        if (drawn > 0) {
             val credit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xCCFFFFFF.toInt()
                 textSize = 20f * s
@@ -582,6 +608,25 @@ object ReportRenderer {
             )
             canvas.drawText(label, width - 16f * s, height - 13f * s, credit)
         }
+    }
+
+    /**
+     * 리포트 계산이 끝나기 전, 동선 지도 자리를 **미리** 보여 준다 (v1.1.2).
+     *
+     * 예전에는 리포트가 나올 때까지 아무것도 그리지 않아 화면이 새까맣게 비어 있었다.
+     * 같은 어두운 바탕 + 격자를 깔고 한 줄만 적어, 기다리는 중인지 알 수 있게 한다.
+     */
+    fun drawRouteMapWaiting(canvas: Canvas, width: Float, height: Float, s: Float) {
+        val rect = RectF(0f, 0f, width, height)
+        canvas.drawRect(rect, Paint().apply { color = MAP_BACKDROP })
+        drawGrid(canvas, rect, s)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = TEXT_SUB
+            textSize = 26f * s
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("동선 지도를 준비하는 중…", rect.centerX(), rect.centerY(), paint)
     }
 
     /** 타일을 깔고 실제로 그린 장수를 돌려준다 */

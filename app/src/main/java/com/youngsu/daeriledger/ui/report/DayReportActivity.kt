@@ -19,6 +19,7 @@ import com.youngsu.daeriledger.report.OsmTileSource
 import com.youngsu.daeriledger.report.ReportExport
 import com.youngsu.daeriledger.report.ReportPlaceResolver
 import com.youngsu.daeriledger.report.ReportRenderer
+import com.youngsu.daeriledger.report.RouteMapStore
 import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.color
@@ -131,6 +132,9 @@ class DayReportActivity : AppCompatActivity() {
                 coordsOf = resolver::coordsOf,
                 pointOf = resolver::resolve
             )
+            // v1.1.2 — 지도 칸을 탭해 열리는 동선 지도가 이 리포트를 그대로 쓰게 남긴다.
+            //  (지도 화면에서 지명 변환을 다시 돌리지 않아 바로 뜨게)
+            RouteMapStore.put(targetDay, report)
             val rendered = runCatching {
                 ReportRenderer.render(report, ReportRenderer.BASE_WIDTH, OsmTileSource(applicationContext))
             }.getOrNull()

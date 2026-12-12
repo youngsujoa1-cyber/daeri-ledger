@@ -1,5 +1,6 @@
 package com.youngsu.daeriledger.report
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -25,6 +26,13 @@ object ReportExport {
     private const val FOLDER = "대리장부"
     private const val AUTHORITY_SUFFIX = ".fileprovider"
 
+    /** 공유 글에 함께 보내는 내려받기 주소 (v1.1.2) */
+    const val PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.youngsu.daeriledger"
+
+    /** 공유 글 — 리포트 한 줄 + 대리장부 내려받기 링크 (링크는 한 줄에 혼자 둔다: 카카오톡이 그대로 눌리게) */
+    fun shareText(day: LocalDate): String =
+        "${BizTime.dayTitle(day)} 하루 운행 리포트 — 대리장부\n$PLAY_STORE_URL"
+
     fun fileName(day: LocalDate): String = "대리장부-${BizTime.dayKey(day)}-운행리포트.png"
 
     /** 공유용 파일 — 캐시에 쓰고 FileProvider 주소를 돌려준다 */
@@ -41,11 +49,18 @@ object ReportExport {
 
     fun share(context: Context, bitmap: Bitmap, day: LocalDate): Boolean {
         val uri = cacheUri(context, bitmap, day) ?: return false
+        val text = shareText(day)
+        // 글과 이미지를 같이 넘긴다 — 이미지(intent)와 글(EXTRA_TEXT)을 둘 다 읽는 앱이 있어,
+        //  clipData 에도 두 가지를 함께 담아 앱 따라 글이 사라지지 않게 한다.
+        val clip = ClipData.newPlainText("대리장부 운행 리포트", text).apply {
+            addItem(ClipData.Item(uri))
+        }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "${BizTime.dayTitle(day)} 운행 리포트")
-            putExtra(Intent.EXTRA_TEXT, "${BizTime.dayTitle(day)} 하루 운행 리포트 — 대리장부")
+            putExtra(Intent.EXTRA_TEXT, text)
+            clipData = clip
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         return runCatching {

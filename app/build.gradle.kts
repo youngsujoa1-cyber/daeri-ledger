@@ -54,12 +54,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.1 — 하루 리포트 운행시간·팁·지출 표기, 운행 시간(분) 입력(DB v8), 스티커 첫 실행 안내
+        // 대리장부 v1.1.2 — 동선 지도 열림/확대가 빨라짐(계산된 리포트 재사용·상위 타일로 먼저 채우기),
+        //  공유 글에 대리장부 내려받기 링크
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 42
-        versionName = "1.1.1"
+        versionCode = 43
+        versionName = "1.1.2"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

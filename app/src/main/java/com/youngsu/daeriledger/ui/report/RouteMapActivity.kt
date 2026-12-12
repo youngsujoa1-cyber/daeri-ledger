@@ -13,6 +13,7 @@ import com.youngsu.daeriledger.databinding.ActivityRouteMapBinding
 import com.youngsu.daeriledger.report.DayReportCalc
 import com.youngsu.daeriledger.report.ReportPlaceResolver
 import com.youngsu.daeriledger.report.RouteMapMath
+import com.youngsu.daeriledger.report.RouteMapStore
 import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.util.BizTime
 import java.time.LocalDate
@@ -65,7 +66,14 @@ class RouteMapActivity : AppCompatActivity() {
             binding.zoomText.text = RouteMapMath.zoomLabel(zoom)
         }
 
-        load()
+        // v1.1.2 — 하루 리포트 화면이 방금 만든 리포트가 있으면 **계산 없이 바로** 지도를 띄운다.
+        //  (예전에는 여기서 지명→좌표 변환을 처음부터 다시 돌려 2초 넘게 새까만 화면이었다)
+        val ready = RouteMapStore.get(day)
+        if (ready != null) {
+            binding.routeMap.show(ready)
+        } else {
+            load()
+        }
     }
 
     override fun onDestroy() {
@@ -89,6 +97,8 @@ class RouteMapActivity : AppCompatActivity() {
             )
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
+                // next 에도 그대로 쓸 수 있게 남긴다 (다시 확대해 볼 때 바로 뜨게)
+                RouteMapStore.put(targetDay, report)
                 binding.routeMap.show(report)
             }
         }

@@ -25,6 +25,9 @@ object RouteMapMath {
     /** OSM 타일이 있는 가장 낮은 줌 */
     const val TILE_MIN_ZOOM = 2
 
+    /** 새 타일이 없을 때 대신 잘라 쓸 상위 줌 타일 단계 (v1.1.2) */
+    const val PARENT_LEVELS = 3
+
     fun clampZoom(zoom: Float): Float = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
 
     /**
@@ -51,4 +54,50 @@ object RouteMapMath {
 
     /** 화면에 보이는 배율을 `200%` 처럼 보여 준다 */
     fun zoomLabel(zoom: Float): String = "${(clampZoom(zoom) * 100).roundToInt()}%"
+
+    /**
+     * 아직 받지 못한 타일 한 칸을 **이미 받아 둔 상위(낮은) 줌 타일**로 대신 그릴 때 쓰는 자리 (v1.1.2).
+     *
+     * OSM 타일은 2배수로 겹쳐 있어서, `z+1` 의 한 칸은 `z` 의 한 칸을 1/2 로 줄인 넷 중 하나와 똑같다.
+     * 그래서 상위 타일 한 장에서 [srcSize] 크기의 정사각형([srcLeft], [srcTop])을 잘라 확대하면
+     * 새 타일을 받는 동안에도 지도가 까맣게 비지 않는다(살짝 뭉개질 뿐 같은 지도다).
+     */
+    data class ParentTile(
+        val z: Int,
+        val x: Int,
+        val y: Int,
+        val srcLeft: Int,
+        val srcTop: Int,
+        val srcSize: Int
+    )
+
+    /**
+     * [z]/[x]/[y] 타일이 아직 없을 때 대신 그릴 상위 줌 타일들 — **가까운 단계부터** 돌려준다.
+     *
+     * `x` 는 세계를 넘어가도 되게 감싸서 계산한다(지도의 왼쪽·오른쪽 끝). `y` 는 부른 쪽이
+     * 범위를 확인한다. 상위 줌이 [TILE_MIN_ZOOM] 아래로 내려가면 거기서 멈춘다.
+     */
+    fun parentTiles(z: Int, x: Int, y: Int, levels: Int = PARENT_LEVELS): List<ParentTile> {
+        val out = ArrayList<ParentTile>(levels.coerceAtLeast(0))
+        if (levels <= 0 || z <= TILE_MIN_ZOOM) return out
+        val n = 1 shl z
+        val wrapped = ((x % n) + n) % n
+        for (dz in 1..levels) {
+            val pz = z - dz
+            if (pz < TILE_MIN_ZOOM) break
+            val cell = 1 shl dz              // 상위 타일 한 장이 덮는 하위 타일 수
+            val srcSize = 256 shr dz         // 잘라 낼 정사각 크기(px)
+            out.add(
+                ParentTile(
+                    z = pz,
+                    x = wrapped shr dz,
+                    y = y shr dz,
+                    srcLeft = (wrapped and (cell - 1)) * srcSize,
+                    srcTop = (y and (cell - 1)) * srcSize,
+                    srcSize = srcSize
+                )
+            )
+        }
+        return out
+    }
 }

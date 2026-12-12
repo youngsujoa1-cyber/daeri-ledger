@@ -34,9 +34,6 @@ class OsmTileSource(context: Context) : TileSource {
 
     private val app = context.applicationContext
     private val dir = File(app.cacheDir, "report-tiles/v1")
-    private val mem = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
-    }
 
     @Volatile
     private var downloads = 0
@@ -55,6 +52,13 @@ class OsmTileSource(context: Context) : TileSource {
         if (++downloads % 40 == 0) pruneDisk()
         return fetched
     }
+
+    /**
+     * **이미 받아 둔 타일만** 바로 돌려준다 (v1.1.2) — 디스크도 네트워크도 건드리지 않아
+     * 화면(UI) 스레드에서 불러도 된다. 하루 리포트 화면이 받아 둔 타일을 동선 지도가
+     * 첫 프레임부터 그대로 쓰게 해, 화면이 열리자마자 지도가 깔린다.
+     */
+    fun peek(z: Int, x: Int, y: Int): Bitmap? = mem.get("$z/$x/$y")
 
     private fun fileOf(key: String): File {
         val parts = key.split('/')
@@ -125,6 +129,15 @@ class OsmTileSource(context: Context) : TileSource {
     companion object {
         private const val USER_AGENT = "DaeriLedger/1.1 (Android; com.youngsu.daeriledger)"
         private const val DISK_BUDGET = 24L * 1024 * 1024
+
+        /**
+         * 타일 메모리 캐시 — **앱 전체가 한 벌**을 같이 쓴다 (v1.1.2).
+         * 하루 리포트 화면과 동선 지도가 서로 다른 [OsmTileSource] 를 만들어도
+         * 한쪽이 받아 둔 타일을 다른 쪽이 다시 내려받거나 다시 디코딩하지 않는다. [LruCache] 는 그 자체로 동기화된다.
+         */
+        private val mem = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        }
 
         /** OSM 표준 타일 미러 — 앞에서부터 시도하고 실패하면 다음으로 */
         private val PROVIDERS = listOf(

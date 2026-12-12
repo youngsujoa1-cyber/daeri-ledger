@@ -1677,6 +1677,30 @@ fun main() {
     expect("지도: 2배에서는 500px 까지", rm.clampPan(900f, 1000f, 2f), 500f)
     expect("지도: 배율 표시", rm.zoomLabel(2.5f), "250%")
 
+    // v1.1.2 — 확대 중 새 타일이 없을 때 이미 받은 상위 줌 타일에서 같은 자리를 잘라 쓴다
+    val p1 = rm.parentTiles(13, 100, 50, 1)
+    expect("지도: 상위 타일 한 단계", p1.map { "${it.z}/${it.x}/${it.y}/${it.srcLeft},${it.srcTop},${it.srcSize}" }, listOf("12/50/25/0,0,128"))
+    expect(
+        "지도: 홀수 칸은 오른쪽 아래 반쪽",
+        rm.parentTiles(13, 101, 51, 1)[0].let { "${it.x}/${it.y}/${it.srcLeft},${it.srcTop}" },
+        "50/25/128,128"
+    )
+    val p3 = rm.parentTiles(13, 100, 50, 3)
+    expect("지도: 상위 타일 세 단계 줌", p3.map { it.z }, listOf(12, 11, 10))
+    expect("지도: 상위 타일 잘라 낼 크기", p3.map { it.srcSize }, listOf(128, 64, 32))
+    expect(
+        "지도: 잘라 낼 영역은 타일 안",
+        p3.all { it.srcLeft + it.srcSize <= 256 && it.srcTop + it.srcSize <= 256 },
+        true
+    )
+    val corner = listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1).map { (dx, dy) ->
+        rm.parentTiles(13, dx, dy, 1)[0].let { it.srcLeft to it.srcTop }
+    }
+    expect("지도: 네 칸이 서로 다른 자리", corner.toSet().size, 4)
+    expect("지도: 지도 끝은 감싼다", rm.parentTiles(13, -1, 10, 1)[0].let { "${it.x}/${it.srcLeft}" }, "4095/128")
+    expect("지도: 최저 줌에서는 상위 타일 없음", rm.parentTiles(rm.TILE_MIN_ZOOM, 0, 0).size, 0)
+    expect("지도: z3 에서는 z2 까지만", rm.parentTiles(3, 0, 0, 4).map { it.z }, listOf(2))
+
     // 어플 스티커 처음 켜기
     val ss = com.youngsu.daeriledger.ui.StickerSetup
     fun StickerSetupStep(onboarded: Boolean, stickerCount: Int) = ss.step(onboarded, stickerCount)
