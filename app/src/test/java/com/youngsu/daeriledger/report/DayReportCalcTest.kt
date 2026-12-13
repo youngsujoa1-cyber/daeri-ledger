@@ -16,8 +16,9 @@ import java.time.LocalTime
 /**
  * 하루 운행 리포트의 **숫자 규칙** — 사용자가 카드에서 보는 값이 기록과 맞는지.
  *
- * · 총 운행시간 = 첫 콜 → 마지막 콜
- * · 대기 = 콜 사이 20분 이상 빈 시간의 합
+ * · 총 운행시간 = 첫 콜 → 마지막 콜 (v1.1.5 부터는 화면에 적지 않는 내부 값)
+ * · 대기 = 콜 사이 20분 이상 빈 시간의 합 (내부 값)
+ * · 거리 = 손님 태운 구간(paidKm) + 콜 사이 공차 이동(emptyKm) — v1.1.5 카드의 한 줄
  * · 시간당 수입 = 실수익 ÷ 운행시간(최소 1시간)
  * · 어제 비교 = 총수입 기준, 오늘이면 '어제 같은 시각'까지만
  */
@@ -87,8 +88,6 @@ class DayReportCalcTest {
             )
         )
         assertEquals(21L + 75L, report.waitMinutes)
-        // 대기 + 콜에 매달린 시간 = 총 운행시간
-        assertEquals(report.spanMinutes, report.waitMinutes + report.driveMinutes)
         assertEquals(96L, report.waitMinutes)
     }
 
@@ -293,13 +292,9 @@ class DayReportCalcTest {
         )
         assertTrue(report.hasDurations)
         assertEquals(111L, report.recordedDriveMinutes)
-        assertEquals(111L, report.driveMinutes)
         // 첫 콜 19:00 → 마지막 콜 20:45 = 105분, 마지막 콜을 뺀 운행 81분 → 실제 대기 24분 (9 + 15)
         assertEquals(105L, report.spanMinutes)
         assertEquals(24L, report.waitMinutes)
-        assertNull(report.rows.first().waitLabel)
-        assertEquals("대기 9분", report.rows[1].waitLabel)
-        assertEquals("대기 15분", report.rows[2].waitLabel)
     }
 
     @Test
@@ -315,26 +310,11 @@ class DayReportCalcTest {
         assertFalse(report.hasDurations)
         assertEquals(0L, report.recordedDriveMinutes)
         assertEquals(125L, report.waitMinutes)
-        assertNull(report.rows[1].waitLabel)
         assertEquals("2시간 5분", BizTime.formatDuration(report.waitMinutes))
     }
 
     @Test
-    fun `표의 운행 칸은 적은 콜만 분으로 보여 주고 아니면 -`() {
-        val report = DayReportCalc.build(
-            day,
-            listOf(
-                ride(LocalTime.of(19, 5), 28_000, duration = 41),
-                ride(LocalTime.of(19, 50), 30_000)
-            )
-        )
-        assertEquals("41분", report.rows[0].driveLabel)
-        assertEquals("—", report.rows[1].driveLabel)
-        assertEquals(41L, report.recordedDriveMinutes)
-    }
-
-    @Test
-    fun `상단 요약 줄은 운행 시간이 없으면 대기를 빼고 운행활동으로 적는다`() {
+    fun `상단 요약 줄에는 대기·운행 시간을 적지 않고 거리와 시간당 수입만 적는다`() {
         val report = DayReportCalc.build(
             day,
             listOf(
@@ -343,22 +323,53 @@ class DayReportCalcTest {
             )
         )
         val line = report.statsLine()
-        assertTrue(line, line.contains("운행활동 2시간 5분"))
+        // 좌표가 없어 거리를 못 쟀으면 거리 칸도 빠진다
+        assertEquals(
+            "콜 2건  ·  시간당 " + String.format(java.util.Locale.KOREA, "%,d", report.hourlyNet) + "원",
+            line
+        )
         assertTrue(line, !line.contains("대기"))
+        assertTrue(line, !line.contains("운행"))
     }
 
     @Test
-    fun `운행 시간이 있으면 총 운행과 실제 대기를 따로 적는다`() {
+    fun `거리는 손님 태운 구간과 공차 이동을 나눠 센다`() {
+        // 사우동(성남) → 야탑동 · 율목동 → 복가좌동(서울) 두 콜
+        val points = mapOf(
+            "사우동" to GeoPoint(37.4520, 126.9900),
+            "야탑동" to GeoPoint(37.4113, 127.1280),
+            "율목동" to GeoPoint(37.4720, 126.9930),
+            "복가좌동" to GeoPoint(37.4890, 126.8890)
+        )
         val report = DayReportCalc.build(
             day,
             listOf(
-                ride(LocalTime.of(19, 5), 28_000, duration = 60),
-                ride(LocalTime.of(20, 30), 24_800, duration = 30)
-            )
+                ride(LocalTime.of(19, 5), 28_000, from = "사우동", to = "야탑동"),
+                ride(LocalTime.of(19, 56), 39_200, from = "율목동", to = "복가좌동")
+            ),
+            pointOf = { points[it] }
         )
-        val line = report.statsLine()
-        assertTrue(line, line.contains("총 운행 1시간 30분"))
-        assertTrue(line, line.contains("실제 대기 25분"))
+        val paid0 = PlacePick.distanceKm(37.4520, 126.9900, 37.4113, 127.1280)
+        val empty1 = PlacePick.distanceKm(37.4113, 127.1280, 37.4720, 126.9930)
+        val paid1 = PlacePick.distanceKm(37.4720, 126.9930, 37.4890, 126.8890)
+        assertEquals(0.0, report.rows[0].emptyKm, 0.001)
+        assertEquals(paid0, report.rows[0].paidKm, 0.001)
+        assertEquals(empty1, report.rows[1].emptyKm, 0.001)
+        assertEquals(paid1, report.rows[1].paidKm, 0.001)
+        assertEquals(paid0 + paid1, report.paidKm, 0.001)
+        assertEquals(empty1, report.emptyKm, 0.001)
+        assertEquals(paid0 + paid1 + empty1, report.totalKm, 0.001)
+        assertEquals("운행 ${DayReportCalc.kmText(paid0 + paid1)} · 공차 ${DayReportCalc.kmText(empty1)}", report.distanceLine())
+        assertTrue(report.statsLine().contains("총 " + DayReportCalc.kmText(report.totalKm)))
+        assertTrue("첫 콜은 공차 없음", report.rows[0].distanceLabel != null)
+    }
+
+    @Test
+    fun `좌표가 없으면 거리를 지어내지 않는다`() {
+        val report = DayReportCalc.build(day, listOf(ride(LocalTime.of(19, 5), 28_000)))
+        assertEquals(0.0, report.totalKm, 0.0)
+        assertNull(report.distanceLine())
+        assertNull(report.rows[0].distanceLabel)
     }
 
     @Test

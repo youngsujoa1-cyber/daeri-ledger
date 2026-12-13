@@ -5,6 +5,7 @@ import com.youngsu.daeriledger.data.MySpot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -70,5 +71,30 @@ class ReportPlaceResolverTest {
         repeat(5) {
             assertEquals(37.3222, resolver.resolve("수지구청역")!!.lat, 0.0001)
         }
+    }
+
+    @Test
+    fun `붙여 쓴 여주가남 은 내장 콜밭 주소로 여주 가남읍에 붙는다`() {
+        // 사용자 제보(2026-12-12): `여주가남 → 서초` 콜이 충청/전라 남부로 튀었다 (`"여주태평리였느레ㅎㅎ"`)
+        // 내장 콜밭 `태평버스정류소` 의 주소가 `경기 여주시 가남읍 태평로 … (가남읍 태평리)` 다 — 네트워크 없이 찾는다
+        val resolver = ReportPlaceResolver(context, emptyList())
+        val point = resolver.resolve("여주가남")
+        assertNotNull("여주가남 을 여주 가남읍으로 찾아야 한다", point)
+        // 여주시 가남읍 태평리 일대 (±0.05도 ≈ 5km)
+        assertEquals(37.2049, point!!.lat, 0.05)
+        assertEquals(127.5440, point.lng, 0.05)
+        // 서초(서울)에서 100km 안쪽 — 충청/전라 남부로 튀지 않았다
+        val km = PlacePick.distanceKm(point.lat, point.lng, 37.4837, 127.0324)
+        assertTrue("여주 가남읍은 서초에서 100km 안쪽 ($km)", km < 100.0)
+    }
+
+    @Test
+    fun `출발지는 내 위치 기준 - 첫 콜 지명이 기기 위치에서 가까운 후보로 풀린다`() {
+        // 기기 마지막 위치를 성남으로 알려 주면, 첫 콜 출발지 `가남` 의 후보 중 성남에서 먼 쪽은 버린다
+        val 성남 = GeoPoint(37.4200, 127.1260)
+        val resolver = ReportPlaceResolver(context, emptyList(), deviceFix = 성남)
+        val point = resolver.resolve("태평버스정류소")
+        assertNotNull(point)
+        assertTrue(PlacePick.distanceKm(point!!.lat, point.lng, 성남.lat, 성남.lng) < 100.0)
     }
 }

@@ -54,9 +54,6 @@ class AddRideActivity : AppCompatActivity() {
 
         /** `📍 현위치` 가 믿고 쓰는 마지막 좌표의 나이 — 이보다 오래됐으면 새로 잡는다 */
         private const val FRESH_FIX_MS = 3 * 60 * 1000L
-
-        /** 운행 시간 입력 상한(분) — 12시간. 실수로 큰 수를 넣어도 리포트가 망가지지 않게 */
-        private const val DURATION_MAX_MINUTES = 720
     }
 
     private lateinit var binding: ActivityAddRideBinding
@@ -237,9 +234,9 @@ class AddRideActivity : AppCompatActivity() {
             updatePreview()
         })
         binding.advancedToggle.setOnClickListener { toggleAdvanced() }
-        // v1.1.4 — 상세 입력(건당 보험료 · 운행 시간)은 처음부터 펼쳐 둔다.
-        //  사용자 요청(2026-12-12): `"상세저기 펼쳐져잇게해줘안보여ㅎ"` — 운행 시간 칸이 바로 보이게.
-        //  접고 싶으면 `▴ 상세 입력 접기` 를 눌러 접는다.
+        // v1.1.5 — 상세 입력(건당 보험료)은 처음부터 펼쳐 둔다.
+        //  사용자 요청(2026-12-12): `"상세저기 펼쳐져잇게해줘안보여ㅎ"` → 펼침 유지, 운행 시간 칸만 뺐다
+        //  (`"대리장부 대기나운행시간빼자"`). 접고 싶으면 `▴ 상세 입력 접기` 를 누른다.
         toggleAdvanced(forceOpen = true)
         binding.currentLocationChip.setOnClickListener { useCurrentLocation() }
         trackLocationTargets()
@@ -254,7 +251,7 @@ class AddRideActivity : AppCompatActivity() {
     private fun toggleAdvanced(forceOpen: Boolean? = null) {
         val open = forceOpen ?: (binding.advancedPanel.visibility != View.VISIBLE)
         binding.advancedPanel.visibility = if (open) View.VISIBLE else View.GONE
-        binding.advancedToggle.text = if (open) "▴ 상세 입력 접기" else "▾ 상세 입력 (건당 보험료 · 운행 시간)"
+        binding.advancedToggle.text = if (open) "▴ 상세 입력 접기" else "▾ 상세 입력 (건당 보험료)"
     }
 
     // ------------------------------------------------------------ 칩/표시
@@ -398,8 +395,7 @@ class AddRideActivity : AppCompatActivity() {
         )
         binding.insuranceInput.setText(perCallStored.toString())
         insuranceTouched = true
-        // v1.1.1 — 적어 둔 운행 시간(분)을 그대로 보여 준다 (0 이면 빈 칸)
-        binding.durationInput.setText(if (ride.durationMinutes > 0) ride.durationMinutes.toString() else "")
+        // v1.1.5 — 운행 시간 입력칸은 화면에서 뺐다. 적어 둔 값은 고칠 때도 그대로 살린다.
         // 출발·도착·특이사항은 항상 보이므로, 건당 보험료가 기본값과 다를 때만 상세를 편다.
         if (!perCallExempt && perCallStored != rule.perCall) {
             toggleAdvanced(forceOpen = true)
@@ -714,9 +710,8 @@ class AddRideActivity : AppCompatActivity() {
                 else -> false
             },
             createdAt = current?.createdAt ?: 0L,
-            // v1.1.1 — 운행 시간(분). 비우면 0(안 적은 기록)
-            durationMinutes = binding.durationInput.text.toString().trim().toIntOrNull()
-                ?.coerceIn(0, DURATION_MAX_MINUTES) ?: 0
+            // v1.1.5 — 운행 시간은 더 이상 적지 않는다. 옛 기록의 값은 고칠 때 그대로 둔다(백업 호환)
+            durationMinutes = current?.durationMinutes ?: 0
         )
         repo.saveRide(ride)
 
@@ -753,7 +748,6 @@ class AddRideActivity : AppCompatActivity() {
             binding.fromInput.setText("")
             binding.viaInput.setText("")
             binding.toInput.setText("")
-            binding.durationInput.setText("")
             if (!insuranceTouched || !Platforms.chargesPerCallInsurance(platformId)) applyDefaultInsurance()
             timeMillis = System.currentTimeMillis()
             renderTime()

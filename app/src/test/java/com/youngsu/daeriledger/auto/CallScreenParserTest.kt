@@ -3185,8 +3185,15 @@ class CallScreenParserTest {
     }
 
     // 실기기 `최근 읽은 콜 화면` 원문 (콜마너분할 · 2026-12-09 12:56:30 · 30줄)
+    //  ※ 장소 칸의 예약 날짜는 `오늘·어제`만 예약콜로 인정된다(`CallScreenParser.reservedOnOtherDay`) —
+    //    촬영일 고정 문자열(`12/11`)을 그대로 두면 그날이 지나는 순간 테스트가 깨지므로 어제·오늘로 만든다.
     @Test
     fun `v1_0_72 - 콜마너분할 현금35K 50K 콜 두 건을 최근 읽은 콜 원문에서 읽는다`() {
+        val today = java.time.LocalDate.now()
+        val yesterday = today.minusDays(1)
+        val weekdays = arrayOf("월", "화", "수", "목", "금", "토", "일")
+        fun stamp(day: java.time.LocalDate, mark: String) =
+            "%02d/%02d(%s)".format(day.monthValue, day.dayOfMonth, weekdays[day.dayOfWeek.value - 1]) + mark
         val screen = listOf(
             "위치 : 정자동 신한은행(신한PWM분당센터지점) 잔액 :", "28,500원",
             "위치 : 정자동 신한은행(신한PWM분당센터지점) 잔액 :", "28,500원",
@@ -3194,9 +3201,9 @@ class CallScreenParserTest {
             "거리", "요금", "시간", "출발지", "도착지", "예약콜",
             "최신", "5km", "일반 설정",
             "4.9", "현금35K", "야탑동맛고을공영주차장지하3층", "28분", "(금천구)금천시흥동벽산5단지",
-            "5.7", "현금50K", "12/11(금)10:00)11일10시출/신차/보정동381-1 .후퍼옵틱보정스타벅스점", "76분",
+            "5.7", "현금50K", stamp(yesterday, "10:00)11일10시출/신차/보정동381-1 .후퍼옵틱보정스타벅스점"), "76분",
             "(양주시)톨포]양주백석읍부흥로992. 마들창호",
-            "18", "현금50K", "12/10(목)09:00)10일9시출발/!]용인고림로22"
+            "18", "현금50K", stamp(today, "09:00)10일9시출발/!]용인고림로22")
         )
         val calls = CallScreenParser.parseAll(screen)
         assertEquals(
@@ -3255,10 +3262,16 @@ class CallScreenParserTest {
             CallScreenParser.parseAll(screen).none { it.status.isDriven }
         )
         // 예약 콜의 `12/11(금)10:00)` 처럼 장소 칸에 붙은 날짜는 그대로 읽는다
+        //  ※ 날짜는 `어제`로 만든다 — 오늘·어제가 아니면 예약콜로 보지 않는 규칙이 있어 고정 날짜는 하루만 유효하다
+        val yesterday = java.time.LocalDate.now().minusDays(1)
+        val weekdays = arrayOf("월", "화", "수", "목", "금", "토", "일")
+        val stamp = "%02d/%02d(%s)".format(
+            yesterday.monthValue, yesterday.dayOfMonth, weekdays[yesterday.dayOfWeek.value - 1]
+        )
         val reserved = CallScreenParser.parse(
             listOf(
                 "로지분할", "오더", "배차", "완료",
-                "=역북동명돈", "[2:53]12/11(금)10:00)11일10시출/남사읍완장리이편한세", "40"
+                "=역북동명돈", "[2:53]${stamp}10:00)11일10시출/남사읍완장리이편한세", "40"
             )
         )
         assertEquals("역북동명돈", reserved?.fromPlace)

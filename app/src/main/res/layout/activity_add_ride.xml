@@ -493,47 +493,6 @@
                         android:textSize="13sp" />
                 </LinearLayout>
 
-                <!-- 운행 시간(분) — 선택. 적으면 하루 리포트에 `운행 41분 · 대기 12분` 처럼 나뉘어 보인다 (v1.1.1) -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="운행 시간 (선택)"
-                        android:textColor="@color/text_primary"
-                        android:textSize="14sp" />
-
-                    <EditText
-                        android:id="@+id/durationInput"
-                        android:layout_width="110dp"
-                        android:layout_height="44dp"
-                        android:background="@drawable/bg_amount_field"
-                        android:fontFeatureSettings="tnum"
-                        android:gravity="end|center_vertical"
-                        android:hint="비우면 0"
-                        android:imeOptions="actionDone"
-                        android:importantForAutofill="no"
-                        android:inputType="number"
-                        android:maxLength="4"
-                        android:paddingHorizontal="12dp"
-                        android:textColor="@color/text_primary"
-                        android:textColorHint="@color/text_tertiary"
-                        android:textSize="15sp" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:text="분"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
             </LinearLayout>
 
             <!-- 실시간 순수익 미리보기 -->

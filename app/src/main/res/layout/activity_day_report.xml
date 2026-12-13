@@ -101,7 +101,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="18dp"
-        android:text="총수입 = 총매출 + 팁 · 운행 = 콜마다 적은 운행 시간 · 운행활동 = 첫 콜~마지막 콜 · 지도를 탭하면 크게 볼 수 있어요"
+        android:text="총수입 = 총매출 + 팁 · 실선 = 손님 태운 구간 · 점선 = 다음 콜까지 공차 이동 · 지도를 탭하면 크게 볼 수 있어요"
         android:textColor="@color/text_tertiary"
         android:textSize="11sp" />
 

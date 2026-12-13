@@ -103,6 +103,47 @@ object PlacePick {
         return near.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }
     }
 
+    /**
+     * 붙여 쓴 **`시·군 + 읍·면·동`** 을 앞 조각(시·군)·뒤 조각(읍·면·동)으로 나눈 것 (v1.1.5).
+     * 예) `여주가남` → `여주` + `가남` (사용자 제보: 여주 **가남읍 태평리** 콜이 충청/전라 남부로 튐)
+     */
+    data class RegionSplit(val head: String, val tail: String)
+
+    /** 읍·면·동·리·가 로 끝나는 꼬리인지 */
+    private fun endsWithArea(text: String): Boolean =
+        listOf("읍", "면", "동", "리", "가").any { text.endsWith(it) }
+
+    /**
+     * 띄어쓰기 없이 붙은 `시·군 + 읍·면·동` 을 나눠 본다 — **순수 계산**이라 테스트에서 그대로 확인한다.
+     *
+     * `여주가남`(4글자) → `여주` + `가남`, `수원영통` → `수원` + `영통`, `고양일산` → `고양` + `일산`.
+     * 앞 조각이 이미 읍·면·동으로 끝나면(`정자동먹자골목`) 나누지 않는다 — 동네 이름 하나일 수 있다.
+     */
+    fun regionSplits(name: String): List<RegionSplit> {
+        val text = squeeze(name)
+        if (text.length !in 4..8) return emptyList()
+        if (text.any { it.isDigit() }) return emptyList()
+        val out = ArrayList<RegionSplit>(2)
+        for (cut in 2..3) {
+            if (text.length - cut !in 2..4) continue
+            val head = text.substring(0, cut)
+            val tail = text.substring(cut)
+            if (endsWithArea(head)) continue
+            out.add(RegionSplit(head, tail))
+        }
+        return out
+    }
+
+    /**
+     * 나눈 조각으로 지도에 물어볼 이름들 — `여주 가남`, `여주 가남읍`, `여주 가남면`, `여주 가남동`.
+     * 뒤 조각이 이미 읍·면·동이면 붙여 쓴 하나만 만든다.
+     */
+    fun splitQueries(split: RegionSplit): List<String> {
+        val base = "${split.head} ${split.tail}"
+        if (endsWithArea(split.tail)) return listOf(base)
+        return listOf(base, "${split.head} ${split.tail}읍", "${split.head} ${split.tail}면", "${split.head} ${split.tail}동")
+    }
+
     /** `남사` → `남사읍` 처럼 접미사를 붙여 다시 찾을 이름 — 이미 붙어 있으면 null */
     fun withAreaSuffix(name: String): String? {
         val trimmed = name.trim()

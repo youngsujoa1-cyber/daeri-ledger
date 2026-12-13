@@ -3,6 +3,7 @@ package com.youngsu.daeriledger.ui.report
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -70,10 +71,23 @@ class RouteMapActivity : AppCompatActivity() {
         //  (예전에는 여기서 지명→좌표 변환을 처음부터 다시 돌려 2초 넘게 새까만 화면이었다)
         val ready = RouteMapStore.get(day)
         if (ready != null) {
-            binding.routeMap.show(ready)
+            show(ready)
         } else {
             load()
         }
+    }
+
+    /**
+     * 지도를 띄우고 아래 요약(콜 수 · 거리)을 채운다 — v1.1.5 부터 대기·운행 시간 대신 거리.
+     */
+    private fun show(report: DayReportCalc.Report) {
+        binding.routeMap.show(report)
+        val parts = ArrayList<String>(3)
+        parts.add("콜 ${report.calls}건")
+        report.distanceLine()?.let { parts.add(it) }
+        if (report.totalKm >= 0.05) parts.add("총 " + DayReportCalc.kmText(report.totalKm))
+        binding.summaryText.text = parts.joinToString(" · ")
+        binding.summaryText.visibility = if (report.isEmpty) View.GONE else View.VISIBLE
     }
 
     override fun onDestroy() {
@@ -99,7 +113,7 @@ class RouteMapActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 // next 에도 그대로 쓸 수 있게 남긴다 (다시 확대해 볼 때 바로 뜨게)
                 RouteMapStore.put(targetDay, report)
-                binding.routeMap.show(report)
+                show(report)
             }
         }
     }

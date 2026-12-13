@@ -1468,7 +1468,7 @@ fun main() {
     expect("리포트: 콜 수", dayReport.calls, 4)
     expect("리포트: 총 운행시간(분)", dayReport.spanMinutes, 110L)
     expect("리포트: 대기(20분 이상만)", dayReport.waitMinutes, 96L)
-    expect("리포트: 운행+대기=전체", dayReport.waitMinutes + dayReport.driveMinutes, dayReport.spanMinutes)
+    expect("리포트: 운행 시간이 없으면 대기=콜 사이 빈 시간", dayReport.waitMinutes, 96L)
     expect("리포트: 총매출", dayReport.gross, 132_000)
     expect("리포트: 시간당(실수익÷운행, 분 단위 반올림 없음)", dayReport.hourlyNet, (132_000 / (110.0 / 60.0)).toInt())
     expect("리포트: 첫 콜 대기 없음", dayReport.rows.first().waitMinutes, 0L)
@@ -1568,19 +1568,52 @@ fun main() {
     expect("리포트: 운행 시간 있음", timedReport.hasDurations, true)
     expect("리포트: 적은 운행 합계", timedReport.recordedDriveMinutes, 111L)
     expect("리포트: 실제 대기(9+15)", timedReport.waitMinutes, 24L)
-    expect("리포트: 둘째 줄 대기 표시", timedReport.rows[1].waitLabel, "대기 9분")
-    expect("리포트: 첫 줄 대기 없음", timedReport.rows.first().waitLabel, null)
-    expect("리포트: 운행 칸 41분", timedReport.rows.first().driveLabel, "41분")
-    expect("리포트: 안 적은 칸 —", DayReportCalc.build(rd, listOf(rideWith(LocalTime.of(19, 0), 28_000))).rows.first().driveLabel, "—")
-    expect("리포트: 요약 줄(적은 날)", timedReport.statsLine().contains("실제 대기 24분"), true)
+    expect("리포트: 요약 줄에 대기 없음", timedReport.statsLine().contains("대기"), false)
+    expect("리포트: 요약 줄에 운행 시간 없음", timedReport.statsLine().contains("운행"), false)
 
-    // 운행 시간이 하나도 없는 날 — 예전처럼 `대기` 를 겹쳐 적지 않는다
+    // v1.1.5 — 대기·운행 시간은 화면에서 빠지고 그 자리에 거리가 들어간다
     val legacyReport = DayReportCalc.build(
         rd,
         listOf(rideWith(LocalTime.of(19, 5), 28_000), rideWith(LocalTime.of(21, 10), 24_800))
     )
-    expect("리포트: 요약 줄(안 적은 날)", legacyReport.statsLine(), "콜 2건  ·  운행활동 2시간 5분  ·  시간당 " + String.format(java.util.Locale.KOREA, "%,d", legacyReport.hourlyNet) + "원")
+    expect("리포트: 요약 줄(좌표 없음)", legacyReport.statsLine(), "콜 2건  ·  시간당 " + String.format(java.util.Locale.KOREA, "%,d", legacyReport.hourlyNet) + "원")
     expect("리포트: 겹친 대기 문구 없음", legacyReport.statsLine().contains("대기"), false)
+
+    // 거리 — 손님 태운 구간 / 콜 사이 공차 이동
+    val distPoints = mapOf(
+        "사우동" to com.youngsu.daeriledger.report.GeoPoint(37.4520, 126.9900),
+        "야탑동" to com.youngsu.daeriledger.report.GeoPoint(37.4113, 127.1280),
+        "율목동" to com.youngsu.daeriledger.report.GeoPoint(37.4720, 126.9930),
+        "복가좌동" to com.youngsu.daeriledger.report.GeoPoint(37.4890, 126.8890)
+    )
+    val distReport = DayReportCalc.build(
+        rd,
+        listOf(
+            Ride(
+                businessDay = rd, timeMillis = BizTime.millisOf(rd, LocalTime.of(19, 5)),
+                platformId = "kakao", service = ServiceType.DAERI, payment = PaymentType.CASH,
+                gross = 28_000, feePercent = 20.0, feeAmount = 0, tip = 0, insuranceAmount = 0,
+                fromPlace = "사우동", toPlace = "야탑동"
+            ),
+            Ride(
+                businessDay = rd, timeMillis = BizTime.millisOf(rd, LocalTime.of(19, 56)),
+                platformId = "kakao", service = ServiceType.DAERI, payment = PaymentType.CASH,
+                gross = 39_200, feePercent = 20.0, feeAmount = 0, tip = 0, insuranceAmount = 0,
+                fromPlace = "율목동", toPlace = "복가좌동"
+            )
+        ),
+        pointOf = { distPoints[it] }
+    )
+    val paidKm = com.youngsu.daeriledger.report.PlacePick.distanceKm(37.4520, 126.9900, 37.4113, 127.1280) +
+        com.youngsu.daeriledger.report.PlacePick.distanceKm(37.4720, 126.9930, 37.4890, 126.8890)
+    val emptyKm = com.youngsu.daeriledger.report.PlacePick.distanceKm(37.4113, 127.1280, 37.4720, 126.9930)
+    expect("리포트: 첫 콜 공차 0", distReport.rows[0].emptyKm, 0.0)
+    expect("리포트: 둘째 콜 공차", distReport.rows[1].emptyKm.toInt(), emptyKm.toInt())
+    expect("리포트: 유료 구간 합", distReport.paidKm.toInt(), paidKm.toInt())
+    expect("리포트: 총 거리", distReport.totalKm.toInt(), (paidKm + emptyKm).toInt())
+    expect("리포트: 거리 줄", distReport.distanceLine()?.startsWith("운행 ") ?: false, true)
+    expect("리포트: 좌표 없으면 거리 없음", legacyReport.distanceLine(), null)
+    expect("리포트: 거리 표기", DayReportCalc.kmText(12.34), "12.3km")
 
     // 총수입 = 총매출 + 팁 (오늘 화면과 같은 기준), 팁은 행마다 따로
     val tipReport = DayReportCalc.build(
@@ -1650,6 +1683,21 @@ fun main() {
         null
     )
     expect("지명: 접미사 생략 변형", pp.nameVariants("원시"), listOf("원시", "원시동", "원시읍", "원시면"))
+    // v1.1.5 — 붙여 쓴 `시·군 + 읍·면·동` (사용자 제보: 여주가남 → 여주 가남읍)
+    expect("지명: 여주가남 나누기", pp.regionSplits("여주가남"), listOf(com.youngsu.daeriledger.report.PlacePick.RegionSplit("여주", "가남")))
+    expect(
+        "지명: 여주가남 찾을 이름",
+        pp.splitQueries(com.youngsu.daeriledger.report.PlacePick.RegionSplit("여주", "가남")),
+        listOf("여주 가남", "여주 가남읍", "여주 가남면", "여주 가남동")
+    )
+    expect("지명: 동 이름 하나는 안 나눈다", pp.regionSplits("사우동").size, 0)
+    val 여주가남읍 = PlacePickCandidate(37.2049, 127.5440)
+    val 전남가남 = PlacePickCandidate(34.7600, 126.9800)
+    expect(
+        "지명: 여주가남 은 가까운 가남읍",
+        pp.choose(listOf(전남가남, 여주가남읍), 37.4200, 127.1260, null, null, 40_000),
+        여주가남읍
+    )
     expect("지명: 접미사 있으면 원문", pp.nameVariants("성곡동"), listOf("성곡동"))
     expect("지명: 시군 붙이기", pp.qualified("용인시", "남사"), "용인시 남사")
     expect("지명: 거리(정자동→부천 중동 km)", pp.distanceKm(정자동.lat, 정자동.lng, 부천중동.lat, 부천중동.lng).toInt() in 30..40, true)

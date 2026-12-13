@@ -54,13 +54,14 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.4 — Play 심사용 권한 정리: `QUERY_ALL_PACKAGES` 를 없애고
-        //  `<queries>` 에 대리 콜·내비 앱을 이름으로 선언, 접근성 안내에 결제수단·기기 내 저장·동의 단추 보강
+        // 대리장부 v1.1.5 — 대기·운행 시간 UI/리포트 제거(사용자: `"대리장부 대기나운행시간빼자"`),
+        //  동선을 유료 운행(실선)·공차 이동(점선)·방향 화살표로 상세하게, 지도 확대·핀·라벨 축소,
+        //  지오코딩 보완(`여주가남` → 여주 가남읍, 출발은 내 위치·도착은 다음 콜 기준)
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 45
-        versionName = "1.1.4"
+        versionCode = 46
+        versionName = "1.1.5"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

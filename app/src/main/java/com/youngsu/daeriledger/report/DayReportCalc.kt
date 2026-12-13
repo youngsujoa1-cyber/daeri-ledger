@@ -19,11 +19,12 @@ data class GeoPoint(val lat: Double, val lng: Double)
  * (영업일 12/11 의 02:10 콜 = 12/11 02:10) 그냥 시각으로 정렬하면 자정을 넘긴 새벽 콜이 맨 앞으로 온다.
  * 낮 12시(cutoff)를 하루의 시작으로 옮겨 세고, 지도 마커 번호·표 순번이 이 순서를 따른다.
  *
- * ## 시간 계산 규칙 (사용자에게 카드에 그대로 보이는 값)
- * - **총 운행시간** = 콜마다 적어 둔 운행 시간(`durationMinutes`)의 합 — 적어 둔 콜이 있을 때
- *   (없는 예전 기록은 그날 **첫 콜 시각 → 마지막 콜 시각**을 `운행활동` 으로 부른다)
- * - **대기시간** = 운행 시간을 적은 콜들 사이의 **앞 콜이 끝난 뒤부터 다음 콜까지** 빈 시간의 합
- *   (콜에 쓴 시간을 빼고 남은 시간. 적어 둔 콜이 하나도 없을 때만 예전처럼 20분 이상 벌어진 구간의 합)
+ * ## 시간 계산 규칙 (내부 값 — v1.1.5 부터 리포트 화면에는 적지 않는다)
+ * 사용자가 2026-12-12 `"대리장부 대기나운행시간빼자"` 라고 해 **대기·운행 시간은 화면에서 뺐다**.
+ * 계산은 남겨 둔다(옛 기록·백업 호환, 테스트). 리포트는 대신 **거리(km)** 를 보여 준다 —
+ * 손님을 태운 구간([Row.paidKm])과 콜과 콜 사이 공차 이동([Row.emptyKm]).
+ * - **총 운행시간** = 콜마다 적어 둔 운행 시간(`durationMinutes`)의 합, 없으면 첫 콜 → 마지막 콜
+ * - **대기시간** = 앞 콜이 끝난 뒤부터 다음 콜까지 빈 시간의 합 (내부 값만)
  * - **시간당 수입** = 실수익 ÷ (첫 콜 → 마지막 콜, 최소 1시간)
  */
 object DayReportCalc {
@@ -57,31 +58,28 @@ object DayReportCalc {
          * 앞 콜에 운행 시간이 적혀 있을 때만 [waitComputed] 가 true 이고, 그때가 진짜 빈 시간이다.
          */
         val waitMinutes: Long,
-        /** 이 줄의 대기가 앞 콜의 운행 시간으로 계산된 실제 빈 시간인지 */
+        /** 이 줄의 대기가 앞 콜의 운행 시간으로 계산된 실제 빈 시간인지 (화면에는 안 적는다) */
         val waitComputed: Boolean = false,
         /** 지도에 그릴 색 — 번호마다 고정(같은 날 다시 열어도 같은 색) */
         val color: Int,
         val fromPoint: GeoPoint? = null,
         val toPoint: GeoPoint? = null,
-        val viaPoint: GeoPoint? = null
+        val viaPoint: GeoPoint? = null,
+        /** 손님을 태운 구간 거리(km) — 출발 → (경유) → 도착 (v1.1.5) */
+        val paidKm: Double = 0.0,
+        /** 직전 콜 도착지에서 이 콜 출발지까지 **공차 이동** 거리(km) — 첫 콜은 0 (v1.1.5) */
+        val emptyKm: Double = 0.0
     ) {
         /** 지도에 이 콜을 그릴 수 있는지 — 출발·도착 중 하나라도 좌표가 있으면 */
         val drawable: Boolean get() = fromPoint != null || toPoint != null
 
-        /** 표의 `운행` 칸 — 적어 둔 시간이 있으면 `41분`, 없으면 `—` */
-        val driveLabel: String
-            get() = if (durationMinutes > 0) BizTime.formatDuration(durationMinutes.toLong()) else "—"
-
-        /**
-         * 표 아래 보조 줄에 붙일 `· 대기 12분` — 앞 콜의 운행 시간으로 계산된 실제 빈 시간만.
-         * 운행 시간이 없는 예전 기록에서는 `null` 이라 시각만 깔끔히 보인다 (v1.1.1).
-         */
-        val waitLabel: String?
-            get() = if (waitComputed && waitMinutes > 0) "대기 " + BizTime.formatDuration(waitMinutes) else null
-
-        /** 금액 칸 아래에 붙일 `+팁 10,000` — 팁이 있는 콜만 (v1.1.1) */
+        /** 표의 금액 아래에 붙일 `+팁 10,000` — 팁이 있는 콜만 (v1.1.1) */
         val tipLabel: String?
             get() = if (tip > 0) "+팁 " + String.format(java.util.Locale.KOREA, "%,d", tip) else null
+
+        /** 표 보조 줄의 구간 거리 — `12.4km`, 좌표가 없으면 null */
+        val distanceLabel: String?
+            get() = if (paidKm >= 0.05) kmText(paidKm) else null
     }
 
     data class Report(
@@ -110,7 +108,11 @@ object DayReportCalc {
         /** 어제와의 차이(총수입 기준). 어제 기록이 없으면 null → 카드에 비교 줄을 그리지 않는다 */
         val deltaVsYesterday: Int?,
         /** 오늘이라 '같은 시각'까지 비교했는지 — 카드 문구가 달라진다 */
-        val comparedSameClock: Boolean
+        val comparedSameClock: Boolean,
+        /** 손님을 태운 구간 합계(km) — v1.1.5 */
+        val paidKm: Double = 0.0,
+        /** 콜과 콜 사이 공차 이동 합계(km) — v1.1.5 */
+        val emptyKm: Double = 0.0
     ) {
         val calls: Int get() = rows.size
         val isEmpty: Boolean get() = rows.isEmpty()
@@ -121,29 +123,27 @@ object DayReportCalc {
         /** 지출까지 뺀 순수익 — 오늘 화면의 `순수익 − 지출` 과 같은 값 */
         val takeHome: Int get() = net - expenses
 
-        /**
-         * 카드 위쪽에 보여 주는 **운행 시간** —
-         * 운행 시간을 적은 콜이 있으면 그 합계, 없으면 첫 콜~마지막 콜에서 대기를 뺀 시간.
-         */
-        val driveMinutes: Long
-            get() = if (hasDurations) recordedDriveMinutes else (spanMinutes - waitMinutes).coerceAtLeast(0L)
+        /** 하루 전체 거리(km) = 손님 태운 구간 + 공차 이동 — v1.1.5 */
+        val totalKm: Double get() = paidKm + emptyKm
 
         /**
-         * 카드의 한 줄 요약.
-         * - 운행 시간을 안 적은 날: `콜 6건 · 운행활동 6시간 55분 · 시간당 21,000원`
-         *   (예전처럼 `대기` 를 같이 적어 `운행 6시간 55분 · 대기 6시간 55분` 이 겹쳐 보이던 문구를 뺐다)
-         * - 적은 콜이 있는 날: `콜 6건 · 총 운행 4시간 12분 · 실제 대기 55분 · 시간당 21,000원`
+         * 카드 위쪽 한 줄 요약 — v1.1.5 부터 대기·운행 시간 대신 **거리**를 적는다.
+         * 예) `콜 6건  ·  총 58.2km  ·  시간당 21,000원` (좌표가 없어 거리를 못 재면 거리 칸을 뺀다)
          */
         fun statsLine(): String {
             val head = "콜 ${calls}건"
             val pay = "시간당 " + String.format(java.util.Locale.KOREA, "%,d", hourlyNet) + "원"
-            return if (hasDurations) {
-                "$head  ·  총 운행 ${BizTime.formatDuration(recordedDriveMinutes)}" +
-                    "  ·  실제 대기 ${BizTime.formatDuration(waitMinutes)}" +
-                    "  ·  $pay"
-            } else {
-                "$head  ·  운행활동 ${BizTime.formatDuration(spanMinutes)}  ·  $pay"
-            }
+            val distance = if (totalKm >= 0.05) "총 " + kmText(totalKm) else null
+            return listOfNotNull(head, distance, pay).joinToString("  ·  ")
+        }
+
+        /** 거리 내역 — `운행 46.1km · 공차 12.1km` (재 본 거리가 없으면 null) */
+        fun distanceLine(): String? {
+            if (totalKm < 0.05) return null
+            val parts = ArrayList<String>(2)
+            if (paidKm >= 0.05) parts.add("운행 " + kmText(paidKm))
+            if (emptyKm >= 0.05) parts.add("공차 " + kmText(emptyKm))
+            return parts.joinToString(" · ")
         }
 
         /**
@@ -199,8 +199,12 @@ object DayReportCalc {
         var legacyWaitTotal = 0L
         var recordedDrive = 0L
         var driveBeforeLast = 0L
+        var paidKmTotal = 0.0
+        var emptyKmTotal = 0.0
         val rows = ArrayList<Row>(sorted.size)
         var previousMinute = 0L
+        /** 직전 콜이 끝난 자리 — 다음 콜까지 공차 이동 거리를 잰다 (v1.1.5) */
+        var previousEnd: GeoPoint? = null
         sorted.forEachIndexed { index, ride ->
             val minute = shiftMinutes(ride.timeMillis, cutoffHour)
             val gap = if (index == 0) 0L else (minute - previousMinute).coerceAtLeast(0L)
@@ -218,6 +222,15 @@ object DayReportCalc {
                 ?: ride.viaPlace.takeIf { it.isNotBlank() }?.let(pointOf)
             val toPoint = coordsOf?.invoke(ride, Slot.TO)
                 ?: ride.toPlace.takeIf { it.isNotBlank() }?.let(pointOf)
+            // v1.1.5 — 거리: 손님 태운 구간(출발→경유→도착) 과 직전 콜 뒤 공차 이동
+            val paidKm = kmAlong(listOfNotNull(fromPoint, viaPoint, toPoint))
+            val emptyStart = fromPoint ?: viaPoint ?: toPoint
+            val emptyKm = if (previousEnd != null && emptyStart != null) {
+                PlacePick.distanceKm(previousEnd!!.lat, previousEnd!!.lng, emptyStart.lat, emptyStart.lng)
+            } else 0.0
+            paidKmTotal += paidKm
+            emptyKmTotal += emptyKm
+            previousEnd = toPoint ?: viaPoint ?: fromPoint
             rows.add(
                 Row(
                     number = index + 1,
@@ -237,7 +250,9 @@ object DayReportCalc {
                     color = palette[index % palette.size],
                     fromPoint = fromPoint,
                     toPoint = toPoint,
-                    viaPoint = viaPoint
+                    viaPoint = viaPoint,
+                    paidKm = paidKm,
+                    emptyKm = emptyKm
                 )
             )
             previousMinute = minute
@@ -284,9 +299,26 @@ object DayReportCalc {
             hasDurations = hasDurations,
             hourlyNet = hourlyNet.toInt(),
             deltaVsYesterday = delta,
-            comparedSameClock = compareUntilMillis != null
+            comparedSameClock = compareUntilMillis != null,
+            paidKm = paidKmTotal,
+            emptyKm = emptyKmTotal
         )
     }
+
+    /** 좌표들을 차례로 이은 거리(km) — 같은 점이면 0 */
+    private fun kmAlong(points: List<GeoPoint>): Double {
+        var sum = 0.0
+        for (i in 1 until points.size) {
+            val a = points[i - 1]
+            val b = points[i]
+            if (a.lat == b.lat && a.lng == b.lng) continue
+            sum += PlacePick.distanceKm(a.lat, a.lng, b.lat, b.lng)
+        }
+        return sum
+    }
+
+    /** 거리 표기 — `12.4km` (소수 첫째 자리) */
+    fun kmText(km: Double): String = String.format(java.util.Locale.KOREA, "%.1f", km) + "km"
 
     /**
      * 영업일 안에서의 '지난 분' — 낮 12시(cutoff)를 0분으로 두고 자정을 넘겨 이어 센다.

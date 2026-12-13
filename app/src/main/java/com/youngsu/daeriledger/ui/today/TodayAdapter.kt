@@ -217,9 +217,6 @@ class TodayAdapter(
             if (summary.rides > 0) {
                 pace.append("시간당 순수익 ${Money.won(summary.hourlyNet)}")
                 pace.append(" · 콜당 순수익 ${Money.won(summary.avgPerCall)}")
-                if (summary.spanMinutes > 0) {
-                    pace.append(" · 운행 ${BizTime.formatDuration(summary.spanMinutes)}")
-                }
             } else {
                 pace.append(if (offDay) "휴무일 · 일하지 않은 날" else "오늘 첫 콜을 기다리는 중")
             }

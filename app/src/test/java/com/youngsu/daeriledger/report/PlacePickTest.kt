@@ -168,6 +168,47 @@ class PlacePickTest {
     }
 
     @Test
+    fun `붙여 쓴 시군+읍면동 지명을 앞뒤로 나눈다`() {
+        // 사용자 제보(2026-12-12): `여주가남 → 서초` 콜의 여주가남 이 충청·전라 남부로 튀었다
+        assertEquals(
+            listOf(PlacePick.RegionSplit("여주", "가남")),
+            PlacePick.regionSplits("여주가남")
+        )
+        assertEquals(
+            listOf("여주 가남", "여주 가남읍", "여주 가남면", "여주 가남동"),
+            PlacePick.splitQueries(PlacePick.RegionSplit("여주", "가남"))
+        )
+        // 이미 읍·면·동 이름인 조각은 더 붙이지 않는다
+        assertEquals(
+            listOf("용인 남사읍"),
+            PlacePick.splitQueries(PlacePick.RegionSplit("용인", "남사읍"))
+        )
+        // 앞 조각이 이미 동이면(동네 이름 하나) 나누지 않는다 · 3글자 이하는 나누지 않는다
+        assertTrue(PlacePick.regionSplits("정자동먹자골목").none { it.head == "정자동" })
+        assertTrue(PlacePick.regionSplits("사우동").isEmpty())
+        assertTrue(PlacePick.regionSplits("가남읍").isEmpty())
+    }
+
+    @Test
+    fun `여주가남 후보 중 내 위치 가까운 가남읍을 고르고 남쪽 엉뚱한 후보는 버린다`() {
+        // 성남에서 출발한 날 — 여주 가남읍(약 55km)과 충남/전남 어딘가(200km+)
+        val 성남 = PlacePick.Candidate(37.4200, 127.1260)
+        val 여주가남읍 = PlacePick.Candidate(37.2049, 127.5440)
+        val 전남가남 = PlacePick.Candidate(34.7600, 126.9800)
+        val picked = PlacePick.choose(
+            candidates = listOf(전남가남, 여주가남읍),
+            refLat = 성남.lat,
+            refLng = 성남.lng,
+            hintLat = null,
+            hintLng = null,
+            fareWon = 40_000
+        )
+        assertEquals(여주가남읍, picked)
+        val km = PlacePick.distanceKm(성남.lat, 성남.lng, 여주가남읍.lat, 여주가남읍.lng)
+        assertTrue("여주 가남읍은 성남에서 100km 안쪽 ($km)", km < 100.0)
+    }
+
+    @Test
     fun `혼자 멀리 떨어진 좌표는 지도 배율에서 뺀다`() {
         val points = listOf(정자동, 부천중동, 용인중동, 경남남사)
         val core = PlacePick.coreIndices(points).map { points[it] }
