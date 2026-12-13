@@ -373,7 +373,7 @@ object PlaceNormalizer {
      * - `24ⓚ■\이의동 1379` → `이의동 1379` (앞의 요금·표 기호만 뗀다)
      */
     fun pinpointArea(place: String?): String {
-        val raw = place?.trim().orEmpty()
+        val raw = stripWaitMemo(place)
         if (raw.isEmpty()) return ""
         var value = clean(raw)
         value = BRACKET_TIME_TAG.replace(value, "").trim()
@@ -399,7 +399,8 @@ object PlaceNormalizer {
      * - 동네도 역도 못 찾으면(도로명·프로그램 이름) 기호·번지만 뗀 글자를 그대로 둔다 — 빈 칸을 만들지 않는다
      */
     fun shortArea(place: String?): String {
-        val raw = place?.trim().orEmpty()
+        // 사무실이 붙여 둔 대기·정산 메모(`32분대기-잠실`)는 지명이 아니다 — 떼고 지역 이름만 쓴다 (v1.1.7)
+        val raw = stripWaitMemo(place)
         if (raw.isEmpty()) return ""
         var value = clean(raw)
         value = BRACKET_TIME_TAG.replace(value, "").trim()
@@ -574,6 +575,71 @@ object PlaceNormalizer {
             .map { it.replace(" ", "") }
             .filter { it.isNotEmpty() }
         return parts.size >= 2 && parts.all { it in CALL_OPTION_WORDS }
+    }
+
+    // ============================================================ v1.1.7 — 대기·정산 메모 접두사
+    //
+    // 실기기 제보 2026-12-13 (캡처 `52736`, 로지): 16:46 에 잡은 `여주삼군 → 잠실` 콜을 19:26 에 다시 보니
+    // 사무실이 정산 금액을 고치고 도착지를 `32분대기-잠실...` 으로 바꿔 두었다. 대리장부는 그 줄을 **새 콜로**
+    // 읽어 장부에 한 건 더 넣었다 (사용자: `"이거안읽게해줘야지"`).
+    //
+    // `32분대기-` 는 지명이 아니라 사무실이 손님을 기다린 시간을 적어 둔 **메모**다 — 떼고 나면 앞서 잡은 콜과
+    // 같은 `잠실` 이다. 그래서 견주기 전에 이 메모를 떼고, 저장할 지역 이름에서도 뺀다.
+    // **메모가 붙은 칸에만** 적용되므로, 메모 없이 정상 배차된 같은 구간 콜은 지금까지처럼 따로 기록된다.
+
+    /**
+     * 장소 앞에 사무실이 붙여 둔 **대기 메모** — `32분대기-잠실` · `[30분대기]잠실` · `대기-잠실` · `32분-잠실` (v1.1.7).
+     *
+     * 떼고 남는 글자가 지명 꼴(글자 두 자 이상)일 때만 뗀다 — `20분대기` 처럼 메모만 있는 칸은 건드리지 않는다.
+     */
+    private val WAIT_MEMO_HEADS = listOf(
+        Regex("""^\s*[\[(（]?\s*\d{1,3}\s*분\s*대기\s*(?:\d{1,3}\s*분)?\s*[\])）]?\s*[-–—:：·,]?\s*(?=[가-힣A-Za-z])"""),
+        Regex("""^\s*[\[(（]?\s*대기\s*\d{1,3}\s*분\s*[\])）]?\s*[-–—:：·,]?\s*(?=[가-힣A-Za-z])"""),
+        Regex("""^\s*[\[(（]\s*대기\s*[\])）]\s*[-–—:：·,]?\s*(?=[가-힣A-Za-z])"""),
+        Regex("""^\s*대기\s*[-–—:：·,]\s*(?=[가-힣A-Za-z])"""),
+        Regex("""^\s*\d{1,3}\s*분\s*[-–—]\s*(?=[가-힣A-Za-z])""")
+    )
+
+    /** 장소 뒤에 붙은 대기 메모 — `잠실-32분대기` · `잠실(30분대기)` (v1.1.7) */
+    private val WAIT_MEMO_TAIL = Regex("""\s*[-–—:：·,]?\s*[\[(（]?\s*\d{1,3}\s*분\s*대기\s*[\])）]?\s*$""")
+
+    /**
+     * 장소 칸에 붙은 **대기·정산 메모를 떼어 낸다** (v1.1.7) — `32분대기-잠실...` → `잠실...`.
+     *
+     * 메모가 없으면 넣은 글자를 그대로 돌려준다 (앞뒤 공백만 정리).
+     */
+    fun stripWaitMemo(place: String?): String {
+        var value = place?.trim().orEmpty()
+        if (value.isEmpty()) return ""
+        var guard = 0
+        while (guard++ < 3) {
+            val head = WAIT_MEMO_HEADS.firstNotNullOfOrNull { it.find(value) } ?: break
+            val rest = value.substring(head.range.last + 1).trim()
+            if (rest.count { it.isLetter() } < 2) break
+            value = rest
+        }
+        WAIT_MEMO_TAIL.find(value)?.let { match ->
+            val rest = value.substring(0, match.range.first).trim()
+            if (rest.count { it.isLetter() } >= 2) value = rest
+        }
+        return value
+    }
+
+    /** 이 칸에 대기·정산 메모가 붙어 있는지 — 메모를 떼기 전과 후가 다르면 메모가 있다 (v1.1.7) */
+    fun hasWaitMemo(place: String?): Boolean {
+        val raw = place?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        return stripWaitMemo(raw) != raw
+    }
+
+    /**
+     * **한쪽에 대기·정산 메모가 붙은 같은 곳**인지 (v1.1.7) — 메모를 떼고 [samePlace] 로 견준다.
+     *
+     * 어느 쪽에도 메모가 없으면 `false` 다 — 메모 없는 정상 재운행을 같은 콜로 묶지 않는다.
+     */
+    fun sameWaitMemoPlace(a: String?, b: String?): Boolean {
+        if (!hasWaitMemo(a) && !hasWaitMemo(b)) return false
+        return samePlace(stripWaitMemo(a), stripWaitMemo(b))
     }
 
     /**

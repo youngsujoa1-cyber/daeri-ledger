@@ -1929,4 +1929,105 @@ class CallIntakeTest {
         assertEquals(PlaceNormalizer.shortArea("잠실"), ride.toPlace)
         assertEquals(95_000, ride.gross)
     }
+
+    // ============================================================ v1.1.7
+    // 실기기: 2026-12-13 16:46 → 19:26 — 사무실이 정산 금액과 도착지를 고쳐 둔 같은 콜이 다시 읽혔다
+
+    /** 16:46 에 잡은 `여주삼군 → 잠실엘스@동문129` 100,000원 콜 (제보 `52736` 첫째 카드) */
+    private fun rojiAssignedScreen() =
+        listOf("로지", "16:46", "여주삼군 → 잠실엘스@동문129", "100,000원", "후불", "배차완료")
+
+    /** 사무실이 정산하면서 도착지를 `32분대기-잠실...` 으로 고쳐 둔 화면 (19:26) */
+    private fun rojiSettledScreen() =
+        listOf("로지", "19:26", "여주삼군 → 32분대기-잠실...", "100,000원", "후불", "배차완료")
+
+    @Test
+    fun `v1_1_7 - 사무실이 정산 메모를 붙인 같은 로지 콜은 새 건으로 넣지 않는다`() {
+        val base = 1_767_000_000_000L
+        val first = intake.handleScreen(roji, rojiAssignedScreen(), now = base)
+        assertNotNull("16:46 콜을 놓쳤어요", first)
+        assertTrue(first!!.storedNew)
+        assertEquals(1, store.count())
+
+        // 2시간 40분 뒤 — 이미 2시간 상세 주소 창을 지났고 도착지 글자도 `32분대기-잠실...` 로 바뀌었다
+        val result = intake.handleScreen(roji, rojiSettledScreen(), now = base + 160 * 60_000L)
+        assertNotNull("19:26 화면을 통째로 놓쳤어요", result)
+        assertFalse("같은 콜이 새 줄로 또 쌓였어요", result!!.storedNew)
+        assertEquals("잡은 콜은 한 줄이어야 해요", 1, store.count())
+    }
+
+    @Test
+    fun `v1_1_7 - 장부에 이미 들어간 콜도 정산 메모로 다시 읽히면 새 건이 생기지 않는다`() {
+        val base = 1_767_000_000_000L
+        settings.autoEntryEnabled = true
+        val first = intake.handleScreen(roji, rojiAssignedScreen(), now = base)!!
+        assertNotNull("장부에 들어가지 않았어요", first.ride)
+        assertEquals(1, repo.counts().first)
+
+        val result = intake.handleScreen(roji, rojiSettledScreen(), now = base + 160 * 60_000L)!!
+        assertFalse("같은 콜이 새 줄로 또 쌓였어요", result.storedNew)
+        assertNull("같은 콜이 장부에 또 들어갔어요", result.ride)
+        assertEquals("운행 기록은 한 건이어야 해요", 1, repo.counts().first)
+        assertEquals(1, store.count())
+    }
+
+    @Test
+    fun `v1_1_7 - 메모 없이 같은 동네 다른 건물로 간 재운행은 그대로 기록한다`() {
+        val base = 1_767_000_000_000L
+        intake.handleScreen(roji, rojiAssignedScreen(), now = base)
+
+        // 세 시간 뒤 `잠실` 안의 다른 건물로 정식 배차받았다 — 대기·정산 메모가 없는 깨끗한 칸
+        val again = intake.handleScreen(
+            roji,
+            listOf("로지", "22:10", "여주삼군 → 잠실주공5단지", "100,000원", "후불", "배차완료"),
+            now = base + 204 * 60_000L
+        )
+        assertNotNull(again)
+        assertTrue("정상 재운행을 같은 콜로 묶었어요", again!!.storedNew)
+        assertEquals(2, store.count())
+    }
+
+    @Test
+    fun `v1_1_7 - 정산 메모는 24시간이 지나면 새 건으로 받는다`() {
+        val base = 1_767_000_000_000L
+        intake.handleScreen(roji, rojiAssignedScreen(), now = base)
+
+        // 다음 날 같은 시각 — 24시간 창을 넘기면 다른 운행으로 본다 (findDrivenTwin 과 같은 기준)
+        val nextDay = intake.handleScreen(roji, rojiSettledScreen(), now = base + 25 * 60 * 60_000L)
+        assertNotNull(nextDay)
+        assertTrue("24시간을 넘긴 콜을 같은 건으로 묶었어요", nextDay!!.storedNew)
+        assertEquals(2, store.count())
+    }
+
+    @Test
+    fun `v1_1_7 - 메모가 붙어도 다른 곳으로 간 콜은 새 건이다`() {
+        val base = 1_767_000_000_000L
+        intake.handleScreen(roji, rojiAssignedScreen(), now = base)
+
+        val other = intake.handleScreen(
+            roji,
+            listOf("로지", "19:26", "여주삼군 → 32분대기-삼성동", "100,000원", "후불", "배차완료"),
+            now = base + 160 * 60_000L
+        )
+        assertNotNull(other)
+        assertTrue("다른 도착지 콜을 같은 콜로 묶었어요", other!!.storedNew)
+        assertEquals(2, store.count())
+    }
+
+    @Test
+    fun `v1_1_7 - 다른 플랫폼의 같은 구간 콜은 메모가 붙어도 따로 기록한다`() {
+        val base = 1_767_000_000_000L
+        intake.handleScreen(roji, rojiAssignedScreen(), now = base)
+
+        val callmaner = "com.callmaner.driver"
+        val other = intake.handleScreen(
+            callmaner,
+            listOf("콜마너", "19:26", "여주삼군 → 32분대기-잠실...", "100,000원", "후불", "운행 중"),
+            now = base + 160 * 60_000L,
+            appLabel = "콜마너"
+        )
+        assertNotNull(other)
+        assertTrue("다른 플랫폼 콜을 같은 콜로 묶었어요", other!!.storedNew)
+        assertEquals(2, store.count())
+    }
 }

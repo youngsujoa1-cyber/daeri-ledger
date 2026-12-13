@@ -54,13 +54,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.6 — 로지 배차 상세의 콜 조건 칩(`퀵보드… → 법인후… → 정장필…`)이 구간으로 읽히던 것을 막고,
-        //  짧은 사이 같은 플랫폼·같은 금액의 콜이 콜 조건 낱말 구간으로 먼저 들어갔으면 제대로 읽힌 구간으로 고친다 (2026-12-13 95,000원 중복)
+        // 대리장부 v1.1.7 — 사무실이 정산 금액·메모를 고친 콜(`32분대기-잠실...`)이 다시 읽혀 장부에 한 건 더 들어가던 것을 막는다.
+        //  대기·정산 메모를 떼고 견주어 24시간 안의 같은 콜은 새 건으로 넣지 않는다 (2026-12-13 16:46·19:26 로지)
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 47
-        versionName = "1.1.6"
+        versionCode = 48
+        versionName = "1.1.7"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

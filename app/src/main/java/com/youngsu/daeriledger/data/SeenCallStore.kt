@@ -145,6 +145,23 @@ class SeenCallStore(context: Context) {
         const val SUSPECT_ROUTE_WINDOW_MS = 5 * 60_000L
 
         /**
+         * **사무실에서 정산 금액·메모를 고친 콜이 다시 읽혔을 때** 한 줄로 묶는 시간 창 (24시간, v1.1.7).
+         *
+         * 실기기 제보(2026-12-13 19:26 `52736`, 로지): 16:46 에 잡은 `여주삼군 → 잠실` 콜을 사무실이
+         * 정산(`100,000원`)하면서 도착지를 `32분대기-잠실...` 으로 고쳐 두었고, 2시간 40분 뒤 화면을 다시 보니
+         * 대리장부가 그 줄을 **새 콜로 읽어** 장부에 한 건 더 넣었다 (사용자: `"이거안읽게해줘야지"`).
+         *
+         * 그때는 이미 2시간([DETAIL_WINDOW_MS])이 지나 동/상세 주소 규칙이 모두 빗나가고, 도착지 글자가
+         * `32분대기-잠실...` 로 바뀌어 상세 주소도 달라진다. 그래서 **대기·정산 메모가 붙은 칸**을 만나면
+         * [PlaceNormalizer.stripWaitMemo] 로 메모를 떼고 견주어, 하루 안의 같은 콜은 새 건으로 넣지 않는다
+         * ([findSettlementMemoTwin]).
+         *
+         * **메모가 붙은 칸에서만** 쓰는 규칙이다 — 메모 없이 같은 구간을 정식으로 다시 배차받은 재운행은
+         * 지금까지처럼 따로 기록된다 (사용자: `"24시간으로해줘"`).
+         */
+        const val MEMO_RECALL_WINDOW_MS = 24 * 60 * 60_000L
+
+        /**
          * `떴던 콜` 목록에 남기는 최대 건수 — 넘치면 오래된 것부터 지운다 (기기 저장 공간 보호).
          * v1.0.46: 25 → **v1.0.71: 40** (사용자: `"떳던콜보관도 40개정도가자"` — 놓친 콜을 더 오래 본다)
          */
@@ -385,6 +402,11 @@ class SeenCallStore(context: Context) {
         if (newStatus.isDriven) {
             findSuspectRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now)?.let { return it }
         }
+        // 0-2. **사무실 정산·메모 수정으로 같은 콜이 다시 떴다** (v1.1.7) — 도착지에 `32분대기-` 같은
+        //   메모가 붙어 구간 글자가 달라져도 하루 안의 같은 콜이다
+        if (newStatus.isDriven) {
+            findSettlementMemoTwin(programId, fromPlace, viaPlace, toPlace, now)?.let { return it }
+        }
         // 5. 잡은 콜을 다시 읽었다 — 장부에 이미 넣었어도 24시간 안의 같은 콜이면 새 줄을 만들지 않는다
         if (newStatus.isDriven) {
             // 5-0. 출발지가 이름표 글자(`지사명`·`기사명`)이거나 비어 있다 (v1.0.58) —
@@ -482,6 +504,83 @@ class SeenCallStore(context: Context) {
         fromPlace.isBlank() || toPlace.isBlank() ||
             isLabelPlace(fromPlace) || isLabelPlace(toPlace) ||
             PlaceNormalizer.isCallOptionOnly(fromPlace) || PlaceNormalizer.isCallOptionOnly(toPlace)
+
+    /**
+     * **사무실 정산·메모 수정으로 같은 콜이 다시 떴는지** — [MEMO_RECALL_WINDOW_MS] 안 (v1.1.7).
+     *
+     * 실기기 제보(2026-12-13 16:46·19:26 `52736`, 로지): `여주삼군 → 잠실` 100,000원 콜을 잡은 2시간 40분 뒤,
+     * 사무실이 정산하면서 도착지를 `32분대기-잠실...` 으로 고쳐 두었고 화면을 다시 보니 같은 콜이
+     * `여주삼군 → 32분대기-잠실...` 로 한 건 더 장부에 들어갔다.
+     *
+     * 합치는 조건:
+     * - [MEMO_RECALL_WINDOW_MS](24시간) 안 · 같은 프로그램 · **잡은 콜**
+     * - 출발지·도착지 가운데 **한쪽에라도 대기·정산 메모(`32분대기-`)가 붙어 있다**
+     *   ([PlaceNormalizer.hasWaitMemo]) — 이 메모가 "사무실이 손댄 같은 콜"의 증거다
+     * - 메모를 떼고 견주면 같은 곳 ([PlaceNormalizer.sameWaitMemoPlace]) — `32분대기-잠실...` → `잠실`
+     *
+     * 메모가 한쪽에도 없는 콜은 이 규칙을 쓰지 않는다 — 같은 구간을 실제로 두 번 정식 배차받아 운행한
+     * 경우(재운행)를 막지 않기 위해서다. 그때는 지금까지의 [findDrivenTwin]·[findSameDestinationTwin] 규칙이 맡는다.
+     *
+     * 돌려주는 줄은 **메모를 뗀 지명**으로 바꿔 준다 — 저장된 줄에 메모가 붙어 있었다면 [CallIntake] 가
+     * 그 줄과 이미 들어간 장부 기록의 지명도 `잠실` 로 고칩니다.
+     */
+    private fun findSettlementMemoTwin(
+        programId: String,
+        fromPlace: String,
+        viaPlace: String,
+        toPlace: String,
+        now: Long
+    ): SeenCall? {
+        if (fromPlace.isBlank() || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ?",
+            arrayOf((now - MEMO_RECALL_WINDOW_MS).toString(), programId),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                val memo = PlaceNormalizer.hasWaitMemo(call.fromPlace) ||
+                    PlaceNormalizer.hasWaitMemo(call.toPlace) ||
+                    PlaceNormalizer.hasWaitMemo(fromPlace) || PlaceNormalizer.hasWaitMemo(toPlace)
+                if (!memo) continue
+                if (!samePlaceWithMemo(call.fromPlace, fromPlace)) continue
+                if (!samePlaceWithMemo(call.toPlace, toPlace)) continue
+                return call.copy(
+                    fromPlace = resolvedMemoPlace(call.fromPlace, fromPlace),
+                    viaPlace = call.viaPlace.ifBlank { viaPlace },
+                    toPlace = resolvedMemoPlace(call.toPlace, toPlace)
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * 메모가 붙은 칸은 떼고 [PlaceNormalizer.samePlace] 로, 메모가 없으면 상세 주소로 견준다 (v1.1.7).
+     * `32분대기-잠실...` 은 메모를 떼면 `잠실...` 이 되어 앞서 잡은 `잠실엘스@동문129` 와 같은 곳이다.
+     */
+    private fun samePlaceWithMemo(stored: String, incoming: String): Boolean {
+        if (stored.isBlank() || incoming.isBlank()) return false
+        if (PlaceNormalizer.hasWaitMemo(stored) || PlaceNormalizer.hasWaitMemo(incoming)) {
+            return PlaceNormalizer.sameWaitMemoPlace(stored, incoming)
+        }
+        return PlaceNormalizer.sameDetailPlace(stored, incoming) || PlaceNormalizer.samePlace(stored, incoming)
+    }
+
+    /**
+     * 사무실이 붙인 메모를 **저장하지 않을 지명** — 메모가 붙지 않은 쪽 글자를 쓰고, 붙어 있으면 떼어 낸다 (v1.1.7).
+     * 이미 저장된 줄에만 메모가 붙어 있었다면 이번에 읽힌 깨끗한 글자로 고친다.
+     */
+    private fun resolvedMemoPlace(stored: String, incoming: String): String {
+        val base = if (PlaceNormalizer.hasWaitMemo(stored) && !PlaceNormalizer.hasWaitMemo(incoming)) {
+            incoming
+        } else {
+            stored
+        }
+        return PlaceNormalizer.stripWaitMemo(base).ifBlank { base }
+    }
 
     /**
      * **출발지로 쓰이면 안 되는 이름표 글자** (v1.0.58) — 실기기 캡처 `51000`.

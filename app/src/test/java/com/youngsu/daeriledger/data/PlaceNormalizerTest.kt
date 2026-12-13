@@ -349,4 +349,51 @@ class PlaceNormalizerTest {
         assertFalse(PlaceNormalizer.hasViaBadge("석촌동 → 안산원시동 65,000원"))
         assertFalse(PlaceNormalizer.hasViaBadge("경기 광주시 신현동 504-13"))
     }
+
+    // 실기기 제보(2026-12-13 16:46·19:26, 로지) — 사무실이 정산하면서 도착지를 `32분대기-잠실...` 으로
+    // 고쳐 두었고, 대리장부가 그 줄을 새 콜로 읽어 장부에 한 건 더 넣었다.
+
+    @Test
+    fun `v1_1_7 - 도착지 앞에 붙은 대기·정산 메모를 떼고 지명만 남긴다`() {
+        assertEquals("잠실...", PlaceNormalizer.stripWaitMemo("32분대기-잠실..."))
+        assertEquals("잠실", PlaceNormalizer.shortArea("32분대기-잠실..."))
+        assertEquals("잠실", PlaceNormalizer.stripWaitMemo("대기-잠실"))
+        assertEquals("잠실", PlaceNormalizer.stripWaitMemo("32분-잠실"))
+        assertEquals("잠실", PlaceNormalizer.stripWaitMemo("[30분대기]잠실"))
+        assertEquals("잠실", PlaceNormalizer.stripWaitMemo("(대기)잠실"))
+        assertEquals("잠실", PlaceNormalizer.stripWaitMemo("대기32분-잠실"))
+        // 꼬리에 붙은 메모도 뗀다
+        assertEquals("잠실", PlaceNormalizer.stripWaitMemo("잠실-32분대기"))
+        assertEquals("잠실", PlaceNormalizer.stripWaitMemo("잠실(30분대기)"))
+    }
+
+    @Test
+    fun `v1_1_7 - 메모가 붙은 칸만 알아본다 - 메모 없는 지명은 그대로 둔다`() {
+        assertTrue(PlaceNormalizer.hasWaitMemo("32분대기-잠실..."))
+        assertTrue(PlaceNormalizer.hasWaitMemo("대기-잠실"))
+        assertFalse(PlaceNormalizer.hasWaitMemo("잠실"))
+        assertFalse(PlaceNormalizer.hasWaitMemo("잠실엘스@동문129"))
+        assertFalse(PlaceNormalizer.hasWaitMemo("여주삼군"))
+        // 지명 안에 `대기`·`분` 이 들어 있어도 메모 꼴이 아니면 건드리지 않는다
+        assertFalse(PlaceNormalizer.hasWaitMemo("대기동"))
+        assertFalse(PlaceNormalizer.hasWaitMemo("지묘동/50대기사님"))
+        // 메모만 있는 칸은 지명이 아니다 — 비우지 않고 그대로 둔다
+        assertEquals("20분대기", PlaceNormalizer.stripWaitMemo("20분대기"))
+        // 메모가 없는 글자는 앞뒤 공백만 정리해 그대로 돌려준다
+        assertEquals("경기 광주시 신현동 504-13", PlaceNormalizer.stripWaitMemo(" 경기 광주시 신현동 504-13 "))
+    }
+
+    @Test
+    fun `v1_1_7 - 메모를 떼면 앞서 잡은 콜과 같은 곳이다`() {
+        assertTrue(PlaceNormalizer.sameWaitMemoPlace("잠실엘스@동문129", "32분대기-잠실..."))
+        assertTrue(PlaceNormalizer.sameWaitMemoPlace("32분대기-잠실...", "잠실엘스@동문129"))
+        assertEquals(
+            "잠실",
+            PlaceNormalizer.stripWaitMemo("32분대기-잠실...").let { PlaceNormalizer.shortArea(it) }
+        )
+        // 메모가 어느 쪽에도 없으면 같은 콜로 보지 않는다 — 메모 없는 정상 재운행을 막지 않는다
+        assertFalse(PlaceNormalizer.sameWaitMemoPlace("잠실엘스@동문129", "잠실엘스@동문129"))
+        // 메모를 떼도 다른 곳이면 다른 콜이다
+        assertFalse(PlaceNormalizer.sameWaitMemoPlace("32분대기-잠실...", "삼성동"))
+    }
 }

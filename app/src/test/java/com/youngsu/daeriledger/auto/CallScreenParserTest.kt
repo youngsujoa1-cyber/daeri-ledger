@@ -3612,8 +3612,20 @@ class CallScreenParserTest {
         assertEquals(95_000, call.amount)
     }
 
-    /** 콜마너 상세 화면의 요금을 0원으로 바꾼 사본 — 법인 후불 `0원` 콜 재현 */
-    private fun List<String>.replaceAmountWithZero(): List<String> = map { line ->
+    @Test
+    fun `v1_1_7 - 사무실이 정산하며 메모를 붙인 도착지도 도착지 칸으로 읽는다`() {
+        // 실기기 제보 2026-12-13 19:26 (캡처 `52736` 3번째 카드) — 사무실이 정산 금액과 도착지를 고쳐 두었다.
+        // 파서는 그 글자를 그대로 도착지로 읽는다 — 같은 콜인지는 중복 판정(`PlaceNormalizer.stripWaitMemo`)이 가른다
+        val screen = listOf("로지", "19:26", "여주삼군 → 32분대기-잠실...", "100,000원", "후불", "배차완료")
+        val call = CallScreenParser.parse(screen)
+        assertNotNull("정산 메모가 붙은 콜을 통째로 놓쳤어요", call)
+        assertEquals("여주삼군", call!!.fromPlace)
+        assertEquals("32분대기-잠실...", call.toPlace)
+        assertEquals(100_000, call.amount)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+    }
+
+    /** 콜마너 상세 화면의 요금을 0원으로 바꾼 사본 — 법인 후불 `0원` 콜 재현 */    private fun List<String>.replaceAmountWithZero(): List<String> = map { line ->
         when {
             line.startsWith("40,000원") -> "0원"
             line.startsWith("합계") -> "합계 : 0원"
