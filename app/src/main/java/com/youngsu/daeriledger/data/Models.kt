@@ -205,6 +205,21 @@ data class Ride(
             .joinToString(" → ")
 }
 
+/**
+ * 자동 콜카드가 화면에서 읽은 **원문 지명** (v1.1.8).
+ *
+ * 장부(`Ride`)에는 사용자 지시(`"지역만 짧게 등록하자"`, 2026-12-02)대로 `화정동` 처럼 짧은 지역명만 들어간다.
+ * 그런데 `화정동` 은 고양시 덕양구에도, 안산시 단원구에도 있어 짧은 글자만으로는 어느 곳인지 가릴 수 없다.
+ * 다행히 **자동 콜카드가 읽은 화면 글자**에는 `경기 고양 덕양구 화정동` 이 그대로 남아 있어
+ * ([com.youngsu.daeriledger.data.SeenCall]), 리포트 지도는 그 원문으로 자리를 찾는다
+ * ([com.youngsu.daeriledger.report.ReportPlaceResolver]).
+ */
+data class RideCallPlaces(
+    val from: String = "",
+    val via: String = "",
+    val to: String = ""
+)
+
 data class Expense(
     val id: Long = 0L,
     val businessDay: LocalDate,

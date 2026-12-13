@@ -2,6 +2,10 @@ package com.youngsu.daeriledger.report
 
 import androidx.test.core.app.ApplicationProvider
 import com.youngsu.daeriledger.data.MySpot
+import com.youngsu.daeriledger.data.PaymentType
+import com.youngsu.daeriledger.data.Ride
+import com.youngsu.daeriledger.data.RideCallPlaces
+import com.youngsu.daeriledger.data.ServiceType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -10,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 
 /**
  * 지명 → 좌표 — **추가 비용 없이** 앱이 이미 가진 자료만 쓰는지 확인한다.
@@ -96,5 +101,108 @@ class ReportPlaceResolverTest {
         val point = resolver.resolve("태평버스정류소")
         assertNotNull(point)
         assertTrue(PlacePick.distanceKm(point!!.lat, point.lng, 성남.lat, 성남.lng) < 100.0)
+    }
+
+    // ============================================================ v1.1.8
+    // 실기기 제보(2026-12-14 04:26) — `청담동 → 화정동`(카카오T 카드에 `경기 고양 덕양구 화정동`) 콜이
+    // **안산 화정동**에 찍혔다 (`"여기화정이 고양시화정이거든"`). 콜카드 원문에는 시·구가 남아 있다.
+
+    /** 경기 고양시 덕양구 화정동 (사용자가 말한 자리) */
+    private val goyang = 37.6350 to 126.8330
+
+    /** 경기 안산시 단원구 화정동 316-2 — callspots.tsv 163번 줄 (가로채 오던 자리) */
+    private val ansan = 37.349303 to 126.820937
+
+    /** 청담동 — 이 콜의 출발지 */
+    private val cheongdam = GeoPoint(37.5250, 127.0490)
+
+    private fun hwajeongRide(id: Long = 7L) = Ride(
+        id = id,
+        businessDay = LocalDate.of(2026, 12, 13),
+        timeMillis = 1_766_000_000_000L,
+        platformId = "kakao",
+        service = ServiceType.DAERI,
+        payment = PaymentType.CARD,
+        gross = 45_000,
+        feePercent = 20.0,
+        feeAmount = 9_000,
+        tip = 0,
+        insuranceAmount = 0,
+        // 장부에는 짧은 지역명만 (`"지역만 짧게 등록하자"`, 2026-12-02)
+        fromPlace = "청담동",
+        toPlace = "화정동",
+        fromLat = cheongdam.lat,
+        fromLng = cheongdam.lng
+    )
+
+    @Test
+    fun `콜카드 원문이 있으면 고양 화정동으로 찾는다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = cheongdam,
+            // 장부 기록 id 7 → 콜카드가 읽힌 원문
+            callPlaces = mapOf(7L to RideCallPlaces(from = "서울 강남 청담동", to = "경기 고양 덕양구 화정동")),
+            // 실제 Geocoder 처럼 `고양` 이 적힌 물음에는 고양 화정동을 돌려준다
+            lookup = { query, _ ->
+                queries.add(query)
+                when {
+                    query.contains("고양") -> listOf(goyang)
+                    query.contains("화정") -> listOf(ansan, goyang)
+                    else -> emptyList()
+                }
+            }
+        )
+        val ride = hwajeongRide()
+        resolver.prime(listOf(ride))
+
+        assertTrue("콜카드 원문(`경기 고양 덕양구 화정동`)으로 물어봐야 한다 — 물어본 글자: $queries",
+            queries.any { it.contains("고양") })
+        val point = resolver.resolve("화정동")
+        assertNotNull(point)
+        assertEquals("고양 화정동에 찍혀야 한다", goyang.first, point!!.lat, 0.01)
+        assertEquals(goyang.second, point.lng, 0.01)
+        // 장부 카드에 보이는 이름은 그대로 짧다
+        assertEquals("청담동 → 화정동", ride.routeLabel)
+    }
+
+    @Test
+    fun `콜카드 원문이 없어도 안산 화정동 주소가 화정동을 가로채지 않는다`() {
+        // 예전에는 내장 콜밭 `경기 안산시 단원구 화정동 316-2` 가 동 이름만 같다고 먼저 집혔다
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = cheongdam,
+            lookup = { query, _ -> if (query.contains("화정")) listOf(ansan, goyang) else emptyList() }
+        )
+        val point = resolver.resolve("화정동")
+        assertNotNull("후보 중 출발지(청담동)에 가까운 쪽으로 찾아야 한다", point)
+        assertEquals("안산이 아니라 고양 화정동", goyang.first, point!!.lat, 0.01)
+        assertEquals(goyang.second, point.lng, 0.01)
+    }
+
+    @Test
+    fun `짧은 지명을 담지 않은 콜카드 원문으로는 점을 옮기지 않는다`() {
+        // 원문이 다른 콜의 글자면(장부 `화정동` 을 담고 있지 않으면) 장부 글자로 찾는다
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = cheongdam,
+            callPlaces = mapOf(7L to RideCallPlaces(from = "경기 수원시 팔달구", to = "경기 수원시 영통구 매탄동")),
+            lookup = { query, _ ->
+                when {
+                    query.contains("매탄") -> listOf(37.2620 to 127.0450)
+                    query.contains("화정") -> listOf(ansan, goyang)
+                    else -> emptyList()
+                }
+            }
+        )
+        resolver.prime(listOf(hwajeongRide()))
+
+        val point = resolver.resolve("화정동")
+        assertNotNull(point)
+        assertEquals("고양 화정동 그대로", goyang.first, point!!.lat, 0.01)
+        assertEquals(goyang.second, point.lng, 0.01)
     }
 }

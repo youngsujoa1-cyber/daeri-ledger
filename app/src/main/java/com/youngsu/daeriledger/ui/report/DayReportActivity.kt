@@ -119,7 +119,12 @@ class DayReportActivity : AppCompatActivity() {
             val yesterday = repo.ridesForDay(targetDay.minusDays(1))
             // 그날 지출 합계도 카드 보조 줄(`실수익 · 팁 · 지출`)에 함께 보여 준다 (v1.1.1)
             val expenses = repo.expensesForDay(targetDay).sumOf { it.amount }
-            val resolver = ReportPlaceResolver(applicationContext, repo.allSpots())
+            // v1.1.8 — 콜카드가 읽힌 원문(`경기 고양 덕양구 화정동`)을 함께 넘겨 동명이인(`안산 화정동`)을 가른다
+            val resolver = ReportPlaceResolver(
+                applicationContext,
+                repo.allSpots(),
+                callPlaces = repo.callPlacesForRides(rides.map { it.id })
+            )
             // v1.1.1 — 출발지를 먼저 찾고, 도착지는 다음 콜 출발지를 힌트로 삼아 동명이인을 걸러 낸다
             resolver.prime(rides, cutoff)
             val report = DayReportCalc.build(

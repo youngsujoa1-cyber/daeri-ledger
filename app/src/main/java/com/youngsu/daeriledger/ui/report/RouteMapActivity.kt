@@ -100,7 +100,12 @@ class RouteMapActivity : AppCompatActivity() {
         val cutoff = settings.cutoffHour
         worker.execute {
             val rides = repo.ridesForDay(targetDay)
-            val resolver = ReportPlaceResolver(applicationContext, repo.allSpots())
+            // v1.1.8 — 콜카드가 읽힌 원문(`경기 고양 덕양구 화정동`)으로 동명이인(`안산 화정동`)을 가른다
+            val resolver = ReportPlaceResolver(
+                applicationContext,
+                repo.allSpots(),
+                callPlaces = repo.callPlacesForRides(rides.map { it.id })
+            )
             resolver.prime(rides, cutoff)
             val report = DayReportCalc.build(
                 day = targetDay,

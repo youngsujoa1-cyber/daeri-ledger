@@ -54,13 +54,14 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.7 — 사무실이 정산 금액·메모를 고친 콜(`32분대기-잠실...`)이 다시 읽혀 장부에 한 건 더 들어가던 것을 막는다.
-        //  대기·정산 메모를 떼고 견주어 24시간 안의 같은 콜은 새 건으로 넣지 않는다 (2026-12-13 16:46·19:26 로지)
+        // 대리장부 v1.1.8 — 같은 이름 다른 동네(`화정동` = 고양 덕양구 ↔ 안산 단원구)를 가른다.
+        //  내장 콜밭의 주소 줄(`경기 안산시 단원구 화정동 316-2`)이 동 이름만 같다고 먼저 집히던 것을 막고,
+        //  장부에는 짧게 둔 지명을 콜카드 원문(`경기 고양 덕양구 화정동`)으로 넓혀 지도에 찾는다 (2026-12-14 04:26 제보)
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 48
-        versionName = "1.1.7"
+        versionCode = 49
+        versionName = "1.1.8"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

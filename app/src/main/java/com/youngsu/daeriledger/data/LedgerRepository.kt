@@ -254,6 +254,44 @@ class LedgerRepository(context: Context) {
         db.query(LedgerDb.T_RIDES, null, null, null, null, null, "${LedgerDb.C_TIME} DESC")
             .use { c -> c.mapRides() }
 
+    // ---------------------------------------------------------------- 콜카드 원문 지명
+
+    /**
+     * **자동 콜카드가 읽은 원문 지명** — 장부 기록 id → 출발·경유·도착 원문 (v1.1.8).
+     *
+     * 장부(`rides`)에는 v1.0.45 부터 `화정동` 처럼 짧은 지역명만 들어간다(사용자: `"지역만 짧게 등록하자"`).
+     * 그런데 `화정동` 은 고양시 덕양구에도, 안산시 단원구에도 있어 짧은 글자만으로는 어느 곳인지 가릴 수 없다.
+     * 콜 화면에는 `경기 고양 덕양구 화정동` 이 그대로 적혀 있고 그 글자가 `seen_calls` 에 남아 있으므로,
+     * **장부 표는 그대로 둔 채** `ride_id` 로 이어 찾아 리포트 지도만 정확히 찍는다.
+     *
+     * 떴던 콜 목록은 최근 것만 남기므로([SeenCallStore.MAX_DRIVEN_ROWS]) 오래된 기록은 원문이 없을 수 있다 —
+     * 그때는 부르는 쪽이 지금까지처럼 장부 글자로 찾는다.
+     */
+    fun callPlacesForRides(rideIds: Collection<Long>): Map<Long, RideCallPlaces> {
+        val ids = rideIds.filter { it > 0L }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        val out = HashMap<Long, RideCallPlaces>(ids.size)
+        val placeholders = ids.joinToString(",") { "?" }
+        val sql = "SELECT ${LedgerDb.C_RIDE_ID}, ${LedgerDb.C_FROM}, ${LedgerDb.C_VIA}, ${LedgerDb.C_TO} " +
+            "FROM ${LedgerDb.T_SEEN_CALLS} WHERE ${LedgerDb.C_RIDE_ID} IN ($placeholders)"
+        db.rawQuery(sql, ids.map { it.toString() }.toTypedArray()).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val places = RideCallPlaces(
+                    from = c.getString(1).orEmpty(),
+                    via = c.getString(2).orEmpty(),
+                    to = c.getString(3).orEmpty()
+                )
+                // 같은 기록에 줄이 여럿 이어져 있으면 **글자가 가장 많은 줄** — 상세 화면일수록 주소가 길다
+                val previous = out[id]
+                if (previous == null || places.textLength() > previous.textLength()) out[id] = places
+            }
+        }
+        return out
+    }
+
+    private fun RideCallPlaces.textLength(): Int = from.length + via.length + to.length
+
     fun unpaidRides(): List<Ride> =
         db.query(
             LedgerDb.T_RIDES, null,

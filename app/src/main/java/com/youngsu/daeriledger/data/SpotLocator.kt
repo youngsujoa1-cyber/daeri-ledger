@@ -20,22 +20,80 @@ object SpotLocator {
     /** 이름 비교용 — 공백을 뺀 글자 */
     private fun norm(text: String?): String = text?.replace(" ", "")?.trim().orEmpty()
 
+    private val WHITESPACE = Regex("""\s+""")
+
+    /** 시·도 이름 — 주소 꼴 콜밭 이름의 머리 */
+    private val PROVINCES = setOf(
+        "서울", "경기", "인천", "부산", "대구", "광주", "대전", "울산", "세종",
+        "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주"
+    )
+
+    /** 주소 안의 동·읍·면·리 토막 — `경기 안산시 단원구 화정동 316-2` 의 `화정동` */
+    private val AREA_TOKEN = Regex("""^[가-힣]+\d*(?:동|읍|면|리)$""")
+
+    /**
+     * 콜밭 이름이 **주소**인지 — `경기 안산시 단원구 화정동 316-2` (v1.1.8).
+     *
+     * `callspots.tsv` 의 `기사 추천` 목록은 이름 칸에 주소를 그대로 담은 줄이 절반 가까이 된다.
+     * 주소는 **동 이름 하나로 견주면 안 된다** — `화정동` 은 고양시 덕양구에도, 안산시 단원구에도 있어서
+     * 실기기 제보(2026-12-14 04:26)의 `청담동 → 화정동`(경기 고양 덕양구) 콜이 이 줄에 끌려가
+     * **안산 화정동**에 찍혔다 (사용자: `"여기화정이 고양시화정이거든"`).
+     */
+    fun isAddressName(name: String): Boolean {
+        val tokens = name.trim().let { if (it.isEmpty()) emptyList() else it.split(WHITESPACE) }
+        if (tokens.isEmpty()) return false
+        // `경기 …`·`서울 …` 로 시작하는 주소
+        if (tokens.first() in PROVINCES) return true
+        // 시·도를 빼고 적은 주소 — `안산시 단원구 화정동 316-2`
+        val admin = tokens.any { it.endsWith("시") || it.endsWith("군") || it.endsWith("구") }
+        val area = tokens.any { AREA_TOKEN.matches(it) }
+        val jibeon = tokens.last().lastOrNull()?.isDigit() == true
+        return admin && area && jibeon
+    }
+
+    /**
+     * 콜밭 이름이 지명과 **같은 곳**인지 — 주소 꼴 이름은 글자 그대로 같을 때만 같은 곳으로 본다 (v1.1.8).
+     *
+     * 주소를 [PlaceNormalizer.samePlace] (동 단위 견주기)로 보면 `경기 안산시 단원구 화정동 316-2` 와
+     * `화정동` 이 "같은 곳"이 되어 다른 시의 동명이인에 붙는다.
+     */
+    private fun sameSpotName(spot: Hotspot, name: String): Boolean {
+        if (isAddressName(spot.name)) return norm(spot.name) == norm(name)
+        return PlaceNormalizer.samePlace(spot.name, name) || PlaceNormalizer.samePlace(spot.area, name)
+    }
+
+    /**
+     * 이름이 **서로를 담고 있어** 같은 곳으로 볼 수 있는지 — 주소 꼴 콜밭 이름은 쓰지 않는다 (v1.1.8).
+     *
+     * 이름 칸에 주소가 들어 있는 줄은 `이화정육식당`·`고양 화정` 처럼 **지명 이름**이 아니므로
+     * 글자 일부가 겹친다고 그 자리로 정하지 않는다. 부르는 쪽이 후보로 모아 기준점과 견줄 때 쓴다.
+     */
+    fun looseNameMatch(spot: Hotspot, name: String): Boolean {
+        val needle = norm(name)
+        if (needle.isEmpty()) return false
+        if (isAddressName(spot.name)) return false
+        val spotName = norm(spot.name)
+        return spotName.isNotEmpty() && (spotName.contains(needle) || needle.contains(spotName))
+    }
+
+    /**
+     * 로컬 콜밭 목록에서 **이름이 같은** 자리만 찾는다 — 주소 꼴 이름은 글자가 같을 때만 (v1.1.8).
+     * 여러 곳이 이름을 담고 있으면 첫 줄을 돌려준다(부르는 쪽이 [looseNameMatch] 로 후보를 모아 고른다).
+     */
+    fun exactSpot(spots: List<Hotspot>, name: String): Hotspot? {
+        if (norm(name).isEmpty()) return null
+        return spots.firstOrNull { spot -> sameSpotName(spot, name) }
+    }
+
     /**
      * 로컬 콜밭 목록에서 같은 이름의 자리를 찾는다.
      *
-     * 1) 이름·지역이 **같은 곳**([PlaceNormalizer.samePlace]) → 2) 공백을 뺀 글자가 **서로를 담고 있는 곳**.
-     * 둘 다 없으면 null.
+     * 1) 이름·지역이 **같은 곳**(v1.1.8 — 주소 꼴 이름은 글자가 같을 때만) → 2) 공백을 뺀 글자가 **서로를 담고 있는 곳**
+     * (주소 꼴 이름은 제외). 둘 다 없으면 null.
      */
     fun fromKnownSpots(spots: List<Hotspot>, name: String): Hotspot? {
-        val needle = norm(name)
-        if (needle.isEmpty()) return null
-        spots.firstOrNull { spot ->
-            PlaceNormalizer.samePlace(spot.name, name) || PlaceNormalizer.samePlace(spot.area, name)
-        }?.let { return it }
-        return spots.firstOrNull { spot ->
-            val spotName = norm(spot.name)
-            spotName.isNotEmpty() && (spotName.contains(needle) || needle.contains(spotName))
-        }
+        exactSpot(spots, name)?.let { return it }
+        return spots.firstOrNull { spot -> looseNameMatch(spot, name) }
     }
 
     /** 이름 → 좌표 (위 → 경도). 로컬 목록에서 먼저, 없으면 Geocoder. 못 찾으면 null */

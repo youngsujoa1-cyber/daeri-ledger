@@ -5,6 +5,7 @@ import com.youngsu.daeriledger.data.CallSpots
 import com.youngsu.daeriledger.data.MySpot
 import com.youngsu.daeriledger.data.PlaceNormalizer
 import com.youngsu.daeriledger.data.Ride
+import com.youngsu.daeriledger.data.RideCallPlaces
 import com.youngsu.daeriledger.data.SpotLocator
 import com.youngsu.daeriledger.location.LastKnownGps
 
@@ -38,6 +39,15 @@ import com.youngsu.daeriledger.location.LastKnownGps
  * 다시 찾고, 내장 콜밭의 **주소 글자**(`경기 여주시 가남읍 태평로`)에서 두 조각이 함께 나오는 자리를
  * 먼저 쓴다 — 그러면 네트워크 없이도 여주 가남읍에 찍힌다.
  *
+ * ## 같은 이름, 다른 동네 (사용자 제보, v1.1.8)
+ * `청담동 → 화정동`(카카오T 카드에 `경기 고양 덕양구 화정동`) 콜이 **안산 화정동**에 찍혔다
+ * (`"여기화정이 고양시화정이거든"`). 이유는 두 가지였다.
+ *  1. 내장 콜밭 목록의 `경기 안산시 단원구 화정동 316-2` 줄을, 이름이 아니라 **동 이름만 같다**고
+ *     먼저 집어 왔다 (지오코딩까지 가지도 않았다). 이제 주소 꼴 이름은 동 이름만으로 쓰지 않는다
+ *     ([SpotLocator.isAddressName]).
+ *  2. 장부에는 v1.0.45 부터 `화정동` 처럼 **짧은 지역명만** 들어가 콜카드의 `경기 고양 덕양구` 가 사라진다.
+ *     그래서 자동 콜카드 원문([callPlaces])이 있으면 그 글로 찾는다 — 장부 카드는 지금처럼 짧게 둔다.
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -46,7 +56,28 @@ class ReportPlaceResolver(
     private val geocodeBudgetMillis: Long = 6_000L,
     /** 기기의 **마지막 위치** — 첫 콜 출발지의 기준점 (위치 권한이 없으면 null) */
     private val deviceFix: GeoPoint? = runCatching { LastKnownGps.read(context) }.getOrNull()
-        ?.let { GeoPoint(it.first, it.second) }
+        ?.let { GeoPoint(it.first, it.second) },
+    /**
+     * 장부 기록 id → **콜카드가 읽힌 원문 지명** (v1.1.8).
+     *
+     * 장부(`rides`)에는 `화정동` 처럼 짧은 지역명만 들어가는데(v1.0.45), 같은 이름의 동네가 여러 시에 있어
+     * 짧은 글자만으로는 어느 `화정동` 인지 가릴 수 없다. 자동 콜카드로 들어온 기록이면 그 화면에 적혀 있던
+     * `경기 고양 덕양구 화정동` 이 남아 있어([com.youngsu.daeriledger.data.RideCallPlaces]) 그 글로 찾는다.
+     * 장부 표(DB)는 그대로 두고 이미 모아 둔 글자만 읽으므로 기록 손실도 DB 판올림도 없다.
+     */
+    private val callPlaces: Map<Long, RideCallPlaces> = emptyMap(),
+    /**
+     * 이름 → 후보 좌표 (v1.1.8) — 기본은 기기 `Geocoder`(기준점 박스 + 전국).
+     * 테스트는 정해진 후보를 넣어 **동명이인 고르기**를 그대로 확인한다.
+     */
+    private val lookup: (query: String, ref: GeoPoint?) -> List<Pair<Double, Double>> = { query, ref ->
+        val out = ArrayList<Pair<Double, Double>>(8)
+        if (ref != null) {
+            out.addAll(SpotLocator.geocodeBox(context, query, ref.lat, ref.lng, PlacePick.BOX_DEGREES))
+        }
+        out.addAll(SpotLocator.geocodeCandidates(context, query, 5))
+        out
+    }
 ) {
     private val cache = HashMap<String, GeoPoint?>()
     private val builtIn by lazy { CallSpots.all(context) }
@@ -105,8 +136,15 @@ class ReportPlaceResolver(
         }
         ordered.forEachIndexed { index, ride ->
             // 출발 — 내가 있는 자리 기준
+            //  v1.1.8 — 장부의 짧은 지명(`화정동`)에 콜카드 원문(`경기 고양 덕양구 화정동`)이 있으면 그것으로 찾는다
             val from = cachedOrNull(ride.fromPlace, gpsOf(ride, DayReportCalc.Slot.FROM))
-                ?: resolveFor(ride.fromPlace, ride.gross, hint = null, ref = here ?: referencePoint())
+                ?: resolveFor(
+                    callPlaceOf(ride, DayReportCalc.Slot.FROM) ?: ride.fromPlace,
+                    ride.gross,
+                    hint = null,
+                    ref = here ?: referencePoint(),
+                    alias = ride.fromPlace
+                )
             // 도착 — 다음 콜 출발지 기준
             val next = ordered.getOrNull(index + 1)
             val nextFrom = next?.let { knownPoint(it.fromPlace) ?: it.fromGps?.let { gps -> GeoPoint(gps.first, gps.second) } }
@@ -120,8 +158,20 @@ class ReportPlaceResolver(
                 }
             }
             val to = cachedOrNull(ride.toPlace, gpsOf(ride, DayReportCalc.Slot.TO))
-                ?: resolveFor(ride.toPlace, ride.gross, hint = nextFrom, ref = from ?: here ?: referencePoint())
-            resolveFor(ride.viaPlace, ride.gross, hint = to ?: from, ref = from ?: here)
+                ?: resolveFor(
+                    callPlaceOf(ride, DayReportCalc.Slot.TO) ?: ride.toPlace,
+                    ride.gross,
+                    hint = nextFrom,
+                    ref = from ?: here ?: referencePoint(),
+                    alias = ride.toPlace
+                )
+            resolveFor(
+                callPlaceOf(ride, DayReportCalc.Slot.VIA) ?: ride.viaPlace,
+                ride.gross,
+                hint = to ?: from,
+                ref = from ?: here,
+                alias = ride.viaPlace
+            )
             // 도착지를 찾았으면 다음 콜은 그 자리에서 시작한다
             here = to ?: ride.toGps?.let { GeoPoint(it.first, it.second) } ?: from ?: here
         }
@@ -170,24 +220,61 @@ class ReportPlaceResolver(
         }
         val queries = ArrayList<String>(PlacePick.nameVariants(name))
         PlacePick.regionSplits(name).forEach { split -> queries.addAll(PlacePick.splitQueries(split)) }
-        queries.forEach { variant ->
-            if (ref != null) add(SpotLocator.geocodeBox(context, variant, ref.lat, ref.lng, PlacePick.BOX_DEGREES))
-            add(SpotLocator.geocodeCandidates(context, variant, 5))
-        }
+        queries.forEach { variant -> add(lookup(variant, ref)) }
         return out.values.toList()
     }
 
-    private fun resolveFor(name: String?, fareWon: Int, hint: GeoPoint?, ref: GeoPoint? = null): GeoPoint? {
+    /**
+     * 장부에 짧게 적힌 지명(`화정동`)을 **콜카드가 읽힌 원문**(`경기 고양 덕양구 화정동`)으로 넓힌다 (v1.1.8).
+     *
+     * 원문이 없거나, 짧은 지명을 담고 있지 않으면(다른 콜을 읽은 줄) `null` — 부르는 쪽이 장부 글자를 쓴다.
+     */
+    private fun callPlaceOf(ride: Ride, slot: DayReportCalc.Slot): String? {
+        val short = when (slot) {
+            DayReportCalc.Slot.FROM -> ride.fromPlace
+            DayReportCalc.Slot.VIA -> ride.viaPlace
+            DayReportCalc.Slot.TO -> ride.toPlace
+        }.trim()
+        val call = callPlaces[ride.id] ?: return null
+        val full = when (slot) {
+            DayReportCalc.Slot.FROM -> call.from
+            DayReportCalc.Slot.VIA -> call.via
+            DayReportCalc.Slot.TO -> call.to
+        }.trim()
+        if (short.isEmpty() || full.isEmpty()) return null
+        val tightShort = PlacePick.squeeze(short)
+        val tightFull = PlacePick.squeeze(full)
+        if (tightShort.isEmpty() || tightFull == tightShort) return null
+        // 원문이 장부의 짧은 지명을 담고 있을 때만 쓴다 — 다른 콜의 글자로 점을 옮기지 않는다
+        if (!tightFull.contains(tightShort)) return null
+        return full
+    }
+
+    private fun resolveFor(
+        name: String?,
+        fareWon: Int,
+        hint: GeoPoint?,
+        ref: GeoPoint? = null,
+        /** 찾은 좌표를 **장부의 짧은 지명**으로도 기억할 이름 (v1.1.8) */
+        alias: String? = null
+    ): GeoPoint? {
         val key = name?.trim().orEmpty()
         if (key.isEmpty()) return null
         if (cache.containsKey(key)) return cache[key]
         val point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: geocodeSmart(key, fareWon, hint, ref)
-        return remember(key, point)
+        return remember(key, point, alias)
     }
 
-    private fun remember(key: String, point: GeoPoint?): GeoPoint? {
+    private fun remember(key: String, point: GeoPoint?, alias: String? = null): GeoPoint? {
         cache[key] = point
+        // 콜카드 원문으로 **찾았을 때만** 장부의 짧은 지명으로도 같은 자리를 기억한다 (v1.1.8)
+        //  — 리포트 표·지도는 `화정동` 같은 장부 글자로 다시 물어보기 때문이다.
+        //  원문으로 못 찾았으면 짧은 지명으로 다시 찾을 수 있게 비워 둔다
+        val aliasKey = alias?.trim().orEmpty()
+        if (point != null && aliasKey.isNotEmpty() && aliasKey != key && !cache.containsKey(aliasKey)) {
+            cache[aliasKey] = point
+        }
         if (point != null && resolved.none { it.lat == point.lat && it.lng == point.lng }) {
             resolved.add(PlacePick.Candidate(point.lat, point.lng))
         }
@@ -218,10 +305,25 @@ class ReportPlaceResolver(
      * 가장 가까운 곳을 고르므로, 같은 이름이 여러 시·군에 있어도 엉뚱한 곳으로 가지 않는다.
      */
     private fun fromBuiltIn(name: String): GeoPoint? {
-        SpotLocator.fromKnownSpots(builtIn, name)?.let { return GeoPoint(it.lat, it.lng) }
+        // ① 이름이 **같은** 콜밭 — 네트워크 없이 바로 (주소 꼴 이름은 글자가 같을 때만, v1.1.8)
+        SpotLocator.exactSpot(builtIn, name)?.let { return GeoPoint(it.lat, it.lng) }
+        val ref = referencePoint() ?: anchor
+        // ② 이름이 서로를 담는 콜밭 — 여럿이면 **기준점에 가까운 곳** (첫 줄을 그냥 집지 않는다, v1.1.8)
+        //    주소를 이름으로 담은 줄(`경기 안산시 단원구 화정동 316-2`)은 여기에 오지 않는다
+        val byName = builtIn.filter { spot -> SpotLocator.looseNameMatch(spot, name) }
+        if (byName.isNotEmpty()) {
+            val picked = PlacePick.choose(
+                candidates = byName.map { PlacePick.Candidate(it.lat, it.lng) },
+                refLat = ref?.lat,
+                refLng = ref?.lng,
+                hintLat = null,
+                hintLng = null,
+                fareWon = 0
+            )
+            if (picked != null) return GeoPoint(picked.lat, picked.lng)
+        }
         val splits = PlacePick.regionSplits(name)
         if (splits.isEmpty()) return null
-        val ref = referencePoint() ?: anchor
         splits.forEach { split ->
             val hits = builtIn.filter { spot ->
                 val text = PlacePick.squeeze(spot.name + " " + spot.area + " " + spot.city + " " + spot.tip)
@@ -274,7 +376,7 @@ class ReportPlaceResolver(
 
         if (ref == null) {
             // 기준점이 없을 때(위치도 콜밭도 없음)는 Geocoder 관련도 순 첫 후보 — 튀는 값만 피한다
-            val first = SpotLocator.geocodeCandidates(context, name, 5).firstOrNull() ?: return null
+            val first = lookup(name, null).firstOrNull() ?: return null
             return if (PlacePick.plausible(first.first, first.second)) GeoPoint(first.first, first.second) else null
         }
 

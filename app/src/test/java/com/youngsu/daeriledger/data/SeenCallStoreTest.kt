@@ -1025,4 +1025,32 @@ class SeenCallStoreTest {
             store.findRecentDuplicate("roji", "여주삼군", "잠실", 95_000, t + 60_000L, newStatus = CallStatus.ASSIGNED)
         )
     }
+
+    // ============================================================ v1.1.8
+    // 사용자 제보(2026-12-14 04:26) — 장부에는 `화정동` 짧게, 지도는 콜카드 원문(`경기 고양 덕양구 화정동`)으로.
+    //  장부 표는 그대로 두고 이미 남아 있는 콜카드 글자만 `ride_id` 로 이어 찾는다.
+
+    @Test
+    fun `v1_1_8 - 콜카드 원문 지명을 장부 기록 id 로 찾는다`() {
+        val repo = LedgerRepository(context)
+        val ride = repo.insertRideReturning(
+            Ride(
+                businessDay = LocalDate.of(2026, 12, 13), timeMillis = 1_000L, platformId = "kakao",
+                service = ServiceType.DAERI, payment = PaymentType.CARD, gross = 45_000,
+                feePercent = 20.0, feeAmount = 9_000, tip = 0, insuranceAmount = 0,
+                fromPlace = "청담동", toPlace = "화정동"
+            )
+        )
+        val seenId = store.insert(
+            call(1_000L, from = "서울 강남 청담동", to = "경기 고양 덕양구 화정동", status = CallStatus.COMPLETED)
+        )
+        store.markAutoEntered(seenId, ride.id)
+
+        val places = repo.callPlacesForRides(listOf(ride.id))
+        assertEquals("콜카드 원문 도착지", "경기 고양 덕양구 화정동", places[ride.id]?.to)
+        assertEquals("콜카드 원문 출발지", "서울 강남 청담동", places[ride.id]?.from)
+
+        assertTrue("없는 기록 id 는 빈 결과", repo.callPlacesForRides(listOf(ride.id + 999L)).isEmpty())
+        assertTrue(repo.callPlacesForRides(emptyList()).isEmpty())
+    }
 }
