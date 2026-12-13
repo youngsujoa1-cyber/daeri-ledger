@@ -7,6 +7,7 @@ import com.youngsu.daeriledger.data.CallStatus
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.data.LedgerDb
 import com.youngsu.daeriledger.data.PaymentType
+import com.youngsu.daeriledger.data.PlaceNormalizer
 import com.youngsu.daeriledger.data.SeenCall
 import com.youngsu.daeriledger.data.SeenCallStore
 import com.youngsu.daeriledger.settings.AppSettings
@@ -1887,5 +1888,45 @@ class CallIntakeTest {
         } finally {
             SeenCallBus.remove(listener)
         }
+    }
+
+    // ============================================================ v1.1.6
+    // 실기기: 2026-12-13 16:45·16:46 — 로지 조건 칩이 구간으로 읽혀 95,000원 콜이 두 건이 됐다
+
+    @Test
+    fun `v1_1_6 - 조건 칩으로 장부에 들어간 콜은 제대로 읽힌 구간으로 고친다`() {
+        val base = 1_767_000_000_000L
+        val id = store.insert(
+            SeenCall(
+                capturedAt = base,
+                programId = "roji",
+                programLabel = "로지",
+                fromPlace = "퀵보드…",
+                viaPlace = "법인후…",
+                toPlace = "정장필…",
+                amount = 95_000,
+                payment = PaymentType.CARD,
+                status = CallStatus.ASSIGNED
+            )
+        )
+        // 16:45 — 조건 칩 구간으로 장부에 들어간 기록 (제보 화면의 2건 중 첫째)
+        val firstRide = intake.addToRide(store.byId(id)!!)!!
+
+        // 16:46 — 같은 콜이 `여주삼군 → 잠실` 로 제대로 읽혔다
+        val screen = listOf("로지", "배차", "16:46", "여주삼군 → 잠실", "95,000원", "후불", "배차완료")
+        val result = intake.handleScreen(roji, screen, now = base + 60_000L)!!
+
+        assertFalse("같은 콜이 새 줄로 쌓였어요", result.storedNew)
+        assertEquals("잡은 콜은 한 줄이어야 해요", 1, store.count())
+        val saved = store.byId(id)!!
+        assertEquals("여주삼군", saved.fromPlace)
+        assertEquals("잠실", saved.toPlace)
+        assertEquals("", saved.viaPlace)
+        // 장부에도 한 건 — 경로만 고쳐지고 금액은 그대로다
+        assertEquals("운행 기록은 한 건이어야 해요", 1, repo.counts().first)
+        val ride = repo.rideById(firstRide.id)!!
+        assertEquals(PlaceNormalizer.shortArea("여주삼군"), ride.fromPlace)
+        assertEquals(PlaceNormalizer.shortArea("잠실"), ride.toPlace)
+        assertEquals(95_000, ride.gross)
     }
 }

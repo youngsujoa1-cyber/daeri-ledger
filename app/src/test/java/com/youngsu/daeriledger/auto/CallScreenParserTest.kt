@@ -3568,6 +3568,50 @@ class CallScreenParserTest {
         assertEquals(90_000, paid!!.amount)
     }
 
+    @Test
+    fun `v1_1_6 - 로지 조건 칩(퀵보드·법인후불·정장필수)은 구간으로 읽지 않는다`() {
+        // 실기기 제보 2026-12-13 16:45 (캡처 `52727`) — 배차 상세의 조건 칩이 화살표로 이어져 내려왔다.
+        // 그대로 두면 `퀵보드… → 법인후… → 정장필…` 95,000원 콜이 장부에 들어간다
+        val screen = listOf(
+            "로지", "배차", "16:45", "95,000원",
+            "퀵보드… → 법인후… → 정장필…",
+            "후불", "배차완료"
+        )
+        val dump = CallScreenParser.parseAll(screen).joinToString { "${it.routeLabel}=${it.amount}" }
+        assertTrue("콜 조건 칩을 구간으로 읽었어요: $dump", CallScreenParser.parseAll(screen).isEmpty())
+        assertNull("콜 조건 칩을 구간으로 읽었어요: $dump", CallScreenParser.parse(screen))
+
+        // 말줄임으로 잘린 주소는 그대로 지명이다 — 조건 낱말만 거른다
+        val truncated = CallScreenParser.parse(
+            listOf("카카오T 대리", "배차완료", "분당동 → 경기 용인시 처인구 ...", "35,500원")
+        )
+        assertEquals("분당동", truncated?.fromPlace)
+        assertEquals("경기 용인시 처인구 ...", truncated?.toPlace)
+    }
+
+    @Test
+    fun `v1_1_6 - 구간 사이에 낀 결제·옷차림 조건은 경유지가 아니다`() {
+        val call = CallScreenParser.parse(
+            listOf("로지", "배차완료", "여주삼군 → 법인후불 → 잠실", "95,000원", "후불")
+        )
+        assertNotNull("조건 낱말이 낀 구간을 통째로 놓쳤어요", call)
+        assertEquals("여주삼군", call!!.fromPlace)
+        assertEquals("잠실", call.toPlace)
+        assertEquals("결제 조건이 경유지로 들어갔어요", "", call.viaPlace)
+    }
+
+    @Test
+    fun `v1_1_6 - 같은 콜의 제대로 된 구간(16시46분)은 그대로 읽는다`() {
+        // 제보 2번째 카드 — `여주삼군 → 잠실` 95,000원
+        val call = CallScreenParser.parse(
+            listOf("로지", "16:46", "여주삼군 → 잠실엘스@동문129", "95,000원", "후불", "배차완료")
+        )
+        assertNotNull(call)
+        assertEquals("여주삼군", call!!.fromPlace)
+        assertEquals("잠실엘스@동문129", call.toPlace)
+        assertEquals(95_000, call.amount)
+    }
+
     /** 콜마너 상세 화면의 요금을 0원으로 바꾼 사본 — 법인 후불 `0원` 콜 재현 */
     private fun List<String>.replaceAmountWithZero(): List<String> = map { line ->
         when {

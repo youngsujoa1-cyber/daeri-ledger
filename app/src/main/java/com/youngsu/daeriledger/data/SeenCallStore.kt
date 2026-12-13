@@ -131,6 +131,20 @@ class SeenCallStore(context: Context) {
         const val VIA_CALL_WINDOW_MS = 5 * 60_000L
 
         /**
+         * **앞서 저장된 구간이 콜 조건·옵션 낱말이었을 때** 한 줄로 묶는 시간 창 (5분, v1.1.6).
+         *
+         * 실기기 제보(2026-12-13 16:45·16:46 `52727`, 로지): 배차 상세의 조건 칩이
+         * `퀵보드… → 법인후… → 정장필…` 로 읽혀 가짜 구간이 잡혔고, 1분 뒤 같은 `95,000원` 콜이
+         * `여주삼군 → 잠실` 로 제대로 읽혀 장부에 두 건이 들어갔다. 구간이 서로 달라 위의
+         * 어떤 중복 규칙에도 걸리지 않는다.
+         *
+         * 파서([com.youngsu.daeriledger.auto.CallScreenParser])가 이제 그런 줄을 지명으로 읽지 않지만,
+         * 이미 저장된 줄과 다른 모양으로 들어오는 경우를 위해 5분 안의 같은 플랫폼·같은 금액이면
+         * **제대로 읽힌 구간으로 그 줄을 고친다**([findSuspectRouteTwin]).
+         */
+        const val SUSPECT_ROUTE_WINDOW_MS = 5 * 60_000L
+
+        /**
          * `떴던 콜` 목록에 남기는 최대 건수 — 넘치면 오래된 것부터 지운다 (기기 저장 공간 보호).
          * v1.0.46: 25 → **v1.0.71: 40** (사용자: `"떳던콜보관도 40개정도가자"` — 놓친 콜을 더 오래 본다)
          */
@@ -367,6 +381,10 @@ class SeenCallStore(context: Context) {
         //   `석촌동 → 성곡동` 처럼 같은 콜이 다른 구간으로 또 들어오는 것을 한 줄로 합친다
         findViaRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now, newRaw, newViaBadge)
             ?.let { return it }
+        // 0-1. **앞서 저장된 구간이 콜 조건 낱말이었다** (v1.1.6) — 이번에 제대로 읽힌 구간으로 그 줄을 고친다
+        if (newStatus.isDriven) {
+            findSuspectRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now)?.let { return it }
+        }
         // 5. 잡은 콜을 다시 읽었다 — 장부에 이미 넣었어도 24시간 안의 같은 콜이면 새 줄을 만들지 않는다
         if (newStatus.isDriven) {
             // 5-0. 출발지가 이름표 글자(`지사명`·`기사명`)이거나 비어 있다 (v1.0.58) —
@@ -412,6 +430,58 @@ class SeenCallStore(context: Context) {
         }
         return routeTwin ?: mergeCandidate ?: findPlaceTwin(programId, fromPlace, toPlace, amount, now)
     }
+
+    /**
+     * **앞서 저장된 줄의 지명이 콜 조건 낱말이었다** — 이번에 읽힌 제대로 된 구간으로 그 줄을 고친다 (v1.1.6).
+     *
+     * 실기기 제보(2026-12-13 16:45·16:46 `52727` 로지): 배차 상세의 조건 칩 `퀵보드…` · `법인후…` · `정장필…` 이
+     * 구간으로 읽혀 `95,000원` 콜이 그 가짜 구간으로 `잡은 콜`·장부에 들어갔고, 1분 뒤 같은 콜이
+     * `여주삼군 → 잠실` 로 제대로 읽혀 한 건이 더 쌓였다. 구간이 서로 달라 다른 중복 규칙에 걸리지 않는다.
+     *
+     * 합치는 조건 ([SUSPECT_ROUTE_WINDOW_MS] 5분 안):
+     * - 같은 프로그램 · 같은 금액 · **잡은 콜**
+     * - 저장된 줄의 출발지나 도착지가 콜 조건 낱말(`퀵보드`·`법인후불`·`정장필수`)이거나 칸 이름표(`지사명`)·빈 칸
+     * - 이번에 읽힌 구간은 그런 낱말이 아니다 (제대로 읽혔다)
+     *
+     * 그 줄을 **구간만 이번 글자로 바꾼 사본**으로 돌려준다 — [CallIntake] 가 그 구간을 저장하고
+     * 이미 장부에 들어간 기록([SeenCall.rideId])의 경로도 함께 고친다. 금액·수수료·시각은 건드리지 않는다.
+     * 출발지·도착지가 **둘 다 제대로 읽힌** 콜끼리는 이 규칙을 쓰지 않는다 — 1분 사이 같은 요금의
+     * 다른 콜을 하나로 묶으면 매출 기록이 사라진다.
+     */
+    private fun findSuspectRouteTwin(
+        programId: String,
+        fromPlace: String,
+        viaPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0) return null
+        if (isSuspectRoute(fromPlace, toPlace)) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - SUSPECT_ROUTE_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                if (!isSuspectRoute(call.fromPlace, call.toPlace)) continue
+                return call.copy(fromPlace = fromPlace, viaPlace = viaPlace, toPlace = toPlace)
+            }
+        }
+        return null
+    }
+
+    /**
+     * 구간이 지명이 아니라 콜 조건 낱말·칸 이름표로만 적혔는지 (v1.1.6) —
+     * `퀵보드… → 정장필…`, `지사명 → 세곡동` 처럼 장소를 못 읽은 화면을 가른다.
+     */
+    private fun isSuspectRoute(fromPlace: String, toPlace: String): Boolean =
+        fromPlace.isBlank() || toPlace.isBlank() ||
+            isLabelPlace(fromPlace) || isLabelPlace(toPlace) ||
+            PlaceNormalizer.isCallOptionOnly(fromPlace) || PlaceNormalizer.isCallOptionOnly(toPlace)
 
     /**
      * **출발지로 쓰이면 안 되는 이름표 글자** (v1.0.58) — 실기기 캡처 `51000`.

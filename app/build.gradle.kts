@@ -54,14 +54,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.5 — 대기·운행 시간 UI/리포트 제거(사용자: `"대리장부 대기나운행시간빼자"`),
-        //  동선을 유료 운행(실선)·공차 이동(점선)·방향 화살표로 상세하게, 지도 확대·핀·라벨 축소,
-        //  지오코딩 보완(`여주가남` → 여주 가남읍, 출발은 내 위치·도착은 다음 콜 기준)
+        // 대리장부 v1.1.6 — 로지 배차 상세의 콜 조건 칩(`퀵보드… → 법인후… → 정장필…`)이 구간으로 읽히던 것을 막고,
+        //  짧은 사이 같은 플랫폼·같은 금액의 콜이 콜 조건 낱말 구간으로 먼저 들어갔으면 제대로 읽힌 구간으로 고친다 (2026-12-13 95,000원 중복)
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 46
-        versionName = "1.1.5"
+        versionCode = 47
+        versionName = "1.1.6"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

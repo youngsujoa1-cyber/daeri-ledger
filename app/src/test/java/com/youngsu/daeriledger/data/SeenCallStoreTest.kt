@@ -978,4 +978,51 @@ class SeenCallStoreTest {
             )
         )
     }
+
+    // ============================================================ v1.1.6
+    // 실기기: 2026-12-13 16:45·16:46 — 로지 조건 칩이 구간으로 읽혀 95,000원 콜이 두 건이 됐다
+
+    /** 조건 칩만 남은 줄 — `퀵보드… → 법인후… → 정장필…` 95,000원 */
+    private fun optionChipRow(at: Long) = SeenCall(
+        capturedAt = at,
+        programId = "roji",
+        programLabel = "로지",
+        fromPlace = "퀵보드…",
+        viaPlace = "법인후…",
+        toPlace = "정장필…",
+        amount = 95_000,
+        status = CallStatus.ASSIGNED
+    )
+
+    @Test
+    fun `v1_1_6 - 조건 칩으로 저장된 줄은 제대로 읽힌 구간으로 고친다`() {
+        val t = 1_767_000_000_000L
+        val garbageId = store.insert(optionChipRow(t))
+
+        // 1분 뒤 같은 콜이 `여주삼군 → 잠실` 로 제대로 읽혔다
+        val twin = store.findRecentDuplicate(
+            "roji", "여주삼군", "잠실", 95_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜이 새 줄로 쌓였어요", twin)
+        assertEquals("같은 줄을 돌려줘야 해요", garbageId, twin!!.id)
+        assertEquals("여주삼군", twin.fromPlace)
+        assertEquals("잠실", twin.toPlace)
+        assertEquals("", twin.viaPlace)
+
+        // 5분이 지나면 새 콜 — 조건 칩 줄과 견주는 규칙은 짧은 시간만 본다
+        assertNull(
+            "시간 창을 넘겼는데도 합쳤어요",
+            store.findRecentDuplicate("roji", "여주삼군", "잠실", 95_000, t + 6 * 60_000L, newStatus = CallStatus.ASSIGNED)
+        )
+    }
+
+    @Test
+    fun `v1_1_6 - 둘 다 제대로 읽힌 다른 콜은 같은 요금이어도 합치지 않는다`() {
+        val t = 1_767_000_000_000L
+        store.insert(call(t, from = "정자동", to = "역삼역", amount = 95_000, status = CallStatus.ASSIGNED, program = "roji"))
+        assertNull(
+            "다른 콜을 하나로 묶었어요",
+            store.findRecentDuplicate("roji", "여주삼군", "잠실", 95_000, t + 60_000L, newStatus = CallStatus.ASSIGNED)
+        )
+    }
 }

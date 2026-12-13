@@ -535,6 +535,48 @@ object PlaceNormalizer {
     fun isTruncated(place: String?): Boolean = ELLIPSIS.containsMatchIn(place.orEmpty())
 
     /**
+     * **콜의 조건·옵션 낱말** — 지명이 아니다 (v1.1.6 — 실기기 제보 `52727`, 2026-12-13 로지 배차 상세).
+     *
+     * 로지 배차/오더 상세의 조건 칩 `퀵보드`(전동킥보드로 이동) · `법인후불` · `정장필수` 가 한 줄에
+     * 화살표로 이어져 내려와 `퀵보드… → 법인후… → 정장필…` 이라는 가짜 구간이 만들어졌고,
+     * 같은 `95,000원` 콜이 1분 뒤 제대로(`여주삼군 → 잠실`) 읽혀 장부에 두 건으로 들어갔다.
+     * 앱이 좁은 칩에 조건을 그려 `…` 로 잘라 보내므로, 잘린 꼬리·괄호 설명은 떼고 견준다.
+     */
+    private val CALL_OPTION_WORDS = setOf(
+        // 이동·차량 조건
+        "퀵보드", "킥보드", "전동킥보드", "전기킥보드", "자전거", "도보", "대중교통",
+        // 결제 조건
+        "법인후불", "법인후", "법인카드", "법인", "후불", "현금", "선불", "계좌", "계좌이체",
+        "카드", "포인트", "상품권", "쿠폰", "현장결제",
+        // 복장 조건
+        "정장필수", "정장필", "정장", "반정장", "세미정장", "평상복", "자유복", "복장",
+        // 운행 조건
+        "왕복", "편도", "왕복운행", "지정", "예약", "급구", "신차", "수입차", "국산차", "렌트"
+    )
+
+    /**
+     * 칸 전체가 콜 조건·옵션 낱말뿐인지 — `퀵보드…` · `법인후…` · `정장필수` · `정장필수,왕복` (v1.1.6).
+     *
+     * 좁은 칩에서 잘린 꼬리(`…`·`...`)와 설명 괄호(`퀵보드(전동킥보드)`)는 떼고 본다.
+     * `퀵보드수리점`·`정장동` 처럼 낱말 뒤에 지명 글자가 더 붙은 칸은 조건으로 보지 않는다.
+     */
+    fun isCallOptionOnly(place: String?): Boolean {
+        var value = place.orEmpty().trim()
+        if (value.isEmpty()) return false
+        value = value.replace(Regex("""\s*\([^)]*$"""), "").trim()
+        value = value.replace(Regex("""\s*\([^)]*\)"""), "").trim()
+        value = value.trimEnd('.', '·', '…', ',', '!', '?', ']', '】', ')', '）').trim()
+        if (value.isEmpty()) return false
+        val compact = value.replace(" ", "")
+        if (compact in CALL_OPTION_WORDS) return true
+        // `정장필수,왕복` · `퀵보드/왕복` 처럼 조건 낱말만 이어 붙은 칸
+        val parts = value.split('/', ',', '·', '+', '|')
+            .map { it.replace(" ", "") }
+            .filter { it.isNotEmpty() }
+        return parts.size >= 2 && parts.all { it in CALL_OPTION_WORDS }
+    }
+
+    /**
      * 두 장소의 **상세 주소(건물명·지번까지)가 같은지** — 동 이름만 같은 다른 콜과 가른다 (v1.0.58).
      *
      * 실기기 제보(2026-12-05): 같은 날 `정자동 젤존빌딩 → 수내동`(15,000원)을 탄 뒤

@@ -1986,7 +1986,11 @@ object CallScreenParser {
         val from = parts.first()
         val to = parts.last()
         if (!isPlaceLike(from) || !isPlaceLike(to) || from == to) return null
-        val via = if (parts.size >= 3) parts.subList(1, parts.size - 1).joinToString(" · ") else ""
+        // 가운데 조각도 **지명일 때만** 경유지로 쓴다 (v1.1.6) — `여주삼군 → 법인후불 → 잠실` 처럼
+        // 결제·복장·옵션 낱말이 구간 사이에 끼어 들어오면 경유지로 읽지 않는다
+        val via = if (parts.size >= 3) {
+            parts.subList(1, parts.size - 1).filter { isPlaceLike(it) }.joinToString(" · ")
+        } else ""
         return Route(from, via, to)
     }
 
@@ -3425,6 +3429,8 @@ object CallScreenParser {
         if (text in ALL_LABELS) return false
         // 이름표만 있는 칸(`지사명`·`기사명`)은 장소가 아니다 (v1.0.58)
         if (isLabelCell(text)) return false
+        // 콜 조건·옵션 낱말만 남은 칸(`퀵보드…`·`법인후…`·`정장필…`)은 장소가 아니다 (v1.1.6)
+        if (PlaceNormalizer.isCallOptionOnly(text)) return false
         // 자동배차 지역 설정 창의 제목·칸(`자배 도착지설정`·`도착지 설정`)도 장소가 아니다 (v1.0.64)
         if (isAutoRegionSettingLine(text)) return false
         // 추천·제휴 배지는 장소가 아니다 (v1.0.45 — `분당동 → 추천가 | 제휴 |`)
