@@ -2,6 +2,7 @@ package com.youngsu.daeriledger.auto
 
 import com.youngsu.daeriledger.data.CallStatus
 import com.youngsu.daeriledger.data.PaymentType
+import com.youngsu.daeriledger.data.PlaceNormalizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -3632,5 +3633,44 @@ class CallScreenParserTest {
             line.startsWith("예상 후불요금") -> "예상 후불요금 : 0원"
             else -> line
         }
+    }
+
+    // ============================================================ v1.1.14
+    // 실기기 제보(2026-12-14 21:15 로지D1 `52845`) — `상세배차정보` 창을 그대로 읽은 30줄.
+    //  장부에 `21:12 정자동 → 주별내동` · `21:12 연기 → 별내동` 두 건이 들어간 화면이다.
+
+    @Test
+    fun `v1_1_14 - 상세배차정보 창의 회사·자택 두 줄은 정자동·별내동으로 짧아진다`() {
+        val screen = listOf(
+            "상세배차정보", "경로 안내", "출발지", "[회사]분당정자동 25-1 에스케이유타워",
+            "도착지", "[자택]남양주별내동.남광하우스토리 ■법인후불/", "요금", "55000원", "운행 중"
+        )
+        val call = CallScreenParser.parse(screen)
+        assertNotNull("배차 상세의 두 줄을 놓쳤어요", call)
+        assertEquals(55_000, call!!.amount)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+        // 장부에 들어가는 이름 — `남양` 만 떼진 `주별내동` 이 나오면 안 된다
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(call.toPlace))
+    }
+
+    @Test
+    fun `v1_1_14 - 상세배차정보 창 30줄만으로는 가짜 콜을 만들지 않는다`() {
+        // 21:15:06 접근성이 읽은 그대로 — 단추·상황실 번호·입금액·적요·차량번호가 섞여 있다.
+        //  이 창만 보고는 콜을 만들지 않는다(구간 칸이 이름표 없이 떨어져 있다).
+        //  두 건이 들어간 것은 같은 콜을 **다른 화면**이 다르게 읽었기 때문이고,
+        //  그 중복은 SeenCallStore 의 `같은 순간` 규칙(v1.1.14)이 막는다.
+        val screen = listOf(
+            "상세배차정보", "상세배차정보", "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기",
+            "출발대기: 0분 3초", "중간대기:", "운행 중 (중간 대기 시작)", "상황실", "07089490500",
+            "굿서비스 굿서비스", "발주사 이용개시번호", "92201484897", "요금", "55000원", "서명", "입금액",
+            "11000원", "고객", "법인 법인명:S/SK주식회사/AXⓐ 김광수/부문장", "메모",
+            "[회사]분당정자동 25-1 에스케이유타워", "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+            "안전운행,친절서비스필/청바지,모자,츄리닝,킥보드外불가", "[차량]125호7745", "적요",
+            "[굿서비스 07089490500 21:11] 고객1.0/ 고객과의 거리: 89미터 ★대기,경유 발생시 종료후 상황실연락必★",
+            "전화", "0508-5073-8340", "전화"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        assertTrue("이 창이 콜을 만들면 안 됩니다: $calls", calls.isEmpty())
     }
 }

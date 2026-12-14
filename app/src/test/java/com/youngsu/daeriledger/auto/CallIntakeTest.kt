@@ -1941,6 +1941,38 @@ class CallIntakeTest {
     private fun rojiSettledScreen() =
         listOf("로지", "19:26", "여주삼군 → 32분대기-잠실...", "100,000원", "후불", "배차완료")
 
+    // 실기기 제보(2026-12-14 21:12 로지D1 `52843`·`52845`) — `55,000원` 법인 후불 콜 하나가
+    //  `21:12 정자동 → 주별내동` · `21:12 연기 → 별내동` 으로 장부에 두 건 들어갔다.
+
+    @Test
+    fun `v1_1_14 - 같은 콜이 두 화면에서 다른 지명으로 읽혀도 장부에 한 건만 들어간다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_766_000_000_000L
+        // ① 상세배차정보 창 — 회사/자택 두 줄
+        val detail = listOf(
+            "상세배차정보", "경로 안내", "출발지", "[회사]분당정자동 25-1 에스케이유타워",
+            "도착지", "[자택]남양주별내동.남광하우스토리 ■법인후불/", "요금", "55000원", "운행 중"
+        )
+        val first = intake.handleScreen(roji, detail, now = base)
+        assertNotNull("배차 콜을 놓쳤어요", first)
+        val ride = first!!.ride
+        assertNotNull("자동 등록이 켜져 있는데 장부에 안 들어갔어요", ride)
+        assertEquals("정자동", ride!!.fromPlace)
+        assertEquals("별내동", ride.toPlace)
+        assertEquals(55_000, ride.gross)
+
+        // ② 같은 콜이 다른 화면에서 `연기 → 별내동` 으로 읽혔다 (40초 뒤)
+        val second = intake.handleScreen(
+            roji,
+            listOf("로지", "출발지", "연기", "도착지", "별내동", "요금", "55000원", "운행 중"),
+            now = base + 40_000L
+        )
+        assertNotNull(second)
+        assertFalse("같은 콜이 새 줄로 쌓였어요", second!!.storedNew)
+        assertEquals("같은 콜이 여러 건으로 들어갔어요", 1, store.count())
+        assertEquals("같은 콜이 장부에 두 번 들어갔어요", 1, repo.counts().first)
+    }
+
     @Test
     fun `v1_1_7 - 사무실이 정산 메모를 붙인 같은 로지 콜은 새 건으로 넣지 않는다`() {
         val base = 1_767_000_000_000L

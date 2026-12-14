@@ -531,6 +531,8 @@ class CallIntake(
             amount = call.amount,
             now = at
         )
+        // v1.1.14 — 같은 순간(2분)에 같은 요금·같은 도착지로 들어온 운행이면 같은 콜이다.
+        //  출발지 칸이 엉뚱한 낱말(`연기`)로 읽혀 위 두 검사를 모두 빗나가도 장부에는 한 건만 남긴다
         val existing = if (distinctDetail) null else (repo.findDuplicateRide(
             platformId = draft.platformId,
             gross = draft.gross,
@@ -547,6 +549,13 @@ class CallIntake(
             toPlace = draft.toPlace,
             atMs = draft.timeMillis,
             windowMs = DUPLICATE_RIDE_WINDOW_MS
+        ) ?: repo.findMomentDuplicateRide(
+            platformId = draft.platformId,
+            gross = draft.gross,
+            net = draft.net,
+            toPlace = draft.toPlace,
+            atMs = draft.timeMillis,
+            windowMs = SAME_MOMENT_WINDOW_MS
         ))
         if (existing != null) {
             settings.lastPlatformId = call.programId
@@ -585,6 +594,13 @@ class CallIntake(
          * **v1.0.57** 부터는 그 사이에 다른 콜을 새로 잡았더라도 같은 콜이면 새 기록도 새 줄도 만들지 않는다.
          */
         const val DUPLICATE_RIDE_WINDOW_MS = 24 * 60 * 60_000L
+
+        /**
+         * **같은 순간에 같은 요금·같은 도착지로 들어온 운행**을 한 건으로 보는 창 (2분, v1.1.14).
+         * [SeenCallStore.SAME_MOMENT_WINDOW_MS] 와 같은 뜻이다 — 콜 목록을 거치지 않고
+         * 장부에 바로 들어오는 길에서도 같은 콜이 두 번 적히지 않게 한 번 더 본다.
+         */
+        const val SAME_MOMENT_WINDOW_MS = 2 * 60_000L
 
         /** 목록에서 쓸 상태 이름 */
         fun statusLabel(status: CallStatus): String = status.label

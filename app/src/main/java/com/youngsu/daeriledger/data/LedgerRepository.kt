@@ -235,6 +235,51 @@ class LedgerRepository(context: Context) {
         return null
     }
 
+    /**
+     * **같은 순간에 같은 요금·같은 도착지로 두 번 들어온 같은 운행인지** — [windowMs](기본 2분) 안 (v1.1.14).
+     *
+     * 실기기 제보(2026-12-14 21:12 로지D1 `52843`): `55,000원` 법인 후불 콜 하나가 두 화면에서
+     * `정자동 → 주별내동` 과 `연기 → 별내동` 으로 읽혀 장부에 두 건이 들어갔다. [findDuplicateRide] 는
+     * 출발·도착을 다 견주므로, 출발지가 엉뚱하게 읽힌 이 경우를 막지 못한다.
+     *
+     * 2분 안에 같은 요금·같은 목적지의 운행이 둘일 수는 없으므로 **도착지만** 견준다.
+     * 그보다 긴 시간은 쓰지 않는다 — 다른 동에서 떠나 같은 목적지로 같은 요금을 받는
+     * 실제 재운행이 사라질 수 있다.
+     */
+    fun findMomentDuplicateRide(
+        platformId: String,
+        gross: Int,
+        net: Int,
+        toPlace: String,
+        atMs: Long,
+        windowMs: Long
+    ): Ride? {
+        if (toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_RIDES, null,
+            "${LedgerDb.C_PLATFORM} = ? AND ${LedgerDb.C_TIME} BETWEEN ? AND ?",
+            arrayOf(platformId, (atMs - windowMs).toString(), (atMs + windowMs).toString()),
+            null, null, "${LedgerDb.C_TIME} ASC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val ride = c.toRide()
+                if (ride.gross != gross && ride.net != net) continue
+                if (!sameMomentPlace(ride.toPlace, toPlace)) continue
+                return ride
+            }
+        }
+        return null
+    }
+
+    /** 같은 순간의 도착지인지 — 같은 곳이거나, 짧은 이름이 서로를 담고 있으면 같은 곳 (v1.1.14) */
+    private fun sameMomentPlace(a: String, b: String): Boolean {
+        if (PlaceNormalizer.samePlace(a, b)) return true
+        val left = PlaceNormalizer.shortArea(a).ifBlank { a }.replace(" ", "")
+        val right = PlaceNormalizer.shortArea(b).ifBlank { b }.replace(" ", "")
+        if (left.isEmpty() || right.isEmpty()) return false
+        return left.contains(right) || right.contains(left)
+    }
+
     /** 그 영업일의 운행 — 기록 순서대로(이른 시간이 위, 늦은 시간이 아래). */
     fun ridesForDay(day: LocalDate): List<Ride> =
         db.query(

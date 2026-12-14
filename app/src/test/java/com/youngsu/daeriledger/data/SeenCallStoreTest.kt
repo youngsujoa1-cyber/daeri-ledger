@@ -1053,4 +1053,49 @@ class SeenCallStoreTest {
         assertTrue("없는 기록 id 는 빈 결과", repo.callPlacesForRides(listOf(ride.id + 999L)).isEmpty())
         assertTrue(repo.callPlacesForRides(emptyList()).isEmpty())
     }
+
+    // ============================================================ v1.1.14
+    // 실기기 제보(2026-12-14 21:12 로지D1 `52843`·`52845`) — `55,000원` 법인 후불 콜 하나가
+    //  `21:12 정자동 → 주별내동` · `21:12 연기 → 별내동` 으로 같은 시각 두 건이 장부에 들어갔다.
+
+    @Test
+    fun `v1_1_14 - 같은 순간에 같은 요금·같은 도착지면 출발지가 다르게 읽혀도 같은 콜이다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(
+                t, from = "분당정자동 25-1 에스케이유타워", to = "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+                amount = 55_000, status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
+        val twin = store.findRecentDuplicate(
+            "roji", "연기", "별내동", 55_000, t + 40_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 시각 같은 콜이 두 줄로 쌓였어요", twin)
+        assertEquals(id, twin!!.id)
+        assertEquals("같은 콜이 여러 건으로 쌓였어요", 1, store.count())
+    }
+
+    @Test
+    fun `v1_1_14 - 2분이 지나면 출발지가 다른 같은 요금·같은 도착지는 새 콜이다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "분당정자동", to = "별내동", amount = 55_000, status = CallStatus.ASSIGNED, program = "roji")
+        )
+        assertNull(
+            "같은 순간이 아닌 콜을 하나로 묶었어요",
+            store.findRecentDuplicate("roji", "증포동", "별내동", 55_000, t + 5 * 60_000L, newStatus = CallStatus.ASSIGNED)
+        )
+    }
+
+    @Test
+    fun `v1_1_14 - 같은 순간이라도 도착지가 다르면 새 콜이다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "정자동", to = "별내동", amount = 55_000, status = CallStatus.ASSIGNED, program = "roji")
+        )
+        assertNull(
+            "도착지가 다른 콜을 하나로 묶었어요",
+            store.findRecentDuplicate("roji", "연기", "수내동", 55_000, t + 40_000L, newStatus = CallStatus.ASSIGNED)
+        )
+    }
 }

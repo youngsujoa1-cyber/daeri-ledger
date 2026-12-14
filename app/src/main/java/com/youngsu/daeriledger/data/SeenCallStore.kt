@@ -162,6 +162,22 @@ class SeenCallStore(context: Context) {
         const val MEMO_RECALL_WINDOW_MS = 24 * 60 * 60_000L
 
         /**
+         * **같은 순간에 같은 요금·같은 도착지로 두 번 읽힌 콜**을 한 건으로 보는 창 (2분, v1.1.14).
+         *
+         * 실기기 제보(2026-12-14 21:12 `52843`·`52845`, 로지D1): `55,000원` 콜 하나가 배차 상세의
+         * 회사/자택 두 줄로는 `분당정자동 … → 남양주별내동 …` 으로, 다른 화면에서는
+         * `연기 → 별내동` 으로 읽혀 **같은 시각에 두 건**이 장부에 들어갔다. 두 줄의 출발지가
+         * 서로를 닮지 않아 어떤 구간 규칙도 걸리지 않았다.
+         *
+         * 2분 안에 같은 앱·같은 금액·같은 도착지의 잡은 콜이 둘일 수는 없다 — 기사 한 사람이
+         * 그 사이에 다른 콜을 마치고 또 같은 요금·같은 목적지 콜을 잡을 수 없기 때문이다.
+         * 그래서 짧은 창에서는 **출발지 표기가 얼마든 달라도** 같은 콜로 본다 ([findSameMomentTwin]).
+         * 창을 넓히면 다른 동에서 떠나 같은 목적지로 같은 요금을 받는 실제 재운행까지 막히므로,
+         * 지금까지의 2시간 규칙([SAME_DEST_WINDOW_MS])은 그대로 두고 이 창만 더한다.
+         */
+        const val SAME_MOMENT_WINDOW_MS = 2 * 60_000L
+
+        /**
          * `떴던 콜` 목록에 남기는 최대 건수 — 넘치면 오래된 것부터 지운다 (기기 저장 공간 보호).
          * v1.0.46: 25 → **v1.0.71: 40** (사용자: `"떳던콜보관도 40개정도가자"` — 놓친 콜을 더 오래 본다)
          */
@@ -406,6 +422,11 @@ class SeenCallStore(context: Context) {
         //   메모가 붙어 구간 글자가 달라져도 하루 안의 같은 콜이다
         if (newStatus.isDriven) {
             findSettlementMemoTwin(programId, fromPlace, viaPlace, toPlace, now)?.let { return it }
+        }
+        // 0-3. **같은 순간에 같은 요금·같은 도착지로 다르게 읽혔다** (v1.1.14) — 출발지 표기가
+        //   서로 닮지 않아 위 규칙들이 모두 빗나가는 경우(`정자동 → 주별내동` ↔ `연기 → 별내동`)
+        if (newStatus.isDriven) {
+            findSameMomentTwin(toPlace, amount, now)?.let { return it }
         }
         // 5. 잡은 콜을 다시 읽었다 — 장부에 이미 넣었어도 24시간 안의 같은 콜이면 새 줄을 만들지 않는다
         if (newStatus.isDriven) {
@@ -742,6 +763,54 @@ class SeenCallStore(context: Context) {
             }
         }
         return false
+    }
+
+    /**
+     * **같은 순간에 같은 요금·같은 도착지로 두 번 읽힌 콜** — [SAME_MOMENT_WINDOW_MS](2분) 안 (v1.1.14).
+     *
+     * 실기기 제보(2026-12-14 21:12·21:15 로지D1 `52843`·`52845`): `55,000원` 법인 후불 콜 하나가
+     * 배차 상세에서는 `분당정자동 … → 남양주별내동 …`(`주별내동` 으로 잘려 저장)으로, 다른 화면에서는
+     * `연기 → 별내동` 으로 읽혀 `오늘 운행` 에 **같은 시각 두 건**이 들어갔다.
+     *
+     * - 같은 프로그램 · 같은 금액 · **잡은 콜** · 2분 안
+     * - 도착지가 같은 곳 — [PlaceNormalizer.samePlace] 또는 공백을 뺀 글자의 포함 관계
+     *   (`남양주별내동 …` ↔ `별내동`)
+     * - **출발지는 따지지 않는다** — 이만큼 짧은 사이에 기사 한 사람이 같은 요금·같은 목적지 콜을
+     *   두 번 잡을 수는 없고, 화면이 칸을 잘못 읽으면 출발지가 엉뚱한 낱말(`연기`)이 될 수 있다.
+     *
+     * 2분을 넘기면 이 규칙은 쓰지 않는다 — 다른 동에서 떠나 같은 목적지로 같은 요금을 받는
+     * 실제 재운행은 지금까지처럼 [findSameDestinationTwin] 의 2시간 규칙이 가른다.
+     */
+    private fun findSameMomentTwin(
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0 || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ?",
+            arrayOf((now - SAME_MOMENT_WINDOW_MS).toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                if (call.amount != amount) continue
+                if (!sameMomentPlace(call.toPlace, toPlace)) continue
+                return call
+            }
+        }
+        return null
+    }
+
+    /** 같은 순간의 도착지인지 — 같은 곳이거나, 한쪽이 다른 쪽을 담고 있으면 같은 곳 (v1.1.14) */
+    private fun sameMomentPlace(a: String, b: String): Boolean {
+        if (PlaceNormalizer.samePlace(a, b)) return true
+        val left = PlaceNormalizer.shortArea(a).ifBlank { a }.replace(" ", "")
+        val right = PlaceNormalizer.shortArea(b).ifBlank { b }.replace(" ", "")
+        if (left.isEmpty() || right.isEmpty()) return false
+        return left.contains(right) || right.contains(left)
     }
 
     /**

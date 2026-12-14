@@ -396,4 +396,48 @@ class PlaceNormalizerTest {
         // 메모를 떼도 다른 곳이면 다른 콜이다
         assertFalse(PlaceNormalizer.sameWaitMemoPlace("32분대기-잠실...", "삼성동"))
     }
+
+    // 실기기 제보(2026-12-14 21:12·21:15 로지D1 `52843`·`52845`) — `55,000원` 법인 후불 콜 하나가
+    // `21:12 정자동 → 주별내동` · `21:12 연기 → 별내동` 으로 장부에 두 건 들어갔다.
+    //  상세배차정보의 두 줄은 `[회사]분당정자동 25-1 에스케이유타워` ·
+    //  `[자택]남양주별내동.남광하우스토리 ■법인후불/` 이었다.
+
+    @Test
+    fun `v1_1_14 - 시 이름이 붙어 읽힌 동은 남양주별내동이 아니라 별내동이다`() {
+        // `남양` + `주별내동` 으로 잘려 장부에 `주별내동` 이라는 없는 동네가 들어갔다
+        assertEquals("별내동", PlaceNormalizer.shortArea("남양주별내동"))
+        assertEquals("별내동", PlaceNormalizer.shortArea("남양주별내동.남광하우스토리"))
+        assertEquals("별내동", PlaceNormalizer.shortArea("[자택]남양주별내동.남광하우스토리 ■법인후불/"))
+        // 시 이름을 떼는 규칙은 그대로 — 생활권·시 이름이 붙은 다른 지명도 같은 결과다
+        assertEquals("정자동", PlaceNormalizer.shortArea("분당정자동 25-1 에스케이유타워"))
+        assertEquals("정자동", PlaceNormalizer.shortArea("성남시분당구정자동"))
+        assertEquals("신봉동", PlaceNormalizer.shortArea("(용인시수지구)수지신봉동"))
+        assertEquals("인창동", PlaceNormalizer.shortArea("(구리시)구리인창동한진그랑빌@/"))
+        assertEquals("마장면", PlaceNormalizer.shortArea("마장면오천리"))
+    }
+
+    @Test
+    fun `v1_1_14 - 견주는 동 이름도 시 이름을 떼고 견준다`() {
+        assertEquals("별내동", PlaceNormalizer.dongOf("남양주별내동"))
+        assertEquals("별내동", PlaceNormalizer.dongOf("[자택]남양주별내동.남광하우스토리 ■법인후불/"))
+        assertEquals("정자동", PlaceNormalizer.dongOf("분당정자동"))
+        assertEquals("정자동", PlaceNormalizer.dongOf("[회사]분당정자동 25-1 에스케이유타워"))
+        assertEquals("정자동", PlaceNormalizer.dongOf("성남시분당구정자동"))
+        // 짧은 지명은 그대로 둔다
+        assertEquals("성내3동", PlaceNormalizer.dongOf("성내3동"))
+        assertEquals("태평리", PlaceNormalizer.dongOf("성남시 수정구 태평리"))
+    }
+
+    @Test
+    fun `v1_1_14 - 같은 동네를 다르게 읽은 두 줄은 같은 곳이다`() {
+        val home = "[자택]남양주별내동.남광하우스토리 ■법인후불/"
+        val company = "[회사]분당정자동 25-1 에스케이유타워"
+        assertTrue(PlaceNormalizer.samePlace(home, "별내동"))
+        assertTrue(PlaceNormalizer.samePlace("별내동", home))
+        assertTrue(PlaceNormalizer.samePlace(company, "정자동"))
+        assertTrue(PlaceNormalizer.samePlace("정자동", "분당정자동"))
+        // 다른 곳은 여전히 다른 곳이다
+        assertFalse(PlaceNormalizer.samePlace("증포동", "논현동"))
+        assertFalse(PlaceNormalizer.samePlace("정자동", "별내동"))
+    }
 }

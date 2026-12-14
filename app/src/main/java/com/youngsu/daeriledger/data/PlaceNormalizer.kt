@@ -45,12 +45,29 @@ object PlaceNormalizer {
         // 앞에 붙은 콜 조건 꼬리표(`즉후/^`·`상담/`)와 표시 기호를 먼저 뗀다 (v1.0.62)
         val text = stripLeadNoise(place?.trim().orEmpty())
         if (text.isEmpty()) return ""
-        for (raw in text.split(SPLIT)) {
+        // 건물 이름은 가운뎃점으로 이어 붙는다(`남양주별내동.남광하우스토리`) — 점에서도 끊는다 (v1.1.14)
+        for (raw in text.split(SPLIT_WITH_DOT)) {
             val token = raw.trim('.', ':', '-', '|', '\'', '"', '*', '#', '^', '[', ']', '(', ')')
             if (token.length < 2) continue
-            if (DONG_TOKEN.matches(token) || RI_TOKEN.matches(token) || GA_TOKEN.matches(token)) return token
+            // 시·생활권 이름이 붙어 읽힌 동(`남양주별내동`·`분당정자동`)은 **동 이름만** 남긴다 (v1.1.14)
+            if (DONG_TOKEN.matches(token)) return dongPart(token)
+            if (RI_TOKEN.matches(token) || GA_TOKEN.matches(token)) return token
         }
         return ""
+    }
+
+    /**
+     * 붙어 읽힌 동네 이름에서 **동 이름만** 떼어 낸다 — `남양주별내동` → `별내동`, `분당정자동` → `정자동` (v1.1.14).
+     *
+     * 실기기 제보(2026-12-14 21:12·21:15 로지D1): 배차 상세의 도착지 칸이 `[자택]남양주별내동.남광하우스토리` 로
+     * 읽혀 장부에 `주별내동` 이 들어갔고, 같은 콜이 `정자동 → 별내동` 으로 다시 읽히자 [samePlace] 가
+     * `분당정자동` ↔ `정자동`·`남양주별내동` ↔ `별내동` 을 **다른 곳**으로 보아 중복 등록을 막지 못했다.
+     * 시 이름이 붙은 글자는 지금까지도 [shortArea] 가 떼어 냈지만, 견주기에 쓰는 [dongOf] 는 통째로 돌려주고 있었다.
+     */
+    private fun dongPart(token: String): String {
+        trimAreaPrefix(token).let { if (it.isNotEmpty()) return it }
+        adminTail(token).let { if (it.isNotEmpty()) return it }
+        return token
     }
 
     /**
@@ -485,7 +502,10 @@ object PlaceNormalizer {
      */
     private fun trimAreaPrefix(token: String): String {
         if (token.length < 5) return ""
-        for (start in 1..token.length - 3) {
+        // **긴 머리부터** 본다 (v1.1.14) — `남양주별내동` 은 `남양`+`주별내동` 으로도 잘리는데,
+        //  진짜 시 이름은 `남양주` 이고 동은 `별내동` 이다. 짧은 머리부터 보면 `주별내동` 이라는
+        //  없는 동네가 만들어진다 (실기기 2026-12-14 21:12 로지D1 `21:12 정자동 → 주별내동`).
+        for (start in token.length - 3 downTo 1) {
             val tail = token.substring(start)
             if (!AREA_SUFFIX_DONG.matches(tail)) continue
             val head = token.substring(0, start)
