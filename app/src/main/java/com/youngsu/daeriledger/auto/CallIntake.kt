@@ -61,6 +61,13 @@ class CallIntake(
      */
     private val lock = Any()
 
+    /**
+     * **로지 `상세배차정보`·`상세완료정보` 의 상단·하단을 이어 붙이는 기억** (v1.1.15).
+     * 이 화면은 위에 `요금`, 아래에 `출발지`·`도착지` 가 있어 한 화면 읽기로는 반쪽만 온다
+     * ([LogiDetailHold]). [lock] 안에서만 건드린다.
+     */
+    private val logiDetail = LogiDetailHold()
+
     /** 처리 결과 — 테스트에서 그대로 확인한다 */
     data class Outcome(
         val call: SeenCall,
@@ -92,7 +99,14 @@ class CallIntake(
         if (!settings.isWatchedApp(packageName, appName)) return@synchronized null
 
         // 한 화면에 콜 카드가 여러 개 떠 있으면 카드마다 한 건씩 (v1.0.36 — 로지·콜마너·카카오T 목록)
-        val parsedCalls = CallScreenParser.parseAll(texts)
+        // v1.1.15 — 로지 `상세배차정보`·`상세완료정보` 는 이 화면 전용 규칙으로 읽고, 위아래 스크롤로
+        //  나뉘어 온 반쪽을 [logiDetail] 로 이어 붙인다 (사용자: `"로지는여기만보면될듯해"`).
+        val detailFields = LogiDetailParser.read(texts)
+        val parsedCalls: List<ParsedCall> = if (detailFields != null) {
+            listOfNotNull(CallScreenParser.logiDetailCall(logiDetail.resolve(packageName, detailFields, now)))
+        } else {
+            CallScreenParser.parseAll(texts)
+        }
         if (parsedCalls.isEmpty()) return@synchronized null
 
         val programId = CallPrograms.programIdFor(packageName, appName)

@@ -134,6 +134,14 @@ data class ParsedCall(
  *   [isPlaceLike] 가 장소로 보지 않는다. (`50K` 는 두세 글자 영숫자라 길이·글자 조건을 그냥 통과했다)
  * - 진짜 도착지가 없는 화면은 콜을 만들지 않는다 — 가짜 도착지로 장부를 채우지 않는다.
  * - `요금 50K`·`후불35K` 같은 요금 칸의 금액 읽기는 그대로다.
+ *
+ * **v1.1.15 — 로지 `상세배차정보`·`상세완료정보` 는 전용 규칙으로만 읽는다 (사용자: `"로지는여기만보면될듯해"`).**
+ * 이 두 화면이 보이면 아래 일반 규칙을 타지 않고 [logiDetailCall] 로만 콜을 만든다 — 지명은 `출발지`·`도착지`
+ * 칸의 값만 쓰고 `메모`·`적요`·단추(`출발지 도착 연기`·`운행시작연기`)는 지명에서 뺀다
+ * (2026-12-14 21:12 제보: `출발지 도착 연기` 가 `출발지` 이름표로 읽혀 `연기 → 별내동` 가짜 콜).
+ * 결제는 반대로 `고객`·`메모`·`적요` 글자로 가른다(`■법인후불/`·`{후불25,000…}` → 후불, 굿서비스 콜은 현금 표기가 없으면 후불).
+ * 위아래 스크롤로 반쪽만 오는 화면은 [LogiDetailHold] 가 이어 붙이고, 칸 이름표 없이 `구간 + 요금` 만 있는
+ * 상세 화면(실기기 `51655`)은 메모·적요·단추를 덜어 낸 줄로 다시 본다.
  */
 object CallScreenParser {
 
@@ -581,9 +589,28 @@ object CallScreenParser {
      * 로지·콜마너·카카오T 대리 목록처럼 콜 카드가 여러 개 떠 있는 화면에서도
      * 카드마다 한 건씩 나온다. 읽은 순서(위 → 아래) 그대로.
      */
-    fun parseAll(texts: List<String>): List<ParsedCall> {
+    fun parseAll(texts: List<String>): List<ParsedCall> = parseAll(texts, skipDetail = false)
+
+    /**
+     * @param skipDetail `true` 면 로지 상세 화면 분기를 건너뛰고 일반 규칙으로만 읽는다 —
+     *   상세 화면에 `출발지`·`도착지` 칸이 없어 `구간 + 요금` 만 있는 경우의 두 번째 읽기 (v1.1.15)
+     */
+    private fun parseAll(texts: List<String>, skipDetail: Boolean): List<ParsedCall> {
         val lines = normalize(texts)
         if (lines.isEmpty()) return emptyList()
+        // **로지 `상세배차정보`·`상세완료정보` 는 이 화면 전용 규칙으로만 읽는다** (v1.1.15).
+        //  기사는 콜을 잡으면 반드시 이 화면을 열고, 지명은 `출발지`·`도착지` 칸에만 있다
+        //  (사용자: `"아무리생각해도 이화면은다여니까 로지는여기만보면될듯해"`).
+        //  아래 일반 규칙(화살표·이름표·두 줄 블록)은 단추(`출발지 도착 연기`)와 메모(`[회사]분당정자동 …`)를
+        //  지명으로 읽어 `연기 → 별내동`·`정자동 → 주별내동` 같은 가짜 콜을 만들었다 (2026-12-14 21:15 제보).
+        if (!skipDetail) {
+            LogiDetailParser.read(lines)?.let { detail ->
+                logiDetailCall(detail)?.let { return listOf(it) }
+                // 칸 이름표 없이 `석촌동 → 안산원시동 65,000원` 만 적힌 화면 — 메모·적요·단추를 덜어 낸 줄로 다시 본다
+                val rest = LogiDetailParser.fallbackLines(lines)
+                return if (rest.size >= 2) parseAll(rest, skipDetail = true) else emptyList()
+            }
+        }
         // 콜마너 **과거 운행 내역 조회 화면**은 새 콜이 아니다 — `운행 종료` 를 `운행 완료` 로 읽어
         // 1시간 뒤 같은 콜이 장부에 또 들어가던 문제 (v1.0.58 · 실기기 캡처 `50996`)
         if (isPastTripLookup(lines)) return emptyList()
@@ -826,6 +853,58 @@ object CallScreenParser {
         }
         return out
     }
+
+    /**
+     * **로지 `상세배차정보`·`상세완료정보` 한 장을 콜로 바꾼다** (v1.1.15).
+     *
+     * 지명([LogiDetailFields.fromPlace]·[LogiDetailFields.toPlace])과 `요금`([LogiDetailFields.amount])이
+     * 모두 있어야 콜이다 — 한쪽만 보이는 화면(위아래 스크롤)은 [LogiDetailHold] 가 이어 붙인 뒤에 넘어온다.
+     *
+     * - 결제 수단은 **`고객`·`메모`·`적요` 글자**로 가른다 — `■법인후불/`·`법인` 은 후불(CARD),
+     *   `현금`·`선불`·`계좌` 는 현금 (사용자: `"메모나 적요 가면 후불인지 현금인지 나와"`).
+     * - 상태는 제목이 가른다 — `상세배차정보` 는 [CallStatus.ASSIGNED], `상세완료정보` 는 [CallStatus.COMPLETED].
+     */
+    fun logiDetailCall(fields: LogiDetailFields?): ParsedCall? {
+        if (fields == null) return null
+        if (!fields.hasRoute || !fields.hasFare) return null
+        val from = cleanPlace(fields.fromPlace)
+        val to = cleanPlace(fields.toPlace)
+        if (!isPlaceLike(from) || !isPlaceLike(to) || from == to) return null
+        val paymentRead = readPayment(fields.paymentTexts)
+        // **굿서비스를 현금없으면 무조건 후불** (v1.1.15 — 사용자 지시 2026-12-14:
+        //  `"굿서비스는 현금없으면 무조건후불이좋겠다"`). 발주사·적요에 `굿서비스` 또는 그 번호가 있고
+        //  `현금`·`선불`·`계좌` 표기가 없으면 후불(CARD)로 본다. `일반 vip` 콜(52864)은 표기가 없으면 그대로 현금이다.
+        val goodService = fields.paymentTexts.any { line ->
+            line.contains(GOOD_SERVICE_NAME) || line.replace("-", "").contains(GOOD_SERVICE_NUMBER)
+        }
+        val cashMarked = fields.paymentTexts.any { line -> CASH_MARKS.any { line.contains(it) } }
+        val payment = if (paymentRead.type == PaymentType.CASH && goodService && !cashMarked) {
+            PaymentType.CARD
+        } else {
+            paymentRead.type
+        }
+        return ParsedCall(
+            fromPlace = from,
+            toPlace = to,
+            amount = fields.amount,
+            payment = payment,
+            paymentKnown = paymentRead.marked || payment != paymentRead.type,
+            status = if (fields.kind == LogiDetailKind.COMPLETE) CallStatus.COMPLETED else CallStatus.ASSIGNED,
+            // 경유콜 배지(`경)석촌동[노랑통닭]`)는 cleanPlace 가 떼어 내므로 **원문**에서 먼저 판정한다 (v1.1.15)
+            hasViaBadge = PlaceNormalizer.hasViaBadge(fields.fromPlace) ||
+                PlaceNormalizer.hasViaBadge(fields.toPlace),
+            rawTexts = fields.rawLines
+        )
+    }
+
+    /** 발주사·적요에 적히는 **굿서비스** 이름 — 현금 표기가 없으면 후불 (v1.1.15 — 사용자 지시) */
+    private const val GOOD_SERVICE_NAME = "굿서비스"
+
+    /** 굿서비스 사무실 번호(`07089490500`) — 하이픈을 뺀 모양으로도 본다 */
+    private const val GOOD_SERVICE_NUMBER = "07089490500"
+
+    /** 현금 결제 표기 — 이 말이 함께 있으면 굿서비스 콜이라도 현금이 이다 */
+    private val CASH_MARKS = listOf("현금", "선불", "계좌")
 
     /**
      * **요금 0 콜을 법인 후불 콜로 살릴지** (v1.1.3 — 실기기 제보 2026-12-12 `52594`).

@@ -2062,4 +2062,75 @@ class CallIntakeTest {
         assertTrue("다른 플랫폼 콜을 같은 콜로 묶었어요", other!!.storedNew)
         assertEquals(2, store.count())
     }
+
+    // ============================================================ v1.1.15 — 로지 상세배차정보
+
+    /** `52845` — 상세배차정보 상단 (요금·고객·메모·적요만 보이는 화면) */
+    private val detailTop = listOf(
+        "상세배차정보", "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기",
+        "운행 중 (중간 대기 시작)", "상황실", "07089490500", "굿서비스 굿서비스",
+        "발주사 이용개시번호", "92201484897", "요금", "55000원", "서명", "입금액", "11000원",
+        "고객", "법인 법인명:S/SK주식회사/AXⓐ 김광수/부문장", "메모",
+        "[회사]분당정자동 25-1 에스케이유타워", "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+        "[차량]125호7745", "적요",
+        "[굿서비스 07089490500 21:11] 고객1.0/ 고객과의 거리: 89미터 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "0508-5073-8340", "전화"
+    )
+
+    /** `52852` — 같은 콜의 하단 (출발지·도착지·오더번호) */
+    private val detailBottom = listOf(
+        "상세배차정보", "전화", "0508-5073-8340", "전화2", "전화",
+        "출발지", "분당정자동.SKU타워", "상세:경기 성남시 분당구 정자동 25-1 SKU타워",
+        "도착지", "경기 남양주시", "별내동)남양주별내동.남광하우스토리",
+        "고객ID", "7616", "오더번호", "1354646609",
+        "출발지 도착(19분 14초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    @Test
+    fun `v1_1_15 - 로지 상세배차정보 상단·하단을 한 건으로 장부에 넣는다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_768_000_000_000L
+        // 상단만으로는 아무것도 만들지 않는다 — 지명이 없다
+        assertNull(intake.handleScreen(roji, detailTop, now = base))
+        assertEquals(0, store.count())
+
+        val result = intake.handleScreen(roji, detailBottom, now = base + 3_000L)
+        assertNotNull("상단 요금과 하단 지명을 잇지 못했어요", result)
+        assertEquals(1, store.count())
+        assertEquals(CallStatus.ASSIGNED, result!!.call.status)
+        assertEquals("정자동", PlaceNormalizer.shortArea(result.call.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(result.call.toPlace))
+        assertEquals(55_000, result.call.amount)
+        assertEquals(PaymentType.CARD, result.call.payment)
+        // 자동 입력이 켜져 있으면 장부에도 한 건 들어간다
+        val ride = result.ride
+        assertNotNull("장부에 들어가지 않았어요", ride)
+        assertEquals(1, repo.counts().first)
+        assertEquals("정자동", ride!!.fromPlace)
+        assertEquals("별내동", ride.toPlace)
+        assertEquals(55_000, ride.gross)
+        assertEquals(PaymentType.CARD, ride.payment)
+    }
+
+    @Test
+    fun `v1_1_15 - 상세완료정보를 열어도 같은 콜은 한 건이고 운행 완료로만 올라간다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_768_100_000_000L
+        intake.handleScreen(roji, detailTop, now = base)
+        val assigned = intake.handleScreen(roji, detailBottom, now = base + 3_000L)!!
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+
+        // 운행을 마치고 `상세완료정보` 를 연 화면 — 제목만 `완료` 로 바뀌고 칸은 같다
+        val completeTop = detailTop.map { if (it == "상세배차정보") "상세완료정보" else it }
+        val completeBottom = detailBottom.map { if (it == "상세배차정보") "상세완료정보" else it }
+        intake.handleScreen(roji, completeTop, now = base + 25 * 60_000L)
+        val completed = intake.handleScreen(roji, completeBottom, now = base + 25 * 60_000L + 3_000L)
+        assertNotNull(completed)
+        assertEquals("같은 콜이 두 줄이 됐어요", 1, store.count())
+        assertEquals("같은 콜이 장부에 두 번 들어갔어요", 1, repo.counts().first)
+        assertEquals(CallStatus.COMPLETED, completed!!.call.status)
+        assertEquals(assigned.call.id, completed.call.id)
+    }
 }

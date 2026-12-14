@@ -1,0 +1,408 @@
+package com.youngsu.daeriledger.auto
+
+import com.youngsu.daeriledger.data.CallStatus
+import com.youngsu.daeriledger.data.PaymentType
+import com.youngsu.daeriledger.data.PlaceNormalizer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * **로지 `상세배차정보`·`상세완료정보` 전용 규칙** (v1.1.15).
+ *
+ * 사용자 지시(2026-12-14): `"아무리생각해도 이화면은다여니까 로지는여기만보면될듯해"`
+ * — 기사는 콜을 잡으면 반드시 이 화면을 열고, 지명은 `출발지`·`도착지` 칸에만 있다.
+ * 실기기 캡처 `52845`·`52852`·`52856`·`52858`·`52860`·`52864`·`52866` 의 화면 글자를 그대로 옮겨
+ * ① 단추·`메모`·`적요` 가 지명으로 읽히지 않는지 ② 위아래 스크롤이 한 건으로 합쳐지는지
+ * ③ `메모`·`적요` 로 결제(후불/현금)를 가르는지 고정한다.
+ */
+class LogiDetailTest {
+
+    // ============================================================ 실기기 화면 글자
+
+    /** `52845` — 상세배차정보 **상단** (2026-12-14 21:15:06 로지D1 이 읽은 그대로) */
+    private val top52845 = listOf(
+        "상세배차정보", "상세배차정보", "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기",
+        "출발대기: 0분 3초", "중간대기:", "운행 중 (중간 대기 시작)", "상황실", "07089490500",
+        "굿서비스 굿서비스", "발주사 이용개시번호", "92201484897", "요금", "55000원", "서명", "입금액",
+        "11000원", "고객", "법인 법인명:S/SK주식회사/AXⓐ 김광수/부문장", "메모",
+        "[회사]분당정자동 25-1 에스케이유타워", "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+        "안전운행,친절서비스필/청바지,모자,츄리닝,킥보드外불가", "[차량]125호7745", "적요",
+        "[굿서비스 07089490500 21:11] 고객1.0/ 고객과의 거리: 89미터 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "0508-5073-8340", "전화"
+    )
+
+    /** `52852` — 같은 콜의 **하단** (스크롤한 화면) */
+    private val bottom52852 = listOf(
+        "상세배차정보", "고객", "법인 법인명:S/SK주식회사/AXⓐ 김광수/부문장", "메모",
+        "[회사]분당정자동 25-1 에스케이유타워", "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+        "안전운행,친절서비스필/청바지,모자,츄리닝,킥보드外불가", "[차량]125호7745", "적요",
+        "[굿서비스 07089490500 21:11] 고객1.0/ 고객과의 거리: 89미터 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "0508-5073-8340", "전화2", "전화",
+        "출발지", "분당정자동.SKU타워", "상세:경기 성남시 분당구 정자동 25-1 SKU타워",
+        "도착지", "경기 남양주시", "별내동)남양주별내동.남광하우스토리",
+        "고객ID", "7616", "오더번호", "1354646609",
+        "출발지 도착(19분 14초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    /** `52856` — **상세완료정보** (운행을 마친 같은 콜) */
+    private val complete52856 = listOf(
+        "상세완료정보", "상황실", "07089490500", "전화", "굿서비스 굿서비스", "발주사 이용개시번호",
+        "9220148407", "요금", "55000원", "입금액", "11000원", "고객",
+        "법인 법인명:S/SK주식회사/AXⓐ 김광수/부문장", "메모",
+        "[회사]분당정자동 25-1 에스케이유타워", "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+        "[차량]125호7745", "적요",
+        "[굿서비스 07089490500 21:11] 할증1.0/ 고객과의 거리: 33599미터 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "000-0000-7616", "전화2", "전화",
+        "경로 안내", "출발지 지도", "특이사항입력", "갱신", "닫기"
+    )
+
+    /** `52860` — 상세배차정보 (삼성에스디에스 법인 콜, 하단까지 보이는 화면) */
+    private val screen52860 = listOf(
+        "상세배차정보", "고객", "법인명:삼성에스디에스 안대영/상무/", "삼성에스디에스", "메모",
+        "[회사]분당백현동531.라스트리트1동", "★★지하3층/D14번기둥★★접수시표시요청",
+        "[자택]과천별양동52 과천자이아파트618동", "[차량]239머9878", "적요",
+        "[굿서비스 07089490500 23:05] 할증1.0/ 고객과의 거리: 245미터 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "0508-5065-5633", "전화2", "전화",
+        "출발지", "분당백현동.라스트리트1동", "상세:경기 성남시 분당구 백현동 531-0 라스트리트 1동",
+        "도착지", "경기 과천시", "별양동)과천별양동.과천자이아파트618동",
+        "고객ID", "2061", "오더번호", "1354588530",
+        "출발지 도착(19분 46초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    /** `52858` — 로지D3 상세배차정보 (비이피블루 법인 콜) */
+    private val screen52858 = listOf(
+        "상세배차정보", "입금액", "12000원", "고객", "법인", "법인명:비이피블루제1호 이기준/사장/",
+        "비이피블루제1호", "메모", "[자택]용인하갈동79-1번지", "적요",
+        "[굿서비스 07089490500 03:24] 도특0.5/ 고객과의 거리: 2086미터 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "0508-5069-1829", "전화2", "전화",
+        "출발지", "한남동.순천향병원장례식장", "도착지", "경기 용인시 하갈동)용인하갈동79-1번지",
+        "고객ID", "0059", "오더번호", "1354595486",
+        "출발지 도착(17분 47초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    /** `52864` — 일반 vip 현금 콜 (법인·후불·굿서비스 표기 없음) */
+    private val screen52864 = listOf(
+        "상세배차정보", "상황실", "032-222-2255", "TT)티티에스", "요금", "70000원", "입금액", "14000원",
+        "고객", "일반 vip", "메모", "적요",
+        "[TT)티티에스 032-222-2255 20:40] 고객과의 거리: 50미터 이내 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "032-222-2255", "전화2", "전화",
+        "출발지", "분당정자역환승주차장", "상세:경기 성남시 분당구 정자동 26-0",
+        "도착지", "인천 남동구 논현동)인천논현에코11단지후문",
+        "고객ID", "3304", "오더번호", "1354700011",
+        "출발지 도착(12분 3초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    /** `52866` — 경유콜(`경)` 배지) + 적요 안의 `자택:` 메모 */
+    private val screen52866 = listOf(
+        "상세배차정보", "요금", "65000원", "서명", "입금액", "13000원", "고객", "법인",
+        "법인명:**** G현대건J정인걸소장", "메모", "적요",
+        "[고고 02-787-9999 01:45] (후불65,000/업체수동입금)자택: 분당금곡동더헤리티지+A106동 고객과의 거리: 820미터",
+        "★기사메모확인필!★오더잘이해했습니다.바로출발", "전화", "02-7879-9999", "전화2", "전화",
+        "출발지", "경)석촌동[노랑통닭]", "상세:서울 송파구 석촌동 1-3 노랑통닭 석촌호수점",
+        "도착지", "경기 안산시 성곡동)안산원시동/ 안산성곡동+위치보고",
+        "고객ID", "8811", "오더번호", "1354660002",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    /** `52870` — 고객란은 `일반 고객`, 결제는 적요의 `{후불65,000…}`·도착지 `카드3860` 이 가른다 */
+    private val screen52870 = listOf(
+        "상세배차정보", "상황실", "070-8949-7951", "뉴오사랑", "요금", "65000원", "입금액", "13000원",
+        "고객", "일반 고객", "메모", "적요",
+        "[뉴오사랑 070-8949-7951 00:44] . {후불65,000/종료10분후자동충전} 고객과의 거리: 2083미터",
+        "전화", "0508-5000-1111", "전화2", "전화",
+        "출발지", "^송도프렌즈스크린", "상세:인천 연수구 송도동 8-20 송도프렌즈스크린",
+        "도착지", "경기 광주시 송정동)**광주송정동우림필유/ 카드3860+",
+        "고객ID", "4471", "오더번호", "1354707712",
+        "출발지 도착(15분 2초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    /** `52872` — 고객란에 `=현금` 이 적혀 있어도 적요의 `{후불25,000…}` 이 이긴다 */
+    private val screen52872 = listOf(
+        "상세배차정보", "운행 시작", "19분 36초 남음", "운행시작연기", "요금", "25000원", "입금액", "5000원",
+        "고객", "일반 ❤•★cd(항상)=현금", "메모", "적요",
+        "[이공대리 1533-9400 01:55] {후불25,000/종료10분후자동충전}",
+        "전화", "1533-9400", "전화2", "전화",
+        "출발지", "♣카-후/야탑동/물고기자리", "상세:경기 성남시 분당구 야탑동 383-7 물고기자리",
+        "도착지", "경기 성남시 금토동)금토동,외동로81",
+        "고객ID", "5120", "오더번호", "1354709903",
+        "출발지 도착(11분 20초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    // ============================================================ 상단·하단 읽기
+
+    @Test
+    fun `v1_1_15 - 상세배차정보 상단은 요금·입금액을 읽고 지명은 만들지 않는다`() {
+        val fields = LogiDetailParser.read(top52845)
+        assertNotNull("상세배차정보 화면을 못 알아봤어요", fields)
+        assertEquals(55_000, fields!!.amount)
+        // 입금액(`11000원`)을 요금으로 쓰면 안 된다
+        assertEquals(11_000, fields.deposit)
+        assertFalse("상단만으로 지명을 만들면 안 됩니다", fields.hasRoute)
+        // 메모의 `[회사]분당정자동…`·`[자택]남양주별내동…` 은 지명 후보가 아니다
+        assertEquals("", fields.fromPlace)
+        assertEquals("", fields.toPlace)
+        // 결제는 메모의 `■법인후불/` 로 가른다
+        assertEquals(PaymentType.CARD, CallScreenParser.readPayment(fields.paymentTexts).type)
+        assertTrue(
+            "메모·적요가 결제 판정 글자에 들어가야 합니다",
+            fields.paymentTexts.any { it.contains("■법인후불/") }
+        )
+    }
+
+    @Test
+    fun `v1_1_15 - 상세배차정보 하단은 출발지 칸과 도착지 칸만 지명으로 읽는다`() {
+        val fields = LogiDetailParser.read(bottom52852)!!
+        assertEquals("분당정자동.SKU타워", fields.fromPlace)
+        assertEquals("별내동)남양주별내동.남광하우스토리", fields.toPlace)
+        assertEquals("1354646609", fields.orderNo)
+        assertEquals("7616", fields.customerId)
+        // 장부에 들어갈 짧은 이름
+        assertEquals("정자동", PlaceNormalizer.shortArea(fields.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(fields.toPlace))
+        // 단추 `출발지 도착(19분 14초)`·`출발지 도착 연기` 는 절대 지명이 아니다
+        assertFalse("`출발지 도착 연기` 단추가 지명으로 새어 들어갔어요", fields.fromPlace.contains("연기"))
+        assertFalse(fields.toPlace.contains("연기"))
+    }
+
+    @Test
+    fun `v1_1_15 - 단추만 있는 화면으로는 콜을 만들지 않는다`() {
+        val buttonsOnly = listOf(
+            "상세배차정보", "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기",
+            "출발지 도착(19분 14초)", "출발지 도착 연기"
+        )
+        assertTrue(CallScreenParser.parseAll(buttonsOnly).isEmpty())
+        assertNull(LogiDetailHold().resolve("com.logisoft.Logi4", LogiDetailParser.read(buttonsOnly)!!, 1000L))
+    }
+
+    // ============================================================ 위아래 스크롤 통합
+
+    @Test
+    fun `v1_1_15 - 상단 뒤 하단을 읽으면 한 건으로 합쳐진다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        assertNull("상단만으로는 콜을 내보내지 않는다", hold.resolve(roji, LogiDetailParser.read(top52845)!!, 1_000L))
+
+        val merged = hold.resolve(roji, LogiDetailParser.read(bottom52852)!!, 5_000L)
+        assertNotNull("상단 요금과 하단 지명이 합쳐지지 않았어요", merged)
+        assertEquals(55_000, merged!!.amount)
+
+        val call = CallScreenParser.logiDetailCall(merged)!!
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(55_000, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+        assertTrue(call.paymentKnown)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+    }
+
+    @Test
+    fun `v1_1_15 - 하단이 먼저 읽혀도 상단 요금을 이어 붙인다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        assertNull(hold.resolve(roji, LogiDetailParser.read(bottom52852)!!, 1_000L))
+        val merged = hold.resolve(roji, LogiDetailParser.read(top52845)!!, 4_000L)
+        assertNotNull(merged)
+        assertEquals(55_000, merged!!.amount)
+        assertEquals("분당정자동.SKU타워", merged.fromPlace)
+    }
+
+    @Test
+    fun `v1_1_15 - 너무 오래된 반쪽은 다른 콜로 보고 잇지 않는다`() {
+        val hold = LogiDetailHold(windowMs = 60_000L)
+        val roji = "com.logisoft.Logi4"
+        hold.resolve(roji, LogiDetailParser.read(top52845)!!, 0L)
+        assertNull("3분이 지난 상단을 다른 콜의 하단에 붙이면 안 됩니다", hold.resolve(roji, LogiDetailParser.read(bottom52852)!!, 61_000L))
+    }
+
+    @Test
+    fun `v1_1_15 - 다른 오더번호의 화면에는 앞 콜의 요금을 물려주지 않는다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        hold.resolve(roji, LogiDetailParser.read(top52845)!!, 1_000L)
+        // ① 55,000원 콜을 온전히 읽어 내보낸다
+        assertNotNull(hold.resolve(roji, LogiDetailParser.read(bottom52852)!!, 2_000L))
+        // ② 오더번호만 다른 하단 — 같은 구간이어도 다른 콜이므로 앞 콜의 금액을 물려받지 않는다
+        val other = bottom52852.map { if (it == "1354646609") "1354999999" else it }
+        assertNull("오더번호가 다르면 새 콜이라 상단 요금을 물려주면 안 됩니다", hold.resolve(roji, LogiDetailParser.read(other)!!, 3_000L))
+    }
+
+    // ============================================================ 상세완료정보
+
+    @Test
+    fun `v1_1_15 - 상세완료정보는 운행 완료로 읽고 같은 콜의 금액을 물려받는다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        hold.resolve(roji, LogiDetailParser.read(top52845)!!, 1_000L)
+        val assigned = CallScreenParser.logiDetailCall(hold.resolve(roji, LogiDetailParser.read(bottom52852)!!, 5_000L)!!)!!
+        assertEquals(CallStatus.ASSIGNED, assigned.status)
+
+        // 상세완료정보 — 하단(지명)만 보이는 화면. 요금 칸이 없어도 같은 오더의 금액을 이어 받는다
+        val completeBottom = bottom52852.map { if (it == "상세배차정보") "상세완료정보" else it }
+        val merged = hold.resolve(roji, LogiDetailParser.read(completeBottom)!!, 60_000L)
+        assertNotNull(merged)
+        val completed = CallScreenParser.logiDetailCall(merged!!)!!
+        assertEquals(CallStatus.COMPLETED, completed.status)
+        assertEquals(assigned.fromPlace, completed.fromPlace)
+        assertEquals(assigned.toPlace, completed.toPlace)
+        assertEquals(assigned.amount, completed.amount)
+    }
+
+    @Test
+    fun `v1_1_15 - 상세완료정보 상단·하단이 함께 오면 한 번에 운행 완료로 읽는다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        val merged = hold.resolve(roji, LogiDetailParser.read(complete52856)!!, 1_000L)
+        assertNull("상세완료정보 상단만으로는 지명이 없어 콜이 아닙니다", merged)
+        val call = CallScreenParser.logiDetailCall(
+            hold.resolve(roji, LogiDetailParser.read(complete52856 + bottom52852.drop(11))!!, 2_000L)!!
+        )!!
+        assertEquals(CallStatus.COMPLETED, call.status)
+        assertEquals(55_000, call.amount)
+    }
+
+    // ============================================================ 실기기 화면 대조
+
+    @Test
+    fun `v1_1_15 - 52860 삼성에스디에스 콜은 백현동에서 별양동으로 법인 후불`() {
+        val fields = LogiDetailParser.read(screen52860)!!
+        assertEquals("백현동", PlaceNormalizer.shortArea(fields.fromPlace))
+        assertEquals("별양동", PlaceNormalizer.shortArea(fields.toPlace))
+        assertEquals(PaymentType.CARD, CallScreenParser.readPayment(fields.paymentTexts).type)
+        assertEquals("1354588530", fields.orderNo)
+        // `출발지 도착 연기` 단추와 메모의 `[자택]과천별양동…` 이 지명으로 새면 안 된다
+        assertFalse(fields.fromPlace.contains("연기"))
+        assertEquals("분당백현동.라스트리트1동", fields.fromPlace)
+    }
+
+    @Test
+    fun `v1_1_15 - 52858 비이피블루 콜은 한남동에서 하갈동으로 법인 후불`() {
+        val fields = LogiDetailParser.read(screen52858)!!
+        assertEquals("한남동", PlaceNormalizer.shortArea(fields.fromPlace))
+        assertEquals("하갈동", PlaceNormalizer.shortArea(fields.toPlace))
+        // 요금 칸이 위로 스크롤돼 없어도 지명·결제는 읽힌다
+        assertEquals(PaymentType.CARD, CallScreenParser.readPayment(fields.paymentTexts).type)
+        assertEquals("1354595486", fields.orderNo)
+    }
+
+    @Test
+    fun `v1_1_15 - 52864 일반 vip 콜은 표기가 없으니 현금`() {
+        val call = CallScreenParser.parseAll(screen52864).single()
+        assertEquals(70_000, call.amount)
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("논현동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(PaymentType.CASH, call.payment)
+        assertFalse("결제 표기가 없는 화면이니 paymentKnown 은 false", call.paymentKnown)
+    }
+
+    @Test
+    fun `v1_1_15 - 52866 경유콜은 석촌동에서 성곡동, 적요의 자택 메모는 지명이 아니다`() {
+        val call = CallScreenParser.parseAll(screen52866).single()
+        assertEquals(65_000, call.amount)
+        assertEquals("석촌동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("성곡동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(PaymentType.CARD, call.payment)
+        assertTrue("경) 배지로 경유콜임을 알아야 합니다", call.hasViaBadge)
+        // 적요 안의 `자택: 분당금곡동…` 이 지명으로 섞이면 안 된다
+        assertFalse(call.fromPlace.contains("금곡동"))
+        assertFalse(call.toPlace.contains("금곡동"))
+    }
+
+    @Test
+    fun `v1_1_15 - 52870 일반 고객 콜도 적요의 후불 표기로 후불이다`() {
+        val call = CallScreenParser.parseAll(screen52870).single()
+        assertEquals(65_000, call.amount)
+        assertEquals("송도동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("송정동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(PaymentType.CARD, call.payment)
+        assertTrue(call.paymentKnown)
+    }
+
+    @Test
+    fun `v1_1_15 - 52872 고객란의 현금 글자보다 적요의 후불 표기가 이긴다`() {
+        val call = CallScreenParser.parseAll(screen52872).single()
+        assertEquals(25_000, call.amount)
+        assertEquals("야탑동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("금토동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(PaymentType.CARD, call.payment)
+        // `운행시작연기` 단추가 지명으로 새면 안 된다
+        assertFalse(call.fromPlace.contains("연기"))
+        assertFalse(call.toPlace.contains("연기"))
+    }
+
+    // ============================================================ 굿서비스 = 후불
+
+    @Test
+    fun `v1_1_15 - 굿서비스 콜은 현금 표기가 없으면 후불이다`() {
+        // 법인·후불·메모 표기를 모두 지운 굿서비스 콜 — 상황실·발주사·적요의 `굿서비스` 만 남긴다
+        val onlyGoodService = top52845.filterNot {
+            it.startsWith("[회사]") || it.startsWith("[자택]") || it.contains("법인")
+        }
+        val fields = LogiDetailParser.read(onlyGoodService)!!
+        assertTrue(
+            "굿서비스 표기가 결제 판정 글자에 들어가야 합니다",
+            fields.paymentTexts.any { it.contains("굿서비스") || it.contains("07089490500") }
+        )
+        val call = CallScreenParser.logiDetailCall(
+            fields.copy(fromPlace = "분당정자동.SKU타워", toPlace = "별내동)남양주별내동.남광하우스토리")
+        )
+        assertNotNull("굿서비스 콜이 후불로 판정되지 않았어요", call)
+        assertEquals(PaymentType.CARD, call!!.payment)
+        assertTrue(call.paymentKnown)
+    }
+
+    @Test
+    fun `v1_1_15 - 굿서비스라도 현금 표기가 있으면 현금이다`() {
+        // 적요 칸 안에 `현금 55,000원` 이 적힌 화면 — 굿서비스라도 손님에게 현금을 받는다
+        val withCash = ArrayList(top52845).also { lines ->
+            val at = lines.indexOfFirst { it.startsWith("[굿서비스") }
+            lines.add(if (at >= 0) at + 1 else lines.size, "현금 55,000원")
+        }
+        val fields = LogiDetailParser.read(withCash)!!
+        val call = CallScreenParser.logiDetailCall(
+            fields.copy(fromPlace = "분당정자동.SKU타워", toPlace = "별내동)남양주별내동.남광하우스토리")
+        )!!
+        assertEquals(PaymentType.CASH, call.payment)
+    }
+
+    // ============================================================ 화면인지 알아보기
+
+    @Test
+    fun `v1_1_15 - 다른 앱 화면은 상세 화면으로 보지 않는다`() {
+        val callmaner = listOf(
+            "콜마너", "고객전화", "상황실", "지사명", "DL4000콜", "고객명", "***",
+            "출발지", "경기 화성시병점구 진안동 GS25 화성진안점", "도착지", "경기 용인시기흥구 영덕동",
+            "출도", "경로거리 : 9.9km", "적요", "{후불30K]완료20분후입금}", "요금", "30,000원"
+        )
+        assertFalse(LogiDetailParser.isDetailScreen(callmaner))
+        assertNull(LogiDetailParser.read(callmaner))
+    }
+
+    @Test
+    fun `v1_1_15 - 콜마너 적요의 후불 표기는 후불로 읽고 지명으로는 쓰지 않는다`() {
+        val callmaner = listOf(
+            "콜마너", "고객전화", "상황실", "지사명", "DL4000콜", "고객명", "***",
+            "출발지", "후)경기 화성시병점구 진안동 GS25 화성진안점", "도착지",
+            "경기 용인시기흥구 영덕동 용인영덕신일1단지아파트", "출도", "경로거리 : 9.9km",
+            "적요", "{후불30K]완료20분후입금}", "요금", "30,000원 (예상 수익금 23,717원)",
+            "현금", "0원", "입금합계", "합계 : 30,000원", "예상 후불요금 : 30,000원",
+            "고객위치", "출도경로", "길안내", "배차 취소", "운행 시작"
+        )
+        val call = CallScreenParser.parse(callmaner)
+        assertNotNull("콜마너 배차 상세를 못 읽었어요", call)
+        assertEquals(PaymentType.CARD, call!!.payment)
+        assertEquals(30_000, call.amount)
+        // 중괄호가 들어간 적요는 지명이 아니다
+        assertFalse(call.fromPlace.contains("후불30K"))
+        assertFalse(call.toPlace.contains("후불30K"))
+    }
+}
