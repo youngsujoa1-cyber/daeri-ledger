@@ -17,10 +17,11 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 /**
- * **DB v7 → v8 마이그레이션** — 운행 시간(분)과 실제 GPS 좌표 칸이 늘어도 기존 기록이 그대로인지.
+ * **DB v7 → v9 마이그레이션** — 운행 시간(분)·실제 GPS 좌표(8), 떴던 콜의 내 위치·거리(9) 칸이 늘어도
+ * 기존 기록이 그대로인지.
  *
  * 사용자는 5년 7개월치 11,876건을 들고 있다. 그 기록이 한 건도 바뀌지 않고, 새 칸만
- * `0`(안 적음)·`NULL`(좌표 없음)으로 채워져야 한다. 여기서는 규모를 줄여 같은 모양으로 확인한다.
+ * `0`(안 적음)·`NULL`(모름)으로 채워져야 한다. 여기서는 규모를 줄여 같은 모양으로 확인한다.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -202,13 +203,35 @@ class LedgerDbMigrationV8Test {
         assertEquals(0L, calls.first().assignedAt)
         assertEquals(0L, calls.first().completedAt)
         assertNull(calls.first().fromLat)
+        // v9 — 예전에 모은 콜은 콜이 떴던 순간의 내 위치·거리가 NULL(모름)로 남는다
+        assertNull(calls.first().atLat)
+        assertNull(calls.first().atLng)
+        assertNull(calls.first().distanceM)
     }
 
     @Test
-    fun `DB 버전은 8 이고 운행 칸이 문서와 같다`() {
+    fun `업그레이드된 DB 에 콜이 떴던 순간의 내 위치와 거리를 저장한다`() {
+        // v7 에서 올라온 기기에 새 콜이 들어와도 새 칸이 그대로 동작해야 한다 (v1.1.19)
+        buildV7Database()
+        val store = SeenCallStore(context)
+        val id = store.insert(
+            SeenCall(
+                capturedAt = 1_700_000_100_000L, programId = "kakao", programLabel = "카카오T 대리",
+                fromPlace = "구갈동", toPlace = "포곡읍", amount = 28_000,
+                atLat = 37.30, atLng = 127.10, distanceM = 450
+            )
+        )
+        val saved = store.byId(id)!!
+        assertEquals(37.30, saved.atLat!!, 0.00001)
+        assertEquals(127.10, saved.atLng!!, 0.00001)
+        assertEquals(450, saved.distanceM)
+    }
+
+    @Test
+    fun `DB 버전은 9 이고 운행·떴던 콜 칸이 문서와 같다`() {
         val db = LedgerDb(context)
         val opened = db.writableDatabase
-        assertEquals(8, opened.version)
+        assertEquals(9, opened.version)
         val columns = ArrayList<String>()
         opened.rawQuery("PRAGMA table_info(rides)", null).use { c ->
             while (c.moveToNext()) columns.add(c.getString(c.getColumnIndexOrThrow("name")))
@@ -218,5 +241,13 @@ class LedgerDbMigrationV8Test {
         assertTrue("from_lng" in columns)
         assertTrue("to_lat" in columns)
         assertTrue("to_lng" in columns)
+        // v1.1.19 — 떴던 콜의 내 위치·출발지까지 거리
+        val seen = ArrayList<String>()
+        opened.rawQuery("PRAGMA table_info(seen_calls)", null).use { c ->
+            while (c.moveToNext()) seen.add(c.getString(c.getColumnIndexOrThrow("name")))
+        }
+        assertTrue("at_lat" in seen)
+        assertTrue("at_lng" in seen)
+        assertTrue("distance_m" in seen)
     }
 }

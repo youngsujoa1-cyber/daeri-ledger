@@ -8,6 +8,7 @@ import com.youngsu.daeriledger.data.Payout
 import com.youngsu.daeriledger.data.PlaceNormalizer
 import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.SeenCall
+import com.youngsu.daeriledger.data.SeenCallDistance
 import com.youngsu.daeriledger.data.SeenCallStore
 import com.youngsu.daeriledger.data.ServiceType
 import com.youngsu.daeriledger.location.LastKnownGps
@@ -114,9 +115,14 @@ class CallIntake(
             ?: FALLBACK_PROGRAM
         val label = CallPrograms.labelFor(packageName, appName)
 
+        // v1.1.19 — **콜이 떴던 순간의 내 위치**. `떴던 콜` 카드에 `내 위치 450m` 처럼 출발지까지
+        //  거리를 보여 주는 기준점이다. 화면마다 한 번만 읽는다 — [LastKnownGps] 가 2분 캐시하고,
+        //  권한·fix 가 없으면 15초 동안은 다시 묻지 않아 목록을 넘겨도 부담이 없다.
+        val fix = LastKnownGps.read(appContext)
+
         var best: CardResult? = null
         parsedCalls.forEach { parsed ->
-            val result = handleOne(parsed, packageName, programId, label, now) ?: return@forEach
+            val result = handleOne(parsed, packageName, programId, label, now, fix) ?: return@forEach
             if (best == null || result.priority > best!!.priority) best = result
         }
         best?.outcome
@@ -131,7 +137,9 @@ class CallIntake(
         packageName: String,
         programId: String,
         label: String,
-        now: Long
+        now: Long,
+        /** 이 화면을 읽은 순간의 마지막 알려진 내 위치 — 떴던 콜 거리의 기준점 (v1.1.19) */
+        fix: Pair<Double, Double>? = null
     ): CardResult? {
         val duplicate = store.findRecentDuplicate(
             programId = programId,
@@ -150,7 +158,8 @@ class CallIntake(
         //  v1.1.17 — 이 위치가 **출발지인지 도착지인지**는 화면 상태가 정한다: 배차 화면이면 출발지,
         //   운행 완료 화면이면 도착지. 완료 화면의 위치를 출발지에 넣으면 `정자동 → 별내동` 콜의
         //   `정자동` 이 별내동에 찍힌다 (실기기 제보 2026-12-14 동선 지도 ①).
-        val gps = if (parsed.status.isDriven) LastKnownGps.read(appContext) else null
+        //  v1.1.19 — 떴던 콜도 `fix` 를 자기 위치로 남긴다 (거리 표시 기준).
+        val gps = if (parsed.status.isDriven) fix ?: LastKnownGps.read(appContext) else null
 
         var call: SeenCall
         val storedNew: Boolean
@@ -188,6 +197,12 @@ class CallIntake(
             val nextToGps = if (duplicate.toLat != null && duplicate.toLng != null) {
                 duplicate.toLat to duplicate.toLng
             } else if (gps != null && nextStatus == CallStatus.COMPLETED) gps else null
+            // v1.1.19 — 예전 줄에 **콜이 떴던 순간의 내 위치**가 비어 있으면 이번 위치로 채운다
+            val nextAt = if (duplicate.atLat != null && duplicate.atLng != null) {
+                duplicate.atLat to duplicate.atLng
+            } else {
+                fix
+            }
             val changed = nextStatus != duplicate.status || nextAmount != duplicate.amount ||
                 nextPayment != duplicate.payment
             if (changed) store.updateStatus(duplicate.id, nextStatus, nextAmount, nextPayment, atMillis = now)
@@ -196,6 +211,13 @@ class CallIntake(
             }
             if (nextToGps != null && (duplicate.toLat == null || duplicate.toLng == null)) {
                 store.updateGps(duplicate.id, toLat = nextToGps.first, toLng = nextToGps.second)
+            }
+            // v1.1.19 — 내 위치를 새로 채웠으면 그 자리에서 출발지까지 거리를 계산해 둔다
+            if (nextAt != null && duplicate.atLat == null) {
+                store.updateAtLocation(duplicate.id, nextAt.first, nextAt.second)
+                SeenCallDistance.schedule(
+                    appContext, store, duplicate.copy(atLat = nextAt.first, atLng = nextAt.second)
+                )
             }
             // v1.0.68 — 경유콜이 화면마다 다르게 읽혀 구간이 보태졌으면 그 줄의 경로도 바로 고친다
             //  (`석촌동 → 성곡동` 으로 들어온 같은 65,000원 콜이 `석촌동 → 성곡동 → 안산원시동` 으로 정리된다)
@@ -228,7 +250,9 @@ class CallIntake(
                 fromLat = nextFromGps?.first,
                 fromLng = nextFromGps?.second,
                 toLat = nextToGps?.first,
-                toLng = nextToGps?.second
+                toLng = nextToGps?.second,
+                atLat = nextAt?.first,
+                atLng = nextAt?.second
             )
             storedNew = false
             statusChanged = changed
@@ -286,10 +310,15 @@ class CallIntake(
                 fromLat = gps?.takeIf { parsed.status == CallStatus.ASSIGNED }?.first,
                 fromLng = gps?.takeIf { parsed.status == CallStatus.ASSIGNED }?.second,
                 toLat = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.first,
-                toLng = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.second
+                toLng = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.second,
+                // v1.1.19 — 콜이 떴던 순간의 내 위치(거리 표시 기준). 화면 상태와 무관하게 그대로 남긴다
+                atLat = fix?.first,
+                atLng = fix?.second
             )
             val id = store.insert(call)
             call = call.copy(id = id)
+            // v1.1.19 — 출발지까지 거리를 워커에서 계산해 캐시한다 (목록·미니 팝업이 바로 보여 준다)
+            SeenCallDistance.schedule(appContext, store, call)
             storedNew = true
             statusChanged = true
             // v1.0.53 — **새로 감지된 잡은 콜만** 공용 콜밭 집계에 보탠다.

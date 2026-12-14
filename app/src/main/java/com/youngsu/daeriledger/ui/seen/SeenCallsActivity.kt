@@ -30,6 +30,7 @@ import com.youngsu.daeriledger.auto.CallNotifier
 import com.youngsu.daeriledger.data.CallStatus
 import com.youngsu.daeriledger.data.PlaceNormalizer
 import com.youngsu.daeriledger.data.SeenCall
+import com.youngsu.daeriledger.data.SeenCallDistance
 import com.youngsu.daeriledger.data.SeenCallStore
 import com.youngsu.daeriledger.databinding.ActivitySeenCallsBinding
 import com.youngsu.daeriledger.databinding.ItemSeenCallBinding
@@ -143,6 +144,9 @@ class SeenCallsActivity : AppCompatActivity() {
         val query = binding.searchInput.text?.toString().orEmpty()
         calls = store.search(query, sinceMs(), kind)
         adapter.submit(calls)
+        // v1.1.19 — 거리를 아직 계산하지 않은 줄(예전 기록·위치를 늦게 켠 콜)은 워커에서 채워 다시 그린다.
+        //  화면은 저장된 [SeenCall.distanceM] 만 읽으므로 스크롤 중 지오코딩이 끼어들지 않는다.
+        fillDistances(query)
 
         // 탭 이름에 건수를 붙여 한눈에 — 잡은 콜은 `장부에 아직 안 넣은` 수를 함께 보여 준다
         val drivenCount = store.search(query, sinceMs(), SeenCallStore.Kind.DRIVEN).size
@@ -196,6 +200,25 @@ class SeenCallsActivity : AppCompatActivity() {
             !settings.callCaptureEnabled -> "화면 읽기가 꺼져 있어요 · 설정에서 켜기"
             settings.autoEntryEnabled -> "자동 등록 켜짐 · 배차되면 바로 장부에 넣어요"
             else -> "확인 후 등록 · 장부 등록을 눌러야 기록돼요"
+        }
+    }
+
+    /**
+     * 목록의 거리 칸을 채운다 (v1.1.19) — 워커에서 계산해 DB 에 캐시하고, 채워진 줄만 다시 그린다.
+     * 화면이 닫혔거나 그 사이 목록이 바뀌었으면 아무것도 하지 않는다.
+     */
+    private fun fillDistances(query: String) {
+        val snapshot = calls
+        if (snapshot.none { it.needsDistance }) return
+        SeenCallDistance.fillAsync(applicationContext, snapshot) { filled ->
+            if (isFinishing || isDestroyed) return@fillAsync
+            // 그 사이 검색어가 바뀌었으면 지금 조건으로 다시 읽어 맞춘다 (다음 load 가 캐시를 읽는다)
+            if (binding.searchInput.text?.toString().orEmpty() != query) {
+                load()
+                return@fillAsync
+            }
+            calls = filled
+            adapter.submit(filled)
         }
     }
 
@@ -382,6 +405,10 @@ class SeenCallsAdapter(
             b.amountText.text = Money.won(shownAmount.coerceAtLeast(0))
             val program = call.programLabel.ifBlank { "대리 앱" }
             b.programText.text = "$program · 대리"
+            // v1.1.19 — 콜이 떴던 순간 내 위치에서 출발지까지 거리 (`· 450m`). 모르면 칸을 숨긴다
+            val distance = SeenCallDistance.inlineLabel(call.distanceM)
+            b.distanceText.text = distance
+            b.distanceText.visibility = if (distance.isEmpty()) View.GONE else View.VISIBLE
             b.autoBadge.visibility = if (call.autoEntered) View.VISIBLE else View.GONE
 
             if (call.autoEntered) {

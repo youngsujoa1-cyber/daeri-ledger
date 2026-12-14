@@ -51,7 +51,26 @@ data class SeenCall(
     val fromLng: Double? = null,
     /** 완료 시점의 마지막 알려진 위치 — 도착지 GPS. 모르면 null */
     val toLat: Double? = null,
-    val toLng: Double? = null
+    val toLng: Double? = null,
+    /**
+     * **콜이 떴던 순간 내가 있던 자리** ([com.youngsu.daeriledger.location.LastKnownGps], v1.1.19).
+     *
+     * 사용자 요청(2026-12-15): `"내가 있는 데서 몇 킬로에 떴는지, 몇백 미터에 떴는지"` —
+     * `떴던 콜` 카드와 미니 팝업에 `450m`·`1.8km` 로 보여 줄 거리의 기준점이다.
+     * 배차·완료 때 남기는 [fromLat]·[toLat] 와 달리 **콜을 읽은 그 순간**의 위치라,
+     * 오더 목록을 넘기며 스쳐 간 콜도 "그때 내가 얼마나 떨어져 있었는지"를 남긴다.
+     * 위치 권한이 없거나 fix 가 없으면 null (거리 칸만 비고 기록은 그대로).
+     */
+    val atLat: Double? = null,
+    val atLng: Double? = null,
+    /**
+     * [atLat]·[atLng] 에서 **출발지까지 거리(미터)** — 한 번 계산해 캐시한다 (v1.1.19).
+     *
+     * null = 아직 계산 안 함(예전 기록·위치 없음), 0 = 계산했지만 출발지를 못 찾음(다시 묻지 않는다),
+     * 1 이상 = 화면에 보여 줄 거리. 계산은 워커 스레드에서만 하고
+     * ([com.youngsu.daeriledger.data.SeenCallDistance]) 화면은 저장값만 읽는다.
+     */
+    val distanceM: Int? = null
 ) {
     /**
      * 잡은 콜인데 아직 장부에 넣지 않은 상태 — **확인 후 등록** 모드에서 목록 위쪽에 뜬다.
@@ -64,6 +83,10 @@ data class SeenCall(
         get() = listOf(fromPlace, viaPlace, toPlace)
             .filter { it.isNotBlank() }
             .joinToString(" → ")
+
+    /** 이 콜의 거리를 아직 계산해야 하는지 — 내 위치는 있고 거리는 없는 새 기록 (v1.1.19) */
+    val needsDistance: Boolean
+        get() = distanceM == null && atLat != null && atLng != null
 }
 
 /** 콜 화면에서 읽은 콜의 상태 */

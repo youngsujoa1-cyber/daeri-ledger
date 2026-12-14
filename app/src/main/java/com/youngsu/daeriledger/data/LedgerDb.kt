@@ -27,8 +27,10 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          * v8: 운행에 운행 시간(duration_minutes) 칸 추가 — 하루 운행 리포트가 `운행 41분 · 대기 12분` 처럼
          *     콜마다 쓴 시간과 기다린 시간을 나눠 보여 준다 (v1.1.1). 예전 11,876건은 `0`(안 적음)으로 남고,
          *     떴던 콜에는 배차 시각(assigned_at)·운행 완료 시각(completed_at)을 남겨 자동 운행 시간 계산에 쓴다.
+         * v9: 떴던 콜에 **콜이 떴던 순간의 내 위치(at_lat·at_lng)** 와 **출발지까지 거리(distance_m)** 칸 추가 (v1.1.19).
+         *     예전에 모은 콜은 위치·거리가 NULL(모름)로 남고, 새로 잡히는 콜부터 채워진다.
          */
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
 
         const val T_RIDES = "rides"
         const val T_EXPENSES = "expenses"
@@ -86,6 +88,11 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         /** 떴던 콜 — 배차된 시각·운행을 마친 시각 (v8). 자동 운행 시간 계산의 근거 */
         const val C_ASSIGNED_AT = "assigned_at"
         const val C_COMPLETED_AT = "completed_at"
+
+        /** 떴던 콜 — **콜이 떴던 순간의 내 위치**와 **출발지까지 거리(미터)** (v9 · v1.1.19) */
+        const val C_AT_LAT = "at_lat"
+        const val C_AT_LNG = "at_lng"
+        const val C_DISTANCE_M = "distance_m"
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -176,6 +183,25 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // v7 → v8: 운행에 운행 시간(분) 칸, 떴던 콜에 배차·운행 완료 시각 칸만 더한다 (v1.1.1).
         //  ALTER TABLE ADD COLUMN 이라 기존 11,876건은 다시 쓰지 않고 새 칸만 `0` 으로 채워진다.
         if (oldVersion < 8) addDurationColumns(db)
+        // v8 → v9: 떴던 콜에 콜이 떴던 순간의 내 위치·출발지까지 거리 칸만 더한다 (v1.1.19).
+        //  예전에 모은 콜은 NULL(모름)로 남고, 목록·미니 팝업은 그 줄만 거리 없이 보여 준다.
+        if (oldVersion < 9) addSeenCallDistanceColumns(db)
+    }
+
+    /**
+     * v9 — 떴던 콜의 **내 위치(at_lat·at_lng)** 와 **출발지까지 거리(distance_m)** 칸.
+     * 이미 있으면 건너뛰어, 같은 업그레이드를 두 번 올려도 안전하다.
+     */
+    private fun addSeenCallDistanceColumns(db: SQLiteDatabase) {
+        if (!hasColumn(db, T_SEEN_CALLS, C_AT_LAT)) {
+            db.execSQL("ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_AT_LAT REAL")
+        }
+        if (!hasColumn(db, T_SEEN_CALLS, C_AT_LNG)) {
+            db.execSQL("ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_AT_LNG REAL")
+        }
+        if (!hasColumn(db, T_SEEN_CALLS, C_DISTANCE_M)) {
+            db.execSQL("ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_DISTANCE_M INTEGER")
+        }
     }
 
     /**
@@ -233,7 +259,10 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 $C_FROM_LAT REAL,
                 $C_FROM_LNG REAL,
                 $C_TO_LAT REAL,
-                $C_TO_LNG REAL
+                $C_TO_LNG REAL,
+                $C_AT_LAT REAL,
+                $C_AT_LNG REAL,
+                $C_DISTANCE_M INTEGER
             )
             """.trimIndent()
         )

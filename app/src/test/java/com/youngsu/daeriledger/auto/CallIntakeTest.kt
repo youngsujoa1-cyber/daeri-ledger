@@ -2299,4 +2299,31 @@ class CallIntakeTest {
         assertEquals(37.3665, assigned.call.fromLat!!, 0.0001)
         assertNull("배차만으로 도착지 GPS 를 지어내면 안 돼요", assigned.call.toLat)
     }
+
+    // ------------------------------------------------ v1.1.19 — 떴던 콜 거리 기준점(내 위치)
+
+    @Test
+    fun `v1_1_19 - 떴던 콜도 그 순간의 내 위치를 남긴다`() {
+        // 오더 목록을 읽은 순간 기기는 정자동 근처에 있었다 — `내 위치 450m` 를 잴 기준점이다
+        fixGps(37.30, 127.10)
+        val result = intake.handleScreen(roji, droppedScreen, now = 2_000_000L)
+        assertNotNull("떴던 콜을 놓쳤어요", result)
+        assertEquals(CallStatus.DROPPED, result!!.call.status)
+        assertEquals(37.30, result.call.atLat!!, 0.0001)
+        assertEquals(127.10, result.call.atLng!!, 0.0001)
+        // 저장된 줄도 같다 — 거리(distance_m)는 워커가 채우므로 여기서는 비었거나 0 이다
+        val stored = store.byId(result.call.id)!!
+        assertEquals(37.30, stored.atLat!!, 0.0001)
+        assertEquals(127.10, stored.atLng!!, 0.0001)
+    }
+
+    @Test
+    fun `v1_1_19 - 위치 권한이 없으면 내 위치 없이 콜만 남긴다`() {
+        // fixGps 를 부르지 않았다 — 권한·fix 가 없으면 거리 칸만 비고 기록은 그대로 남아야 한다
+        val result = intake.handleScreen(roji, droppedScreen, now = 3_000_000L)
+        assertNotNull(result)
+        assertNull(result!!.call.atLat)
+        assertNull(result.call.atLng)
+        assertNotNull("콜은 남아야 해요", store.byId(result.call.id))
+    }
 }

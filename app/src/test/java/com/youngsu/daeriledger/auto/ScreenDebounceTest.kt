@@ -6,25 +6,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 창마다 따로 읽는 규칙 (v1.0.45) — 0.25초 디바운스·0.5초 상한 (v1.0.71).
+ * 창마다 따로 읽는 규칙 (v1.0.45) — 0.08초 디바운스·0.2초 상한 (v1.1.19).
  *
  * 실기기 제보: `"로지도 3개인데 다 인식이 안 되는 느낌"`. 로지 D1·D2·D3(와 콜마너 1/2/3)을
  * 번갈아 보면 서명을 하나만 들고 있을 때 한 창이 다른 창의 갱신에 묻혔다.
  *
- * 2026-12-06 `"더빠르겨는안대?"` → 0.5초/1초(v1.0.61) · 2026-12-09 떴던 콜 누락 대화 → **0.25초/0.5초**(v1.0.71).
+ * 2026-12-06 `"더빠르겨는안대?"` → 0.5초/1초(v1.0.61) · 2026-12-09 떴던 콜 누락 대화 → 0.25초/0.5초(v1.0.71)
+ * · 2026-12-15 `"들어오다사라지는것들못읽더라고"` → **0.08초/0.2초**(v1.1.19).
  */
 class ScreenDebounceTest {
 
     /** 배포 빌드와 같은 값 — [com.youngsu.daeriledger.auto.CallCaptureService] 의 상수와 같다 */
-    private val windowMs = 250L
-    private val maxWaitMs = 500L
+    private val windowMs = 80L
+    private val maxWaitMs = 200L
 
     @Test
     fun `같은 창을 같은 글자로 다시 보면 건너뛴다`() {
         val debounce = ScreenDebounce(windowMs, maxWaitMs)
         assertTrue(debounce.shouldParse("logi4#1", 100, now = 1_000L))
-        assertFalse(debounce.shouldParse("logi4#1", 100, now = 1_100L))
-        // 0.25초가 지나면 다시 읽는다
+        assertFalse(debounce.shouldParse("logi4#1", 100, now = 1_050L))
+        // 0.08초가 지나면 다시 읽는다
         assertTrue(debounce.shouldParse("logi4#1", 100, now = 1_000L + windowMs))
     }
 
@@ -33,11 +34,11 @@ class ScreenDebounceTest {
         val debounce = ScreenDebounce(windowMs, maxWaitMs)
         assertTrue(debounce.shouldParse("logi4#1", 100, now = 1_000L))
         // 다른 앱(로지 D2)의 창은 같은 글자라도 따로 읽는다
-        assertTrue(debounce.shouldParse("logi5#2", 100, now = 1_100L))
+        assertTrue(debounce.shouldParse("logi5#2", 100, now = 1_010L))
         // 세 번째 창(로지 D3)도 마찬가지
-        assertTrue(debounce.shouldParse("logi6#3", 100, now = 1_200L))
-        // 다시 첫 창 — 자기 글자가 그대로면 건너뛴다 (마지막으로 읽은 지 0.25초가 안 됐다)
-        assertFalse(debounce.shouldParse("logi4#1", 100, now = 1_200L))
+        assertTrue(debounce.shouldParse("logi6#3", 100, now = 1_020L))
+        // 다시 첫 창 — 자기 글자가 그대로면 건너뛴다 (마지막으로 읽은 지 0.08초가 안 됐다)
+        assertFalse(debounce.shouldParse("logi4#1", 100, now = 1_030L))
     }
 
     @Test
@@ -57,10 +58,10 @@ class ScreenDebounceTest {
         assertTrue(debounce.shouldParse("a#1", 1, now = 2_100L))
     }
 
-    // ------------------------------------------------ v1.0.61 — 1초 안에 반드시 한 번 읽는다
+    // ------------------------------------------------ 상한 — 화면이 계속 바뀌어도 반드시 한 번은 읽는다
 
     @Test
-    fun `화면이 0_5초마다 바뀌어도 1초 안에 반드시 한 번은 읽는다`() {
+    fun `화면이 계속 바뀌어도 상한마다 한 번은 읽는다`() {
         // 로지 오더 목록·배차 시계가 0.5초마다 새로 그려지는 화면 — 글자가 매번 달라진다
         val debounce = ScreenDebounce(windowMs, maxWaitMs)
         val reads = ArrayList<Long>()
@@ -71,13 +72,8 @@ class ScreenDebounceTest {
             }
             t += 500L
         }
-        // 5초 동안 최소 5번은 읽었고, 읽기 사이 간격은 어느 때도 1초를 넘지 않는다
-        assertTrue("5초 안에 읽은 횟수: ${reads.size}", reads.size >= 5)
-        var previous = 10_000L - 1_000L
-        reads.forEach { at ->
-            assertTrue("읽기 사이 ${at - previous}ms — 1초 상한을 넘었다", at - previous <= 1_000L)
-            previous = at
-        }
+        // 글자가 0.5초마다 바뀌므로 5초 동안 11번 모두 읽는다
+        assertEquals(11, reads.size)
         assertEquals(10_000L, reads.first())
     }
 
@@ -96,27 +92,40 @@ class ScreenDebounceTest {
     }
 
     @Test
-    fun `화면이 조용해지면 0_25초 만에 읽는다`() {
+    fun `화면이 조용해지면 0_08초 만에 읽는다`() {
         val debounce = ScreenDebounce(windowMs, maxWaitMs)
         assertTrue(debounce.shouldParse("logi4#1", 100, now = 1_000L))
-        assertFalse(debounce.shouldParse("logi4#1", 100, now = 1_249L))
-        assertTrue(debounce.shouldParse("logi4#1", 100, now = 1_250L))
+        assertFalse(debounce.shouldParse("logi4#1", 100, now = 1_079L))
+        assertTrue(debounce.shouldParse("logi4#1", 100, now = 1_080L))
     }
 
-    // ------------------------------------------------ v1.0.71 — 0.25초 간격
+    // ------------------------------------------------ v1.1.19 — 0.08초 간격
 
     @Test
-    fun `배포 빌드는 0_25초 디바운스와 0_5초 상한을 쓴다`() {
-        // 요청: 떴던 콜이 빠지는 이유가 "화면이 잠깐 멈춘 순간만 읽어서" 였다 — 0.5초 → 0.25초
-        assertEquals(250L, CallCaptureService.SCREEN_DEBOUNCE_MS)
-        assertEquals(500L, CallCaptureService.SCREEN_MAX_WAIT_MS)
-        // 상한은 디바운스의 2배 — v1.0.61 의 0.5초/1초 비율 그대로
-        assertEquals(CallCaptureService.SCREEN_DEBOUNCE_MS * 2, CallCaptureService.SCREEN_MAX_WAIT_MS)
+    fun `배포 빌드는 0_08초 디바운스와 0_2초 상한을 쓴다`() {
+        // 요청: `"들어오다사라지는것들못읽더라고"` — 콜 팝업이 0.1~0.2초 만에 사라져도 읽어야 한다
+        assertEquals(80L, CallCaptureService.SCREEN_DEBOUNCE_MS)
+        assertEquals(200L, CallCaptureService.SCREEN_MAX_WAIT_MS)
+        // 상한은 디바운스보다 넉넉해야 한다 — 같은 화면을 계속 보고 있어도 0.2초마다 한 번은 읽는다
+        assertTrue(CallCaptureService.SCREEN_MAX_WAIT_MS >= CallCaptureService.SCREEN_DEBOUNCE_MS * 2)
     }
 
     @Test
-    fun `0_25초 만에 같은 화면이 다시 떠도 다시 읽는다`() {
-        // 1초에 네 번까지 — 예전 0.5초 간격이면 놓쳤을 같은 글자 화면을 다시 본다
+    fun `0_1초 만에 들어왔다 사라진 콜 화면도 읽는다`() {
+        // 배차가 걸리면 콜 팝업이 0.1초 만에 사라지는 앱 — 그 사이 새 글자(서명 2)로 바뀌면 바로 읽는다
+        val debounce = ScreenDebounce(
+            CallCaptureService.SCREEN_DEBOUNCE_MS,
+            CallCaptureService.SCREEN_MAX_WAIT_MS
+        )
+        assertTrue(debounce.shouldParse("kakao#4", 1, now = 1_000L))
+        assertTrue("0.1초 만에 뜬 새 콜을 놓쳤어요", debounce.shouldParse("kakao#4", 2, now = 1_100L))
+        // 같은 글자로 깜빡이면 다시 파싱하지 않는다 (부하 제한)
+        assertFalse(debounce.shouldParse("kakao#4", 2, now = 1_150L))
+    }
+
+    @Test
+    fun `같은 화면이 0_08초마다 다시 떠도 다시 읽는다`() {
+        // 1초에 열 번 넘게 — 예전 0.25초 간격이면 놓쳤을 같은 글자 화면을 다시 본다
         val debounce = ScreenDebounce(
             CallCaptureService.SCREEN_DEBOUNCE_MS,
             CallCaptureService.SCREEN_MAX_WAIT_MS
@@ -125,8 +134,8 @@ class ScreenDebounceTest {
         var t = 1_000L
         while (t < 2_000L) {
             if (debounce.shouldParse("colmaner#8", 777, now = t)) reads++
-            t += 250L
+            t += 80L
         }
-        assertEquals("1초 동안 같은 화면을 4번 읽어야 해요", 4, reads)
+        assertEquals("1초 동안 같은 화면을 13번 읽어야 해요", 13, reads)
     }
 }

@@ -34,6 +34,9 @@ import com.youngsu.daeriledger.settings.AppSettings
  * **핸들포유(`com.handle4u.driver`)는 읽지 않는다** (v1.0.45 사용자 지시) — `FLAG_SECURE` 로 콜 목록
  * 글자를 내주지 않아 메뉴 글자만 읽힌다. ([CallPrograms.isNoCaptureApp])
  *
+ * **v1.1.19 — `떴던 콜` 거리용 내 위치.** 콜을 저장할 때 그 순간의 마지막 알려진 위치를
+ * [com.youngsu.daeriledger.auto.CallIntake] 가 함께 남겨, `떴던 콜` 카드에 `내 위치 450m` 처럼 보여 준다.
+ *
  * 이 서비스는 화면 글자를 **읽기만** 한다 — 누르거나 입력하지 않는다.
  */
 class CallCaptureService : AccessibilityService() {
@@ -41,15 +44,19 @@ class CallCaptureService : AccessibilityService() {
     companion object {
         /**
          * 같은 창을 다시 읽는 최소 간격 — 화면이 조용해지면 이만큼 뒤에 읽는다.
-         * v1.0.61: 1.2초 → 0.5초 · **v1.0.71: 0.5초 → 0.25초** (빨리 사라지는 콜도 잡히게)
+         * v1.0.61: 1.2초 → 0.5초 · v1.0.71: 0.5초 → 0.25초 · **v1.1.19: 0.25초 → 0.08초** (사용자: `"들어오다사라지는것들못읽더라고"`)
          */
-        internal const val SCREEN_DEBOUNCE_MS = 250L
+        internal const val SCREEN_DEBOUNCE_MS = 80L
 
         /**
          * 화면이 계속 바뀌어도(시계·오더 목록 갱신) 이만큼 지나면 무조건 한 번 읽는다.
-         * v1.0.61: 1초 · **v1.0.71: 0.5초** — 디바운스와 같은 2배 비율을 지킨다.
+         * v1.0.61: 1초 · v1.0.71: 0.5초 · **v1.1.19: 0.5초 → 0.2초** — 디바운스와 같은 2.5배 비율이다.
+         *
+         * 배차가 걸리면 콜 팝업이 0.1~0.2초 만에 사라지는 앱이 있어, 예전 간격으로는 읽기 전에
+         * 화면이 없어졌다. 같은 화면은 [ScreenDebounce] 가 서명으로 막아 주므로, 간격을 좁혀도
+         * 같은 글자를 다시 파싱하지는 않는다.
          */
-        internal const val SCREEN_MAX_WAIT_MS = 500L
+        internal const val SCREEN_MAX_WAIT_MS = 200L
 
         /** 한 창에서 읽는 글자 최대 개수 — 큰 화면에서도 부담 없게 */
         private const val MAX_TEXTS = 240

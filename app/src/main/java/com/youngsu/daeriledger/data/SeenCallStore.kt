@@ -180,8 +180,11 @@ class SeenCallStore(context: Context) {
         /**
          * `떴던 콜` 목록에 남기는 최대 건수 — 넘치면 오래된 것부터 지운다 (기기 저장 공간 보호).
          * v1.0.46: 25 → **v1.0.71: 40** (사용자: `"떳던콜보관도 40개정도가자"` — 놓친 콜을 더 오래 본다)
+         * **v1.1.19: 40 → 100** — 사용자 확인(2026-12-15): 오더 목록 콜까지 `떴던 콜` 에 다 남기는 것이
+         * 좋다고 해( `"다른 어플들이 그래서"` · `"좋아보여서"` ), 목록 한두 번 넘기면 40건이 금방 차서
+         * 진짜 놓친 콜이 밑으로 밀리는 문제를 줄인다.
          */
-        const val MAX_DROPPED_ROWS = 40
+        const val MAX_DROPPED_ROWS = 100
         /** `잡은 콜` 목록에 남기는 최대 건수 — 넘치면 오래된 것부터 지운다 (v1.0.46) */
         const val MAX_DRIVEN_ROWS = 10
     }
@@ -1234,7 +1237,45 @@ class SeenCallStore(context: Context) {
         if (call.fromLng == null) putNull(LedgerDb.C_FROM_LNG) else put(LedgerDb.C_FROM_LNG, call.fromLng)
         if (call.toLat == null) putNull(LedgerDb.C_TO_LAT) else put(LedgerDb.C_TO_LAT, call.toLat)
         if (call.toLng == null) putNull(LedgerDb.C_TO_LNG) else put(LedgerDb.C_TO_LNG, call.toLng)
+        // v1.1.19 — 콜이 떴던 순간의 내 위치와 출발지까지 거리 (둘 다 모르면 NULL)
+        if (call.atLat == null) putNull(LedgerDb.C_AT_LAT) else put(LedgerDb.C_AT_LAT, call.atLat)
+        if (call.atLng == null) putNull(LedgerDb.C_AT_LNG) else put(LedgerDb.C_AT_LNG, call.atLng)
+        if (call.distanceM == null) putNull(LedgerDb.C_DISTANCE_M) else put(LedgerDb.C_DISTANCE_M, call.distanceM)
     }
+
+    /**
+     * **콜이 떴던 순간의 내 위치**를 채운다 (v1.1.19).
+     *
+     * 같은 콜을 화면 갱신으로 다시 읽었는데 예전 줄에 위치가 비어 있을 때(권한을 늦게 켰거나
+     * fix 가 없던 순간) 한 번만 채워, 다음 목록·미니 팝업에서 거리를 계산할 수 있게 한다.
+     */
+    fun updateAtLocation(id: Long, lat: Double, lng: Double) {
+        val v = ContentValues().apply {
+            put(LedgerDb.C_AT_LAT, lat)
+            put(LedgerDb.C_AT_LNG, lng)
+        }
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+    }
+
+    /**
+     * **출발지까지 거리(미터)** 를 저장한다 (v1.1.19) — 워커 스레드에서 계산한 값의 캐시다.
+     *
+     * 0 은 "계산해 봤지만 출발지를 못 찾음" 이라는 뜻이다 — 목록을 열 때마다 같은 지명으로
+     * 지오코딩을 다시 타지 않게 구분해 둔다 (null 은 아직 계산 안 함).
+     */
+    fun updateDistanceM(id: Long, meters: Int) {
+        val v = ContentValues().apply { put(LedgerDb.C_DISTANCE_M, meters.coerceAtLeast(0)) }
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+    }
+
+    /** 거리를 아직 계산하지 않은 콜 — 내 위치는 있고 distance_m 이 비어 있는 새 기록 (v1.1.19) */
+    fun needingDistance(limit: Int = 200): List<SeenCall> =
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_DISTANCE_M} IS NULL AND ${LedgerDb.C_AT_LAT} IS NOT NULL " +
+                "AND ${LedgerDb.C_AT_LNG} IS NOT NULL",
+            null, null, null, "${LedgerDb.C_CAPTURED_AT} DESC", limit.toString()
+        ).use { c -> c.mapCalls() }
 
     /** GPS 좌표만 따로 채운다 — 배차/완료 순간의 마지막 알려진 위치 (v1.1.1) */
     fun updateGps(
@@ -1286,8 +1327,17 @@ class SeenCallStore(context: Context) {
         fromLat = getDoubleOrNull(LedgerDb.C_FROM_LAT),
         fromLng = getDoubleOrNull(LedgerDb.C_FROM_LNG),
         toLat = getDoubleOrNull(LedgerDb.C_TO_LAT),
-        toLng = getDoubleOrNull(LedgerDb.C_TO_LNG)
+        toLng = getDoubleOrNull(LedgerDb.C_TO_LNG),
+        // v1.1.19 — 콜이 떴던 순간의 내 위치·출발지까지 거리. 예전에 모은 줄은 null(모름)로 읽힌다
+        atLat = getDoubleOrNull(LedgerDb.C_AT_LAT),
+        atLng = getDoubleOrNull(LedgerDb.C_AT_LNG),
+        distanceM = getIntOrNull(LedgerDb.C_DISTANCE_M)
     )
+
+    private fun Cursor.getIntOrNull(column: String): Int? {
+        val index = getColumnIndexOrThrow(column)
+        return if (isNull(index)) null else getInt(index)
+    }
 
     private fun Cursor.getDoubleOrNull(column: String): Double? {
         val index = getColumnIndexOrThrow(column)

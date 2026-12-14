@@ -182,45 +182,51 @@ class SeenCallStoreTest {
     }
 
     @Test
-    fun `v1_0_46 - 떴던 콜 40개·잡은 콜 10개만 남기고 오래된 것부터 지운다`() {
+    fun `v1_0_46 - 떴던 콜 100개·잡은 콜 10개만 남기고 오래된 것부터 지운다`() {
         // 사용자: `"그리고떳던콜 한25개정도돼면 순착적으로지우면서입력해줘 잡은콜은 10개정도"`
+        //        (v1.1.19 에서 떴던 콜 상한을 100건으로 늘렸다 — 오더 목록 콜까지 남기기로 했다)
         repeat(SeenCallStore.MAX_DROPPED_ROWS + 7) { index ->
-            store.insert(call(1_000L + index, from = "뜬$index", to = "도착$index", status = CallStatus.DROPPED))
+            store.insert(call(1_000L + index, from = padded("뜬", index), to = "도착$index", status = CallStatus.DROPPED))
         }
         repeat(SeenCallStore.MAX_DRIVEN_ROWS + 5) { index ->
             store.insert(
-                call(500_000L + index, from = "잡은$index", to = "도착$index", status = CallStatus.ASSIGNED)
+                call(500_000L + index, from = padded("잡은", index), to = "도착$index", status = CallStatus.ASSIGNED)
             )
         }
-        assertEquals("떴던 콜은 40건까지", SeenCallStore.MAX_DROPPED_ROWS, store.search("", 0L, SeenCallStore.Kind.DROPPED).size)
+        assertEquals("떴던 콜은 100건까지", SeenCallStore.MAX_DROPPED_ROWS, store.search("", 0L, SeenCallStore.Kind.DROPPED).size)
         assertEquals("잡은 콜은 10건만", SeenCallStore.MAX_DRIVEN_ROWS, store.search("", 0L, SeenCallStore.Kind.DRIVEN).size)
         // 가장 오래된 떴던 콜·잡은 콜은 사라지고 최근 것은 남는다
-        assertNull(store.search("뜬0", 0L).firstOrNull())
-        assertNull(store.search("잡은0", 0L).firstOrNull())
-        assertNotNull(store.search("뜬${SeenCallStore.MAX_DROPPED_ROWS + 6}", 0L).firstOrNull())
-        assertNotNull(store.search("잡은${SeenCallStore.MAX_DRIVEN_ROWS + 4}", 0L).firstOrNull())
+        assertNull(store.search(padded("뜬", 0), 0L).firstOrNull())
+        assertNull(store.search(padded("잡은", 0), 0L).firstOrNull())
+        assertNotNull(store.search(padded("뜬", SeenCallStore.MAX_DROPPED_ROWS + 6), 0L).firstOrNull())
+        assertNotNull(store.search(padded("잡은", SeenCallStore.MAX_DRIVEN_ROWS + 4), 0L).firstOrNull())
     }
 
     @Test
-    fun `v1_0_71 - 떴던 콜은 40건까지 보관하고 목록에 보여 준다`() {
-        // 사용자: `"떳던콜보관도 40개정도가자"` (2026-12-09) — 25건이면 바글바글한 밤에 금방 밀려나갔다
-        assertEquals("떴던 콜 상한은 40건", 40, SeenCallStore.MAX_DROPPED_ROWS)
+    fun `v1_1_19 - 떴던 콜은 100건까지 보관하고 목록에 보여 준다`() {
+        // 사용자: `"떳던콜보관도 40개정도가자"`(2026-12-09) → `"다른 어플들이 그래서"`·`"좋아보여서"`(2026-12-15)
+        // 오더 목록 콜까지 다 남기면 40건은 목록 한두 번에 차서 진짜 놓친 콜이 밀려난다
+        assertEquals("떴던 콜 상한은 100건", 100, SeenCallStore.MAX_DROPPED_ROWS)
 
-        repeat(47) { index ->
-            store.insert(call(1_000L + index, from = "뜬$index", to = "도착$index", status = CallStatus.DROPPED))
+        repeat(107) { index ->
+            store.insert(call(1_000L + index, from = padded("뜬", index), to = "도착$index", status = CallStatus.DROPPED))
         }
 
         val dropped = store.search("", 0L, SeenCallStore.Kind.DROPPED)
-        assertEquals("40건까지 남는다", 40, dropped.size)
-        assertEquals("보관 줄 수도 40", 40, store.count())
-        // 최신 40건만 — 가장 오래된 7건은 지워지고, 8번째부터 남는다
-        assertNull("뜬0 은 지워져야 해요", store.search("뜬0", 0L).firstOrNull())
-        assertNull("뜬6 은 지워져야 해요", store.search("뜬6", 0L).firstOrNull())
-        assertNotNull("뜬7 은 남아야 해요", store.search("뜬7", 0L).firstOrNull())
-        assertNotNull("가장 최근 콜", store.search("뜬46", 0L).firstOrNull())
-        // 목록은 최신 순 — 40번째 줄은 뜬7
-        assertEquals("뜬7", dropped.last().fromPlace)
+        assertEquals("100건까지 남는다", 100, dropped.size)
+        assertEquals("보관 줄 수도 100", 100, store.count())
+        // 최신 100건만 — 가장 오래된 7건은 지워지고, 8번째부터 남는다
+        assertNull("뜬000 은 지워져야 해요", store.search(padded("뜬", 0), 0L).firstOrNull())
+        assertNull("뜬006 은 지워져야 해요", store.search(padded("뜬", 6), 0L).firstOrNull())
+        assertNotNull("뜬007 은 남아야 해요", store.search(padded("뜬", 7), 0L).firstOrNull())
+        assertNotNull("가장 최근 콜", store.search(padded("뜬", 106), 0L).firstOrNull())
+        // 목록은 최신 순 — 100번째 줄은 뜬007
+        assertEquals(padded("뜬", 7), dropped.last().fromPlace)
     }
+
+    /** 이름이 서로를 담지 않게 세 자리로 맞춘다 — `뜬6` 이 `뜬69` 를 찾아 버리지 않게 */
+    private fun padded(prefix: String, index: Int): String =
+        prefix + index.toString().padStart(3, '0')
 
     @Test
     fun `v1_0_46 - 떴던 콜이 배차로 올라가면 잡은 콜 칸 상한을 지킨다`() {
@@ -311,7 +317,7 @@ class SeenCallStoreTest {
             )
         }
         assertEquals(
-            "떴던 콜 칸은 상한 40건까지만",
+            "떴던 콜 칸은 상한 100건까지만",
             SeenCallStore.MAX_DROPPED_ROWS,
             store.countSinceBusinessDay(12, now, SeenCallStore.Kind.DROPPED)
         )
@@ -1097,5 +1103,55 @@ class SeenCallStoreTest {
             "도착지가 다른 콜을 하나로 묶었어요",
             store.findRecentDuplicate("roji", "연기", "수내동", 55_000, t + 40_000L, newStatus = CallStatus.ASSIGNED)
         )
+    }
+
+    // ------------------------------------------------ v1.1.19 — 콜이 떴던 순간의 내 위치·출발지까지 거리
+
+    @Test
+    fun `v1_1_19 - 콜이 떴던 순간의 내 위치와 거리를 그대로 저장하고 읽는다`() {
+        val id = store.insert(
+            call(1_000L).copy(atLat = 37.30, atLng = 127.10, distanceM = 450)
+        )
+        val saved = store.byId(id)!!
+        assertEquals(37.30, saved.atLat!!, 0.0000001)
+        assertEquals(127.10, saved.atLng!!, 0.0000001)
+        assertEquals(450, saved.distanceM)
+    }
+
+    @Test
+    fun `v1_1_19 - 예전에 모은 콜은 위치와 거리가 비어 있다`() {
+        // DB 를 v9 로 올려도 예전 줄은 NULL(모름) — 목록은 거리 칸만 숨기고 그대로 보여 준다
+        val id = store.insert(call(1_000L))
+        val saved = store.byId(id)!!
+        assertNull(saved.atLat)
+        assertNull(saved.atLng)
+        assertNull(saved.distanceM)
+        assertFalse("거리를 계산할 것도 없다", saved.needsDistance)
+    }
+
+    @Test
+    fun `v1_1_19 - 내 위치와 거리를 따로 고쳐 쓴다`() {
+        val id = store.insert(call(1_000L))
+        store.updateAtLocation(id, 37.55, 126.92)
+        store.updateDistanceM(id, 1_800)
+        val saved = store.byId(id)!!
+        assertEquals(37.55, saved.atLat!!, 0.0000001)
+        assertEquals(1_800, saved.distanceM)
+        // 계산해 봤지만 출발지를 못 찾은 줄은 0 — 다시 지오코딩하지 않도록 "계산함"으로 남는다
+        store.updateDistanceM(id, -5)
+        assertEquals(0, store.byId(id)!!.distanceM)
+    }
+
+    @Test
+    fun `v1_1_19 - 거리를 아직 못 채운 줄만 골라낸다`() {
+        val pending = store.insert(call(3_000L, from = "구갈동").copy(atLat = 37.30, atLng = 127.10))
+        // 이미 계산한 줄(0 포함)과 내 위치가 없는 줄은 다시 계산하지 않는다
+        store.insert(call(2_000L, from = "정자동").copy(atLat = 37.30, atLng = 127.10, distanceM = 450))
+        store.insert(call(1_000L, from = "수내역").copy(atLat = 37.30, atLng = 127.10, distanceM = 0))
+        store.insert(call(500L, from = "판교역"))
+
+        val needing = store.needingDistance()
+        assertEquals("거리를 채울 줄은 하나뿐이어야 해요", 1, needing.size)
+        assertEquals(pending, needing.first().id)
     }
 }

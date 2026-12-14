@@ -138,6 +138,41 @@ class SeenCallsCardTest {
         assertEquals("50,000원", b.amountText.text.toString())
     }
 
+    // ------------------------------------------------ v1.1.19 — 콜이 떴던 순간 내 위치에서 출발지까지 거리
+
+    @Test
+    fun `v1_1_19 - 떴던 콜 카드에 내 위치에서 출발지까지 거리를 보여 준다`() {
+        val activity = activity()
+        val b = bind(
+            activity,
+            SeenCall(
+                id = 21L, capturedAt = 1_000L, programId = "kakao", programLabel = "카카오T 대리",
+                fromPlace = "구갈동", toPlace = "포곡읍", amount = 28_000, status = CallStatus.DROPPED,
+                atLat = 37.30, atLng = 127.10, distanceM = 450
+            ),
+            mutableListOf(), mutableListOf()
+        )
+        assertEquals(View.VISIBLE, b.distanceText.visibility)
+        assertEquals("· 450m", b.distanceText.text.toString())
+        // 메타 줄(`카카오T 대리 · 대리`) 바로 앞에 붙는다 — 장부 등록 버튼 왼쪽 빈 공간이다
+        assertEquals("카카오T 대리 · 대리", b.programText.text.toString())
+    }
+
+    @Test
+    fun `v1_1_19 - 거리를 모르는 콜은 거리 칸을 숨긴다`() {
+        // 예전에 모은 콜(내 위치가 없다)은 거리 없이 그대로 보인다 — 빈 칸만 남기지 않는다
+        val activity = activity()
+        val b = bind(
+            activity,
+            SeenCall(
+                id = 22L, capturedAt = 1_000L, programId = "roji", programLabel = "로지D1",
+                fromPlace = "정자동", toPlace = "역삼역", amount = 45_000, status = CallStatus.DROPPED
+            ),
+            mutableListOf(), mutableListOf()
+        )
+        assertEquals(View.GONE, b.distanceText.visibility)
+    }
+
     @Test
     fun `화면이 열리면 두 탭과 건수를 보여 준다`() {
         val context: Context = ApplicationProvider.getApplicationContext()

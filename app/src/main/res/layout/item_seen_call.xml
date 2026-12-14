@@ -96,14 +96,32 @@
 
             <TextView
                 android:id="@+id/programText"
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="로지D1 · 대리"
                 android:textColor="@color/text_tertiary"
                 android:textSize="11sp" />
+
+            <!-- 콜이 떴던 순간 내 위치에서 출발지까지 거리 — 메타 줄 바로 옆에 `· 450m` (v1.1.19) -->
+            <TextView
+                android:id="@+id/distanceText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:text="· 450m"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/deleteButton"
