@@ -859,6 +859,8 @@ object CallScreenParser {
      *
      * 지명([LogiDetailFields.fromPlace]·[LogiDetailFields.toPlace])과 `요금`([LogiDetailFields.amount])이
      * 모두 있어야 콜이다 — 한쪽만 보이는 화면(위아래 스크롤)은 [LogiDetailHold] 가 이어 붙인 뒤에 넘어온다.
+     * **v1.1.16 — `요금 0원` 이 실제로 읽힌 콜도 그대로 넘긴다** (법인 후불·월정액 콜, 사용자: `"0원콜잡혀야하는데"`).
+     * `요금` 줄이 안 읽힌 화면([LogiDetailFields.hasFare] `false`)만 반쪽으로 본다.
      *
      * - 결제 수단은 **`고객`·`메모`·`적요` 글자**로 가른다 — `■법인후불/`·`법인` 은 후불(CARD),
      *   `현금`·`선불`·`계좌` 는 현금 (사용자: `"메모나 적요 가면 후불인지 현금인지 나와"`).

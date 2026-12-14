@@ -423,4 +423,94 @@ class LogiDetailTest {
         assertFalse(call.fromPlace.contains("후불30K"))
         assertFalse(call.toPlace.contains("후불30K"))
     }
+
+    // ============================================================ v1.1.16 — 요금 0원(법인 후불) 콜
+
+    /** 사용자 지시 2026-12-14: `"0원콜잡혀야하는데"` — 법인 후불 0원 콜 상단 (`요금` 칸에 `0원`) */
+    private val topZero = listOf(
+        "상세배차정보", "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기",
+        "상황실", "07089490500", "굿서비스 굿서비스", "발주사 이용개시번호", "92201484900",
+        "요금", "0원", "서명", "입금액", "0원", "고객", "법인 법인명:S/SK주식회사/AXⓐ 김광수/부문장",
+        "메모", "[회사]분당정자동 25-1 에스케이유타워", "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+        "[차량]125호7745", "적요",
+        "[굿서비스 07089490500 23:40] 고객1.0/ 고객과의 거리: 120미터 ★대기,경유 발생시 종료후 상황실연락必★",
+        "전화", "0508-5073-8340", "전화"
+    )
+
+    /** 같은 0원 콜의 하단 — `요금` 칸 없이 `출발지`·`도착지`·`오더번호` 만 보인다 */
+    private val bottomZero = listOf(
+        "상세배차정보", "전화", "0508-5073-8340", "전화2", "전화",
+        "출발지", "분당정자동.SKU타워", "상세:경기 성남시 분당구 정자동 25-1 SKU타워",
+        "도착지", "경기 남양주시", "별내동)남양주별내동.남광하우스토리",
+        "고객ID", "7616", "오더번호", "1354646610",
+        "출발지 도착(19분 14초)", "출발지 도착 연기",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    @Test
+    fun `v1_1_16 - 요금 0원을 읽은 화면과 요금 칸이 없는 화면을 가른다`() {
+        val top = LogiDetailParser.read(topZero)!!
+        assertEquals(0, top.amount)
+        assertTrue("`요금 0원` 을 못 읽은 것으로 보면 안 됩니다", top.fareRead)
+        assertTrue("요금 0원도 읽은 요금입니다", top.hasFare)
+        assertFalse(top.hasRoute)
+
+        // `요금` 칸이 화면에 없는 하단은 여전히 `요금 미독` 이다 — 이때만 상단을 기다린다
+        val bottom = LogiDetailParser.read(bottomZero)!!
+        assertFalse(bottom.fareRead)
+        assertFalse(bottom.hasFare)
+    }
+
+    @Test
+    fun `v1_1_16 - 한 화면에 요금 0원과 지명이 다 보이면 기다리지 않고 0원 콜이다`() {
+        val screen = topZero + bottomZero.drop(1)
+        val merged = LogiDetailHold().resolve("com.logisoft.Logi4", LogiDetailParser.read(screen)!!, 1_000L)
+        assertNotNull("요금 0원 콜을 반쪽으로 보고 버렸어요", merged)
+        assertEquals(0, merged!!.amount)
+        val call = CallScreenParser.logiDetailCall(merged)
+        assertNotNull(call)
+        assertEquals(0, call!!.amount)
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(PaymentType.CARD, call.payment)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+    }
+
+    @Test
+    fun `v1_1_16 - 요금 0원 상단과 하단을 나눠 읽어도 0원 콜 하나로 합친다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        assertNull("지명이 없는 상단만으로는 콜이 아닙니다", hold.resolve(roji, LogiDetailParser.read(topZero)!!, 1_000L))
+        val merged = hold.resolve(roji, LogiDetailParser.read(bottomZero)!!, 4_000L)
+        assertNotNull("0원 상단과 하단을 잇지 못했어요", merged)
+        assertEquals(0, merged!!.amount)
+        val call = CallScreenParser.logiDetailCall(merged)!!
+        assertEquals(0, call.amount)
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(PaymentType.CARD, call.payment)
+    }
+
+    @Test
+    fun `v1_1_16 - 요금 0원 상세완료정보도 운행 완료 0원 콜로 읽는다`() {
+        val complete = (topZero + bottomZero.drop(1)).map {
+            if (it == "상세배차정보") "상세완료정보" else it
+        }
+        val merged = LogiDetailHold().resolve("com.logisoft.Logi4", LogiDetailParser.read(complete)!!, 1_000L)
+        val call = CallScreenParser.logiDetailCall(merged)!!
+        assertEquals(CallStatus.COMPLETED, call.status)
+        assertEquals(0, call.amount)
+    }
+
+    @Test
+    fun `v1_1_16 - 0원 콜을 내보낸 뒤 다른 오더 하단에 0원을 물려주지 않는다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        assertNotNull(hold.resolve(roji, LogiDetailParser.read(topZero + bottomZero.drop(1))!!, 1_000L))
+        val other = bottomZero.map { if (it == "1354646610") "1354999999" else it }
+        assertNull(
+            "오더번호가 다른 하단에 앞 콜의 요금을 물려주면 안 됩니다",
+            hold.resolve(roji, LogiDetailParser.read(other)!!, 3_000L)
+        )
+    }
 }

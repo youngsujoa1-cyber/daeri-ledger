@@ -45,8 +45,17 @@ enum class LogiDetailKind(val rank: Int) {
  */
 data class LogiDetailFields(
     val kind: LogiDetailKind = LogiDetailKind.DISPATCH,
-    /** `요금` 칸 — 못 읽으면 0 */
+    /** `요금` 칸 — 못 읽으면 0. `요금 0원`(법인 후불)은 [fareRead] 로 가른다 */
     val amount: Int = 0,
+    /**
+     * `요금` 칸을 화면에서 **실제로 읽었는가** (v1.1.16).
+     *
+     * 법인 후불·월정액 콜은 `요금` 칸에 **`0원` 이 그대로 적혀** 온다(사용자 2026-12-14: `"0원콜잡혀야하는데"`).
+     * 그런데 [amount] 만 보면 `요금 0원`(읽혔다)과 `요금` 줄이 아예 안 읽힌 화면(위로 스크롤돼 없음)이
+     * 둘 다 0 이라 구별되지 않는다. 이 값이 그 둘을 가른다 — 앞엣것은 **온전한 0원 콜**이고,
+     * 뒤엣것은 아직 반쪽이라 [LogiDetailHold] 가 상단을 기다린다.
+     */
+    val fareRead: Boolean = false,
     /** `입금액` 칸 — 요금이 아니다(미터에 찍힌 입금액). 요금으로 쓰지 않는다 */
     val deposit: Int = 0,
     /** `출발지` 칸의 원문 — 예: `분당정자동.SKU타워` */
@@ -65,8 +74,11 @@ data class LogiDetailFields(
     /** 지명 두 칸을 다 읽었는가 */
     val hasRoute: Boolean get() = fromPlace.isNotBlank() && toPlace.isNotBlank()
 
-    /** `요금` 을 읽었는가 */
-    val hasFare: Boolean get() = amount > 0
+    /**
+     * `요금` 을 읽었는가 — **`요금 0원`(법인 후불 콜)도 읽은 것**이다 (v1.1.16).
+     * 예전에는 `amount > 0` 만 보아 0원 콜이 `요금 미독` 으로 남아 3분 홀드에 걸린 뒤 사라졌다.
+     */
+    val hasFare: Boolean get() = fareRead || amount > 0
 }
 
 object LogiDetailParser {
@@ -184,9 +196,11 @@ object LogiDetailParser {
         // `적요` 칸 — `[굿서비스 … 21:11] 고객1.0/ …` · `(후불65,000/업체수동입금)자택: …`
         paymentTexts.addAll(valueLines(lines, "적요", 8))
 
+        val fare = fareOf(lines)
         return LogiDetailFields(
             kind = kind,
-            amount = amountOf(lines, "요금"),
+            amount = fare ?: 0,
+            fareRead = fare != null,
             deposit = amountOf(lines, "입금액"),
             fromPlace = placeAfter(lines, "출발지"),
             toPlace = placeAfter(lines, "도착지"),
@@ -268,6 +282,33 @@ object LogiDetailParser {
         return wonOf(inline) ?: 0
     }
 
+    /**
+     * **`요금` 칸의 금액 — `0원` 도 "읽은 값"으로 돌려준다** (v1.1.16).
+     *
+     * [amountOf] 는 `원` 앞 숫자를 `1..9,999,999` 만 받아 `0원` 을 못 읽은 것과 같이 보았다.
+     * 입금액에는 0 이 뜻이 없지만 **요금에는 0원이 실제 값**이다(법인 후불·월정액).
+     * 그래서 요금만 따로 읽어, `요금` 칸이 화면에 없으면 `null`, **`요금 0원` 이면 `0`** 을 돌려준다.
+     */
+    private fun fareOf(lines: List<String>): Int? {
+        valueLines(lines, "요금", 2).firstNotNullOfOrNull { fareWonOf(it) }?.let { return it }
+        // `요금 0원`·`요금0` 처럼 이름표와 값이 한 줄에 붙어 오는 화면
+        val inline = lines.firstOrNull { it.startsWith("요금") && it.length > "요금".length }
+            ?: return null
+        return fareWonOf(inline)
+    }
+
+    /** 요금 한 줄 — `0원` → 0, `55000원` → 55000, `0` → 0. 그 밖의 글자는 읽지 않는다 */
+    private fun fareWonOf(line: String): Int? {
+        FARE_WON.find(line)?.let { return digitsOrZero(it.groupValues[1]) }
+        // `원` 없이 숫자만 있는 칸 (법인 후불 콜의 `요금` 칸은 `0` 하나로 오기도 한다)
+        if (FARE_BARE.matches(line.trim())) return digitsOrZero(line.trim())
+        return null
+    }
+
+    /** 0 을 포함한 원 단위 숫자 — 요금 칸 전용 */
+    private fun digitsOrZero(raw: String): Int? =
+        raw.replace(",", "").replace(" ", "").toIntOrNull()?.takeIf { it in 0..9_999_999 }
+
     /** 한 줄에서 원 단위 금액을 꺼낸다 — `55000원` → 55000, `25-1` 같은 번지는 읽지 않는다 */
     private fun wonOf(line: String): Int? {
         val withWon = AMOUNT_WON.find(line)
@@ -290,6 +331,12 @@ object LogiDetailParser {
 
     /** `55000원` · `55,000원` */
     private val AMOUNT_WON = Regex("""(\d{1,3}(?:,\d{3})+|\d{4,7})\s*원""")
+
+    /** `0원`·`55000원`·`55,000원` — **0 을 포함**한 요금 표기 (v1.1.16) */
+    private val FARE_WON = Regex("""(\d{1,3}(?:,\d{3})+|\d{1,7})\s*원""")
+
+    /** `원` 없이 숫자 하나로 오는 요금 칸 — `0`·`55000` */
+    private val FARE_BARE = Regex("""\d{1,3}(?:,\d{3})+|\d{1,7}""")
 
     /** `원` 없이 숫자만 있는 칸 */
     private val BARE_NUMBER = Regex("""\d{1,3}(?:,\d{3})+|\d{4,7}""")
@@ -389,7 +436,11 @@ class LogiDetailHold(
         // ② 지명이 둘 다 있으면 동 단위로 견준다 — 다르면 다른 콜
         if (a.hasRoute && b.hasRoute) return sameRoute(a, b)
         // ③ 상단만 읽은 새 화면의 요금이 다르면 다른 콜 (같은 가격 콜이면 그대로 잇는다)
-        if (a.hasRoute && !b.hasRoute && a.hasFare && b.hasFare) return a.amount == b.amount
+        //   **v1.1.16** — `0원` 콜은 금액으로 콜을 가를 수 없다(법인 후불은 다 0원이다).
+        //   두 쪽 다 0 이면 "같은 값"이 아니라 "아직 모름"이므로 새 콜로 두고, 지명·오더번호가 모이면 잇는다
+        if (a.hasRoute && !b.hasRoute && a.hasFare && b.hasFare && a.amount > 0 && b.amount > 0) {
+            return a.amount == b.amount
+        }
         return true
     }
 
@@ -409,7 +460,10 @@ class LogiDetailHold(
         LogiDetailFields(
             // 상태는 앞으로만 (배차 → 운행 완료)
             kind = if (next.kind.rank > base.kind.rank) next.kind else base.kind,
-            amount = if (next.amount > 0) next.amount else base.amount,
+            // 요금은 **이번 화면이 실제로 읽었을 때** 새 값을 쓴다 — `요금 0원`(법인 후불)도 읽은 값이다 (v1.1.16).
+            //  요금 칸이 없는 하단 화면(next.fareRead = false)은 앞서 읽은 상단의 금액·"읽음" 표시를 그대로 둔다
+            amount = if (next.fareRead) next.amount else base.amount,
+            fareRead = next.fareRead || base.fareRead,
             deposit = if (next.deposit > 0) next.deposit else base.deposit,
             fromPlace = next.fromPlace.ifBlank { base.fromPlace },
             toPlace = next.toPlace.ifBlank { base.toPlace },

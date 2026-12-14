@@ -2133,4 +2133,72 @@ class CallIntakeTest {
         assertEquals(CallStatus.COMPLETED, completed!!.call.status)
         assertEquals(assigned.call.id, completed.call.id)
     }
+
+    // ============================================================ v1.1.16 — 로지 상세 요금 0원 콜
+
+    /**
+     * 사용자 지시 2026-12-14 `"0원콜잡혀야하는데"` — 법인 후불 0원 콜의 `상세배차정보` 한 화면.
+     * `요금` 칸에 **`0원` 이 그대로** 적혀 있고, 아래에 `출발지`·`도착지` 가 함께 보인다.
+     */
+    private val zeroDetail = listOf(
+        "상세배차정보", "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기",
+        "상황실", "07089490500", "굿서비스 굿서비스", "요금", "0원", "입금액", "0원",
+        "고객", "법인 법인명:S/SK주식회사/AXⓐ 김광수/부문장", "메모",
+        "[회사]분당정자동 25-1 에스케이유타워", "[자택]남양주별내동.남광하우스토리 ■법인후불/",
+        "적요", "[굿서비스 07089490500 23:40] 고객1.0/ 고객과의 거리: 120미터",
+        "전화", "0508-5073-8340", "전화2", "전화",
+        "출발지", "분당정자동.SKU타워", "상세:경기 성남시 분당구 정자동 25-1 SKU타워",
+        "도착지", "경기 남양주시", "별내동)남양주별내동.남광하우스토리",
+        "고객ID", "7616", "오더번호", "1354646610",
+        "출발지 도착(19분 14초)", "출발지 도착 연기"
+    )
+
+    @Test
+    fun `v1_1_16 - 로지 상세 요금 0원 법인 콜도 잡은 콜로 장부에 들어간다`() {
+        settings.autoEntryEnabled = true
+        val result = intake.handleScreen(roji, zeroDetail, now = 1_769_000_000_000L)
+        assertNotNull("요금 0원 콜을 놓쳤어요", result)
+        assertEquals(0, result!!.call.amount)
+        assertEquals(CallStatus.ASSIGNED, result.call.status)
+        assertEquals("정자동", PlaceNormalizer.shortArea(result.call.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(result.call.toPlace))
+        assertEquals(PaymentType.CARD, result.call.payment)
+
+        val ride = result.ride
+        assertNotNull("0원 콜이 장부에 안 들어갔어요", ride)
+        assertEquals(1, repo.counts().first)
+        assertEquals(0, ride!!.gross)
+        assertEquals(0, ride.net)
+        assertEquals(PaymentType.CARD, ride.payment)
+        assertEquals("정자동", ride.fromPlace)
+        assertEquals("별내동", ride.toPlace)
+    }
+
+    @Test
+    fun `v1_1_16 - 요금 0원 상단과 하단을 나눠 읽어도 한 건만 들어간다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_769_100_000_000L
+        // 위쪽 화면 — `요금 0원` 은 읽혔지만 지명(`출발지`·`도착지`)이 아직 없다
+        val top = zeroDetail.subList(0, zeroDetail.indexOf("전화"))
+        // 아래쪽 화면 — 지명·오더번호만 보이고 `요금` 칸은 화면 밖으로 나갔다
+        val bottom = zeroDetail.drop(zeroDetail.indexOf("출발지"))
+        assertNull(intake.handleScreen(roji, top, now = base))
+        assertEquals(0, store.count())
+
+        val result = intake.handleScreen(roji, bottom, now = base + 3_000L)
+        assertNotNull("0원 상단과 하단을 잇지 못했어요", result)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        assertEquals(0, result!!.call.amount)
+        assertEquals(PaymentType.CARD, result.call.payment)
+        assertEquals("정자동", PlaceNormalizer.shortArea(result.call.fromPlace))
+        assertEquals("별내동", PlaceNormalizer.shortArea(result.call.toPlace))
+        assertNotNull(result.ride)
+        assertEquals(0, result.ride!!.gross)
+
+        // 같은 화면을 다시 읽어도 두 건이 되지 않는다
+        intake.handleScreen(roji, bottom, now = base + 30_000L)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
 }
