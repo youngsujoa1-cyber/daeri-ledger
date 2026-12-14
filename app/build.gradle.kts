@@ -54,14 +54,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.8 — 같은 이름 다른 동네(`화정동` = 고양 덕양구 ↔ 안산 단원구)를 가른다.
-        //  내장 콜밭의 주소 줄(`경기 안산시 단원구 화정동 316-2`)이 동 이름만 같다고 먼저 집히던 것을 막고,
-        //  장부에는 짧게 둔 지명을 콜카드 원문(`경기 고양 덕양구 화정동`)으로 넓혀 지도에 찾는다 (2026-12-14 04:26 제보)
+        // 대리장부 v1.1.9 — 하루 운행 리포트를 공유할 때 **플레이 스토어 링크**가 함께 간다.
+        //  공유 글(EXTRA_TEXT)에 링크를 두고, 그림만 받는 앱(카카오톡 등)을 위해 카드 꼬리말에도 넣는다 (2026-12-14)
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 49
-        versionName = "1.1.8"
+        versionCode = 50
+        versionName = "1.1.9"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

@@ -6,6 +6,7 @@ import android.graphics.RectF
 import com.youngsu.daeriledger.data.PaymentType
 import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.ServiceType
+import com.youngsu.daeriledger.util.AppShare
 import com.youngsu.daeriledger.util.BizTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -183,6 +184,38 @@ class ReportRendererTest {
         assertEquals(normal.width * 2, big.width)
         assertEquals(normal.height * 2, big.height)
     }
+
+    // ------------------------------------------------------- 꼬리말 링크 (v1.1.9)
+
+    @Test
+    fun `꼬리말 링크는 정식 출시 패키지의 Play 스토어 주소를 가리킨다`() {
+        assertEquals(
+            "대리장부 받기 — play.google.com/store/apps/details?id=com.youngsu.daeriledger",
+            ReportRenderer.footerLink()
+        )
+        // 그림은 눌리지 않으니 `https://` 는 뺀 채로, 글자만 읽어도 같은 곳을 가리켜야 한다
+        assertTrue(ReportRenderer.footerLink().endsWith(AppShare.playStoreShortUrl()))
+    }
+
+    @Test
+    fun `꼬리말 두 줄이 카드 안 아래쪽에 들어간다`() {
+        val report = sampleReport()
+        val (creditY, linkY) = ReportRenderer.footerBaselines(report, 1f)
+        val h = ReportRenderer.heightFor(report, ReportRenderer.BASE_WIDTH).toFloat()
+
+        assertTrue("안내 줄이 링크 줄보다 위에 있어야 해요", creditY < linkY)
+        assertTrue("링크 줄이 카드 밖으로 나갔어요", linkY <= h - 8f)
+        assertTrue("링크 줄이 카드 맨 아래에 붙었어요", linkY > h - 60f)
+        assertTrue("안내 줄이 표와 겹칠 만큼 올라갔어요", creditY > h - 100f)
+        // 콜이 늘어 카드가 길어져도 꼬리말은 늘 같은 자리(맨 아래)에 있다
+        val long = DayReportCalc.build(
+            day,
+            (1..12).map { i -> ride(LocalTime.of(19 + i % 4, 0), 10_000 + i, "사우동", "야탑동") },
+            pointOf = ::pointOf
+        )
+        val longH = ReportRenderer.heightFor(long, ReportRenderer.BASE_WIDTH).toFloat()
+        assertEquals(linkY + (longH - h), ReportRenderer.footerBaselines(long, 1f).second, 0.01f)
+    }
 }
 
 /**
@@ -277,5 +310,33 @@ class ReportRendererPixelTest {
         }
         assertTrue("상단 요약에 밝은 글자가 없다 (light=$light)", light > 150)
         assertTrue("배경이 어둡지 않다 (dark=$dark)", dark > 1_000)
+    }
+
+    /** 한 줄 구역에서 배경보다 밝은(글자) 픽셀 수 — 줄 사이에 글자가 있는지 본다 */
+    private fun brightPixels(bitmap: Bitmap, top: Int, bottom: Int): Int {
+        var n = 0
+        for (y in top.coerceAtLeast(0) until bottom.coerceAtMost(bitmap.height)) {
+            for (x in 0 until bitmap.width) {
+                val c = bitmap.getPixel(x, y)
+                if ((Color.red(c) + Color.green(c) + Color.blue(c)) / 3 > 90) n++
+            }
+        }
+        return n
+    }
+
+    @Test
+    fun `카드 맨 아래에 내려받기 링크가 그려지고 잘리지 않는다`() {
+        val report = report()
+        val bitmap = ReportRenderer.render(report, ReportRenderer.BASE_WIDTH, NoTiles)
+        val (creditY, linkY) = ReportRenderer.footerBaselines(report, 1f)
+
+        val credit = brightPixels(bitmap, creditY.toInt() - 20, creditY.toInt())
+        val link = brightPixels(bitmap, linkY.toInt() - 20, linkY.toInt())
+        assertTrue("꼬리말 안내 줄이 안 보인다 ($credit)", credit > 60)
+        assertTrue("꼬리말 링크 줄이 안 보인다 ($link)", link > 100)
+        // 링크가 안내 줄보다 길다 = 주소가 줄여지지 않고 그대로 그려졌다
+        assertTrue("링크 줄이 안내 줄보다 짧다 (credit=$credit link=$link)", link > credit)
+        // 카드 아래로 글자가 삐져나가지 않는다
+        assertEquals("맨 아래 여백에 글자가 남았다", 0, brightPixels(bitmap, bitmap.height - 6, bitmap.height))
     }
 }

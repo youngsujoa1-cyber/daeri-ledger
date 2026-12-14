@@ -28,4 +28,15 @@ class AppShareTest {
         )
         assertEquals("https://play.google.com/store/apps/details?id=com.youngsu.daeriledger", AppShare.playStoreUrl())
     }
+
+    /** 카드 그림 꼬리말용 짧은 주소 (v1.1.9) — 같은 곳을 가리켜야 한다 */
+    @Test
+    fun `짧은 주소는 스킴만 뺀 같은 주소다`() {
+        assertEquals(
+            "play.google.com/store/apps/details?id=com.youngsu.daeriledger",
+            AppShare.playStoreShortUrl()
+        )
+        assertEquals("https://" + AppShare.playStoreShortUrl("com.youngsu.example"), AppShare.playStoreUrl("com.youngsu.example"))
+        assertTrue(!AppShare.playStoreShortUrl().contains("://"))
+    }
 }

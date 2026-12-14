@@ -13,7 +13,15 @@ object AppShare {
 
     /** Play 스토어 주소 — 공유 문구에 들어가는 링크 */
     fun playStoreUrl(packageName: String = PACKAGE): String =
-        "https://play.google.com/store/apps/details?id=$packageName"
+        "https://${playStoreShortUrl(packageName)}"
+
+    /**
+     * `https://` 를 뺀 짧은 꼴 — **리포트 카드 그림** 꼬리말에 쓴다 (v1.1.9).
+     *
+     * 그림은 눌러도 열리지 않으니 스킴을 빼 한 줄에 들어가게 하고, 눈으로 읽어도 같은 곳을 가리킨다.
+     */
+    fun playStoreShortUrl(packageName: String = PACKAGE): String =
+        "play.google.com/store/apps/details?id=$packageName"
 
     /**
      * 공유 시트에 넣는 홍보 문구.

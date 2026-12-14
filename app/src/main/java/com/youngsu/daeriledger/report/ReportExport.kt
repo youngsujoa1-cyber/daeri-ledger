@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.youngsu.daeriledger.util.AppShare
 import com.youngsu.daeriledger.util.BizTime
 import java.io.File
 import java.time.LocalDate
@@ -26,12 +27,20 @@ object ReportExport {
     private const val FOLDER = "대리장부"
     private const val AUTHORITY_SUFFIX = ".fileprovider"
 
-    /** 공유 글에 함께 보내는 내려받기 주소 (v1.1.2) */
-    const val PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=com.youngsu.daeriledger"
+    /** 공유 글에 함께 보내는 내려받기 주소 (v1.1.2) — 앱 공유하기 문구와 같은 규칙으로 패키지에서 만든다 */
+    val PLAY_STORE_URL: String = AppShare.playStoreUrl()
 
-    /** 공유 글 — 리포트 한 줄 + 대리장부 내려받기 링크 (링크는 한 줄에 혼자 둔다: 카카오톡이 그대로 눌리게) */
-    fun shareText(day: LocalDate): String =
-        "${BizTime.dayTitle(day)} 하루 운행 리포트 — 대리장부\n$PLAY_STORE_URL"
+    /**
+     * 공유 글 (v1.1.9) — 리포트 한 줄 + 내려받기 안내 + 링크.
+     *
+     * 링크는 **한 줄에 혼자** 둔다: 카카오톡·문자 앱이 그 줄을 그대로 눌러 열 수 있게.
+     * 사용자: `"대리장부 리포트공유할때 플레이스토어링크도같이가면안돼?"`
+     */
+    fun shareText(day: LocalDate): String = buildString {
+        appendLine("대리장부 — ${BizTime.dayTitle(day)} 하루 운행 리포트")
+        appendLine("대리운전 수입 장부 · 플레이 스토어에서 받기")
+        append(PLAY_STORE_URL)
+    }
 
     fun fileName(day: LocalDate): String = "대리장부-${BizTime.dayKey(day)}-운행리포트.png"
 

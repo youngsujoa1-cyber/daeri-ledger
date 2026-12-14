@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
 import com.youngsu.daeriledger.data.Platforms
+import com.youngsu.daeriledger.util.AppShare
 import com.youngsu.daeriledger.util.BizTime
 import java.util.Locale
 import kotlin.math.PI
@@ -23,7 +24,6 @@ import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.log2
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.tan
 
@@ -66,11 +66,35 @@ object ReportRenderer {
     private const val ROW_HEIGHT = 104f
     private const val MAP_RADIUS = 26f
 
+    /** 꼬리말 두 줄(앱·지도 안내 + 내려받기 링크)이 들어갈 아래 여백 (v1.1.9) */
+    private const val FOOTER_HEIGHT = 132f
+
+    /** 꼬리말 첫째 줄 — 앱이 자동으로 기록했다는 안내와 지도 출처(OSM 정책상 표기) */
+    internal const val FOOTER_CREDIT = "대리장부 자동 기록 · 지도 © OpenStreetMap"
+
+    /**
+     * 꼬리말 둘째 줄 — **내려받기 링크** (v1.1.9).
+     *
+     * 사용자: `"대리장부 리포트공유할때 플레이스토어링크도같이가면안돼?"`
+     * 공유 시트로 글(EXTRA_TEXT)을 같이 넘겨도 카카오톡처럼 **그림만** 보내는 앱이 있어,
+     * 그림 한 장만 받은 사람도 링크를 볼 수 있게 카드 안에 넣는다. 그림은 눌리지 않으니 스킴은 뺀다.
+     */
+    fun footerLink(packageName: String = AppShare.PACKAGE): String =
+        "대리장부 받기 — ${AppShare.playStoreShortUrl(packageName)}"
+
+    /**
+     * 꼬리말 두 줄이 그려지는 y (안내 줄, 링크 줄) — 카드 높이 안에 들어오는지 테스트가 확인한다
+     */
+    internal fun footerBaselines(report: DayReportCalc.Report, scale: Float): Pair<Float, Float> {
+        val h = heightFor(report, BASE_WIDTH) * scale
+        return (h - 62f * scale) to (h - 30f * scale)
+    }
+
     /** 리포트 한 장의 높이 — 화면이 미리 자리를 잡을 때 쓴다 */
     fun heightFor(report: DayReportCalc.Report, widthPx: Int): Int {
         val s = widthPx.toFloat() / BASE_WIDTH
         val rows = if (report.isEmpty) 1 else report.rows.size
-        val body = 372f + MAP_HEIGHT + 34f + 56f + rows * ROW_HEIGHT + 104f + 96f
+        val body = 372f + MAP_HEIGHT + 34f + 56f + rows * ROW_HEIGHT + 104f + FOOTER_HEIGHT
         return (body * s).roundToInt().coerceAtLeast((400 * s).roundToInt())
     }
 
@@ -124,21 +148,43 @@ object ReportRenderer {
         // ---- 지도
         val mapRect = RectF(pad, y, w - pad, y + MAP_HEIGHT * s)
         drawMap(canvas, report, mapRect, s, tiles)
-        var cursor = mapRect.bottom + 34f * s
+        val tableTop = mapRect.bottom + 34f * s
 
         // ---- 콜 목록 표
-        cursor = table(canvas, report, s, pad, cursor, bold, normal)
+        table(canvas, report, s, pad, tableTop, bold, normal)
 
-        // ---- 꼬리말
-        val footer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // ---- 꼬리말 — 앱·지도 안내 + 내려받기 링크 (v1.1.9)
+        footer(canvas, report, s, pad)
+    }
+
+    /**
+     * 꼬리말 (v1.1.9) — 가장 아래에 가장 흐린 글씨로 두 줄.
+     *
+     * 1) `대리장부 자동 기록 · 지도 © OpenStreetMap` — 앱 안내 · 지도 출처
+     * 2) `대리장부 받기 — play.google.com/store/apps/details?id=…` — 그림만 전달돼도 남는 링크
+     *
+     * 링크가 카드 폭을 넘치면 글자 크기를 줄여 그린다([drawFitted]) — 잘린 주소는 쓸모가 없기 때문.
+     * 눈에 거슬리지 않게, 링크만 안내 줄보다 아주 조금 밝은 색으로 둔다.
+     */
+    private fun footer(canvas: Canvas, report: DayReportCalc.Report, s: Float, pad: Float) {
+        val (creditY, linkY) = footerBaselines(report, s)
+
+        val credit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = TEXT_FAINT
-            textSize = 22f * s
+            textSize = 20f * s
         }
-        canvas.drawText(
-            "대리장부 자동 기록 · 지도 © OpenStreetMap",
-            pad,
-            min(cursor + 34f * s, h - 28f * s),
-            footer
+        drawFitted(
+            canvas, FOOTER_CREDIT, pad, creditY, credit,
+            (BASE_WIDTH - 2 * PAD) * s, 16f * s
+        )
+
+        val link = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = TEXT_SUB
+            textSize = 21f * s
+        }
+        drawFitted(
+            canvas, footerLink(), pad, linkY, link,
+            (BASE_WIDTH - 2 * PAD) * s, 15f * s
         )
     }
 
