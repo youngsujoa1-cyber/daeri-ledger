@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -166,8 +167,17 @@ class DayReportActivity : AppCompatActivity() {
     private fun share() {
         val image = bitmap ?: return
         // v1.1.10 — 카톡이 깔려 있으면 **카카오 공식 공유**로 바로 간다. 사용자: `"난 그냥자동으로가길원하는데"`
-        //  카톡이 없거나 앱 키가 없거나 업로드·전송이 실패하면 지금까지의 안드로이드 공유 시트로 물러난다.
-        KakaoReportShare.share(this, image, day) { shareSheet(image) }
+        //  v1.1.11 — 실패하면 **이유를 한 줄 알려 주고**(`"노란버튼이어딨어?"` 제보) 공유 시트로 물러난다.
+        KakaoReportShare.share(this, image, day) { reason ->
+            if (reason != null && !isFinishing && !isDestroyed) {
+                Toast.makeText(
+                    this,
+                    "카카오톡 공유 실패 · $reason — 공유창으로 보냅니다",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            shareSheet(image)
+        }
     }
 
     /** 카카오톡 공유를 못 한 때 — 예전 그대로 안드로이드 공유 시트(카톡·단톡방·드라이브 등)로 보낸다 */

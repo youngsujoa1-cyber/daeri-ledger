@@ -677,6 +677,21 @@ object PlaceNormalizer {
     }
 
     /**
+     * 이름이 **동·읍·면 하나뿐**인가 — `삼성동` · `학암동` (v1.1.11).
+     *
+     * 이런 이름은 그 동네 전체를 가리키므로, **저장한 콜밭 이름이 글자 일부만 담고 있다고**
+     * 그 자리로 정하면 안 된다. 실기기 제보(2026-12-14): 강남 `삼성동` 이 저장한 콜밭 `삼성`
+     * (서울 강동구 상일동, 메모 `삼성콜밭`)의 좌표로 그려져 하루 동선 지도에서 삼성동이
+     * 상일동 쪽에 찍혔다. 부르는 쪽([com.youngsu.daeriledger.data.SpotLocator.looseNameMatch] ·
+     * [com.youngsu.daeriledger.report.ReportPlaceResolver])이 이 물음으로 **동이 같은지**를 함께 본다.
+     */
+    fun isBareAreaName(name: String?): Boolean {
+        val text = name?.replace(" ", "")?.trim().orEmpty()
+        if (text.isEmpty()) return false
+        return dongOf(text) == text
+    }
+
+    /**
      * 두 장소가 **같은 곳**인지 — 같은 콜이 주소 표기만 달리해 두 번 등록되는 것을 막는 기준 (v1.0.41).
      *
      * 1. 둘 다 동 이름을 찾을 수 있으면 **동 이름**으로 견준다 (`신현동` ↔ `경기 광주시 신현동 504-13` ○).

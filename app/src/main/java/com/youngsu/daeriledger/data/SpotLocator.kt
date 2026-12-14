@@ -73,7 +73,13 @@ object SpotLocator {
         if (needle.isEmpty()) return false
         if (isAddressName(spot.name)) return false
         val spotName = norm(spot.name)
-        return spotName.isNotEmpty() && (spotName.contains(needle) || needle.contains(spotName))
+        if (spotName.isEmpty() || !(spotName.contains(needle) || needle.contains(spotName))) return false
+        // 동 이름 하나뿐인 지명(`삼성동`)은 **그 이름을 담고 있는 콜밭**(`카카오T 삼성동주차장`)만 같은 곳으로
+        //  본다 — `삼성`(강동 상일동 콜밭) 같은 짧은 저장 이름이 강남 `삼성동` 을 가로채지 않게 (v1.1.11)
+        if (PlaceNormalizer.isBareAreaName(name)) {
+            return spotName.contains(needle) || PlaceNormalizer.dongOf(spot.name) == needle
+        }
+        return true
     }
 
     /**

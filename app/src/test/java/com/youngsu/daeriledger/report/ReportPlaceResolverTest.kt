@@ -7,6 +7,7 @@ import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.RideCallPlaces
 import com.youngsu.daeriledger.data.ServiceType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -204,5 +205,120 @@ class ReportPlaceResolverTest {
         assertNotNull(point)
         assertEquals("고양 화정동 그대로", goyang.first, point!!.lat, 0.01)
         assertEquals(goyang.second, point.lng, 0.01)
+    }
+
+    // ============================================================ v1.1.11
+    // 실기기 제보(2026-12-14) — 12/13 동선 지도에서 같은 `학암동` 이 두 군데(하남 **미사** · 하남 **학암동/위례**)에
+    // 찍혔다 (`"이제발견했네학암동이 틀리네"`). 저장해 둔 콜밭·지오코딩으로 찾은 좌표와, 그날 실제 GPS 가
+    // 서로 달랐는데 한 리포트 안에서 둘을 맞추는 규칙이 없었다.
+
+    /** 경기 하남시 학암동(위례동) — 실제 학암동 */
+    private val hakam = GeoPoint(37.4785, 127.1607)
+
+    /** 하남 미사동 일대 — 이름으로 찾으면 튀던 자리 */
+    private val misa = GeoPoint(37.5650, 127.1900)
+
+    /** 양재동 — ⑤ 콜의 출발지 */
+    private val yangjae = GeoPoint(37.4843, 127.0340)
+
+    private fun ride(
+        id: Long,
+        minute: Long,
+        from: String,
+        to: String,
+        gross: Int,
+        fromGps: GeoPoint? = null,
+        toGps: GeoPoint? = null
+    ) = Ride(
+        id = id,
+        businessDay = LocalDate.of(2026, 12, 13),
+        timeMillis = 1_766_000_000_000L + minute * 60_000L,
+        platformId = "kakao",
+        service = ServiceType.DAERI,
+        payment = PaymentType.CARD,
+        gross = gross,
+        feePercent = 20.0,
+        feeAmount = gross / 5,
+        tip = 0,
+        insuranceAmount = 0,
+        fromPlace = from,
+        toPlace = to,
+        fromLat = fromGps?.lat,
+        fromLng = fromGps?.lng,
+        toLat = toGps?.lat,
+        toLng = toGps?.lng
+    )
+
+    @Test
+    fun `같은 지명은 그날 실제 GPS 한 자리로 그린다`() {
+        // ⑤ 양재동 → 학암동: 도착 GPS 가 없다. 이름으로 찾으면 미사동에 찍힌다(저장해 둔 콜밭 `학암동`).
+        // ⑥ 학암동 → 행당동: 배차 화면 GPS 가 진짜 학암동(위례)에 있다.
+        val savedWrongSpot = MySpot(id = 9, name = "학암동", lat = misa.lat, lng = misa.lng)
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = listOf(savedWrongSpot),
+            deviceFix = yangjae,
+            lookup = { query, _ -> if (query.contains("학암동")) listOf(misa.lat to misa.lng) else emptyList() }
+        )
+        val toHakam = ride(5L, 16, from = "양재동", to = "학암동", gross = 40_000)
+        val fromHakam = ride(6L, 48, from = "학암동", to = "행당동", gross = 36_000, fromGps = hakam)
+        resolver.prime(listOf(toHakam, fromHakam), cutoffHour = 12)
+
+        val point = resolver.resolve("학암동")
+        assertNotNull(point)
+        assertEquals("이름으로 찾은 미사가 아니라 실제 GPS(학암동) 쪽이어야 한다", hakam.lat, point!!.lat, 0.01)
+        assertEquals(hakam.lng, point.lng, 0.01)
+
+        // 리포트도 같은 자리 — ⑤ 의 도착과 ⑥ 의 출발이 같은 점이다
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(toHakam, fromHakam),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val fifth = report.rows[0]
+        val sixth = report.rows[1]
+        assertEquals(hakam.lat, fifth.toPoint!!.lat, 0.01)
+        assertEquals(hakam.lng, fifth.toPoint!!.lng, 0.01)
+        assertEquals(fifth.toPoint!!.lat, sixth.fromPoint!!.lat, 0.0001)
+        assertEquals(fifth.toPoint!!.lng, sixth.fromPoint!!.lng, 0.0001)
+        assertEquals("두 자리 사이 공차 이동은 0km", 0.0, sixth.emptyKm, 0.05)
+    }
+
+    @Test
+    fun `저장한 콜밭 삼성 이 강남 삼성동을 가로채지 않는다`() {
+        // 실기기 제보(2026-12-14) — 저장한 콜밭 `삼성`(서울 강동구 상일동, 메모 `삼성콜밭`)이
+        // 글자 일부(`삼성`)를 담고 있다고 강남 `삼성동` 으로 쓰여 지도가 상일동 쪽으로 튀었다
+        val sangil = MySpot(id = 10, name = "삼성", lat = 37.548874, lng = 127.175426, memo = "삼성콜밭")
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = listOf(sangil),
+            deviceFix = GeoPoint(37.5130, 127.1000)
+        )
+        val point = resolver.resolve("삼성동")
+        assertNotNull("내장 콜밭(`카카오T 삼성동주차장`)에서 강남 삼성동을 찾아야 한다", point)
+        val km = PlacePick.distanceKm(point!!.lat, point.lng, sangil.lat!!, sangil.lng!!)
+        assertTrue("상일동 콜밭이 아니라 강남 삼성동이어야 한다 (상일동에서 ${km}km)", km > 5.0)
+        assertEquals(37.5121, point.lat, 0.02)
+        assertEquals(127.0561, point.lng, 0.02)
+        // 저장한 콜밭 이름을 그대로 부르면 그 콜밭 자리 그대로다
+        assertEquals(37.548874, resolver.resolve("삼성")!!.lat, 0.0001)
+    }
+
+    @Test
+    fun `동 이름 하나뿐인 지명은 동이 같은 콜밭만 같은 곳으로 본다`() {
+        val spot = com.youngsu.daeriledger.data.Hotspot(
+            id = "t1", name = "삼성", area = "서울 강동구", city = "서울",
+            lat = 37.548874, lng = 127.175426, peak = "", tip = "삼성콜밭", source = "기사 추천"
+        )
+        assertFalse(com.youngsu.daeriledger.data.SpotLocator.looseNameMatch(spot, "삼성동"))
+        assertTrue(com.youngsu.daeriledger.data.SpotLocator.looseNameMatch(spot, "삼성"))
+        // 동이 같은 콜밭 이름(`카카오T 삼성동주차장`)은 그대로 같은 곳으로 본다
+        val inDong = com.youngsu.daeriledger.data.Hotspot(
+            id = "t2", name = "카카오T 삼성동주차장", area = "서울 강남구", city = "서울",
+            lat = 37.512124, lng = 127.056147, peak = "", tip = "", source = "기사 추천"
+        )
+        assertTrue(com.youngsu.daeriledger.data.SpotLocator.looseNameMatch(inDong, "삼성동"))
     }
 }

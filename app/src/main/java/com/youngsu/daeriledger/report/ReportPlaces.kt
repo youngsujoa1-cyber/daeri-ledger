@@ -83,6 +83,23 @@ class ReportPlaceResolver(
     private val builtIn by lazy { CallSpots.all(context) }
     private var geocodeSpent = 0L
 
+    /**
+     * 한 지명 = 한 자리 (v1.1.11).
+     *
+     * 같은 이름이 콜마다 **다른 길**로 풀리면 한 리포트 안에서 같은 동네가 두 군데에 그려진다.
+     * 실기기 제보(2026-12-14): 12/13 동선 지도에서 ⑤ `양재동 → 학암동` 의 도착지가 하남 **미사** 쪽에,
+     * ⑥ `학암동 → 행당동` 의 출발지가 하남 **학암동(위례)** 에 찍혔다 — ⑥ 의 배차 화면 GPS 는
+     * 실제로 학암동에 있었는데, ⑤ 의 도착지는 GPS 없이 **이름으로 찾은 좌표**(저장한 콜밭·지오코딩)를
+     * 쓴 탓이다 (`"이제발견했네학암동이 틀리네"`).
+     *
+     * 그래서 그날 **실제 GPS** 가 한 자리로 모이는 이름은 그 좌표를 대표로 삼고,
+     * 이름으로 찾아 둔 좌표가 그와 멀면 GPS 쪽으로 바로잡는다 — 엉뚱한 한 점이 동선을 끊지 않는다.
+     */
+    private val pinned = HashMap<String, GeoPoint>()
+
+    /** 이름 → 그날 그 이름으로 찍힌 실제 GPS (배차·완료 화면에서 남은 것) */
+    private val gpsByName = HashMap<String, MutableList<GeoPoint>>()
+
     /** 지금까지 찾은 좌표들 — 다음 지명의 기준점(중심)이 된다 */
     private val resolved = ArrayList<PlacePick.Candidate>()
 
@@ -102,11 +119,27 @@ class ReportPlaceResolver(
      * 장부 기록의 좌표 — **저장된 실제 GPS 를 최우선**으로 쓴다 (v1.1.1).
      * GPS 가 없는 칸(수동 입력·옛 기록)만 지명으로 찾는다.
      */
-    fun coordsOf(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? = when (slot) {
-        DayReportCalc.Slot.FROM -> ride.fromGps?.let { GeoPoint(it.first, it.second) }
-        DayReportCalc.Slot.TO -> ride.toGps?.let { GeoPoint(it.first, it.second) }
-        // 경유지는 GPS 를 저장하지 않는다 — 지명으로만 찾는다
-        DayReportCalc.Slot.VIA -> null
+    fun coordsOf(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? {
+        val own = when (slot) {
+            DayReportCalc.Slot.FROM -> ride.fromGps?.let { GeoPoint(it.first, it.second) }
+            DayReportCalc.Slot.TO -> ride.toGps?.let { GeoPoint(it.first, it.second) }
+            // 경유지는 GPS 를 저장하지 않는다 — 지명으로만 찾는다
+            DayReportCalc.Slot.VIA -> null
+        }
+        // 한 지명 = 한 자리 (v1.1.11) — 그 이름의 대표 좌표가 따로 있으면 그것을 쓴다
+        val name = when (slot) {
+            DayReportCalc.Slot.FROM -> ride.fromPlace
+            DayReportCalc.Slot.TO -> ride.toPlace
+            DayReportCalc.Slot.VIA -> ride.viaPlace
+        }.trim()
+        val pin = pinned[name]
+        if (pin != null && (own == null || run {
+                PlacePick.distanceKm(own.lat, own.lng, pin.lat, pin.lng) > SAME_NAME_KM
+            })
+        ) {
+            return pin
+        }
+        return own
     }
 
     /**
@@ -135,6 +168,9 @@ class ReportPlaceResolver(
             return point
         }
         ordered.forEachIndexed { index, ride ->
+            // 한 지명 = 한 자리 (v1.1.11) — 그날 실제 GPS 를 이름별로 모아 둔다
+            rememberGps(ride.fromPlace, gpsOf(ride, DayReportCalc.Slot.FROM))
+            rememberGps(ride.toPlace, gpsOf(ride, DayReportCalc.Slot.TO))
             // 출발 — 내가 있는 자리 기준
             //  v1.1.8 — 장부의 짧은 지명(`화정동`)에 콜카드 원문(`경기 고양 덕양구 화정동`)이 있으면 그것으로 찾는다
             val from = cachedOrNull(ride.fromPlace, gpsOf(ride, DayReportCalc.Slot.FROM))
@@ -174,6 +210,43 @@ class ReportPlaceResolver(
             )
             // 도착지를 찾았으면 다음 콜은 그 자리에서 시작한다
             here = to ?: ride.toGps?.let { GeoPoint(it.first, it.second) } ?: from ?: here
+        }
+        // 다 풀고 나서 — 같은 이름이 두 군데로 그려지지 않게 GPS 좌표로 한 번 맞춘다 (v1.1.11)
+        pinGpsNames()
+    }
+
+    /** 이름별로 그날 실제 GPS 를 모아 둔다 (v1.1.11) */
+    private fun rememberGps(name: String, point: GeoPoint?) {
+        if (point == null) return
+        val key = name.trim()
+        if (key.isEmpty()) return
+        val list = gpsByName.getOrPut(key) { ArrayList(2) }
+        if (list.none { PlacePick.distanceKm(it.lat, it.lng, point.lat, point.lng) <= SAME_NAME_KM }) {
+            list.add(point)
+        }
+    }
+
+    /**
+     * 이름별 GPS 가 **한 자리로 모이는** 지명만 대표 좌표로 삼는다 (v1.1.11).
+     *
+     * 같은 이름이 실제로 두 동네(동명이인)인 날은 GPS 끼리도 멀어 손대지 않는다 — 그런 날은
+     * 콜카드 원문([callPlaceOf])이 시·구를 붙여 가른다. 한 자리로 모이는데 이름으로 찾은 좌표가
+     * 멀면 그쪽이 틀린 것이므로 GPS 로 바로잡고, 같은 이름을 쓰는 다른 콜도 같은 자리로 그린다.
+     */
+    private fun pinGpsNames() {
+        gpsByName.forEach { (name, points) ->
+            val anchor = points.firstOrNull() ?: return@forEach
+            val onePlace = points.all {
+                PlacePick.distanceKm(it.lat, it.lng, anchor.lat, anchor.lng) <= SAME_NAME_KM
+            }
+            if (!onePlace) return@forEach
+            pinned[name] = anchor
+            val known = cache[name]
+            if (known == null ||
+                PlacePick.distanceKm(known.lat, known.lng, anchor.lat, anchor.lng) > SAME_NAME_KM
+            ) {
+                cache[name] = anchor
+            }
         }
     }
 
@@ -286,12 +359,19 @@ class ReportPlaceResolver(
     private fun fromMySpots(name: String): GeoPoint? {
         val exact = mySpots.firstOrNull { it.hasLocation && PlaceNormalizer.samePlace(it.name, name) }
         if (exact?.lat != null && exact.lng != null) return GeoPoint(exact.lat, exact.lng)
-        // 내가 저장한 이름이 서로를 담고 있어도 같은 곳으로 본다 (`정자동` ↔ `정자동 먹자골목`)
+        // 저장한 이름이 서로를 담고 있어도 같은 곳으로 본다 (`정자동` ↔ `정자동먹자골목`).
+        //  단 동 이름 하나뿐인 지명(`삼성동`)은 그 동이 같은 콜밭만 쓴다 — 저장한 `삼성`(상일동)이
+        //  강남 `삼성동` 을 가로채 상일동에 찍히던 것을 막는다 (v1.1.11)
         val loose = mySpots.firstOrNull { spot ->
             spot.hasLocation && run {
                 val a = spot.name.replace(" ", "")
                 val b = name.replace(" ", "")
-                a.isNotEmpty() && b.isNotEmpty() && (a.contains(b) || b.contains(a))
+                if (!(a.isNotEmpty() && b.isNotEmpty() && (a.contains(b) || b.contains(a)))) return@run false
+                if (PlaceNormalizer.isBareAreaName(name)) {
+                    // 저장한 이름이 그 동 이름을 **담고 있을 때만** (`정자동 먹자골목` ← `정자동`)
+                    return@run a.contains(b) || PlaceNormalizer.dongOf(spot.name) == PlaceNormalizer.dongOf(name)
+                }
+                true
             }
         }
         return if (loose?.lat != null && loose.lng != null) GeoPoint(loose.lat, loose.lng) else null
@@ -392,5 +472,10 @@ class ReportPlaceResolver(
         }
         // 그래도 권역 밖뿐이면 그리지 않는다 — 엉뚱한 점 하나로 지도가 한반도로 축소되던 문제를 막는다
         return null
+    }
+
+    private companion object {
+        /** 같은 이름의 좌표가 이 안쪽이면 같은 자리로 본다 (km) — 동 하나의 폭보다 넉넉하게 */
+        const val SAME_NAME_KM = 1.5
     }
 }
