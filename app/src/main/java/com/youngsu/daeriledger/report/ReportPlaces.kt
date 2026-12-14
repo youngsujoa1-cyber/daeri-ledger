@@ -57,6 +57,17 @@ import com.youngsu.daeriledger.location.LastKnownGps
  * 좌표를 고치지 않아도 리포트가 바로 맞는 자리에 그린다. 후보를 하나도 못 찾았을 때(오프라인·미등록)만
  * 저장된 GPS 를 그대로 믿는다.
  *
+ * ## 넓은 읍·면에서 10km 안이면 다 믿던 문제 (실기기 제보, v1.1.18)
+ * 2026-12-15 03:48 `④ 구갈동 → 포곡읍`(카카오T, 01:31 · 5.0km · 28,000원)의 `포곡읍` 이 **구갈동 바로
+ * 북쪽**(기흥구 보정동·수지 방향, 약 37.31/127.11)에 찍혔다 (`"포곡이 에버랜드쪽인데이상하게나와서"`).
+ * 진짜 포곡읍은 구갈동에서 **동쪽 9km** 이고(내장 콜밭 `둔전사거리` 37.269953/127.218429), 북쪽 그 자리는
+ * 도착지가 아니다. 원인은 v1.1.17 이 남겨 둔 **거리 기준 하나뿐인 검증**이다 — `포곡읍` 처럼 넓은 읍은
+ * 후보(둔전리·에버랜드 쪽)가 8~9km 에 걸쳐 있어, 손님을 내려 준 뒤 북쪽으로 달린 자리에서 읽은 도착지 GPS 가
+ * "가장 가까운 후보에서 10km 안"이라 그대로 통과했다. 그래서 저장 좌표가 후보에서 [GPS_TRUST_KM] 보다
+ * 멀면 **그 좌표의 실제 주소([SpotLocator.addressOf])를 읽어** 지명의 동·읍·면과 견준다 — 주소가 딴 동네면
+ * 버리고 지명으로 찾고, 같은 동네면 8km 떨어져 있어도 그대로 쓴다. 주소를 못 읽으면(오프라인) 지금까지처럼
+ * [GPS_NAME_KM] 거리 기준으로 돌아간다.
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -86,6 +97,15 @@ class ReportPlaceResolver(
         }
         out.addAll(SpotLocator.geocodeCandidates(context, query, 5))
         out
+    },
+    /**
+     * 좌표 → **주소 글자** (v1.1.18) — 기본은 기기 `Geocoder` 역변환([SpotLocator.addressOf]).
+     *
+     * 저장된 GPS 가 그 칸의 지명 자리에 있는지 거리로만 가릴 수 없을 때(넓은 읍·면) 쓴다.
+     * 테스트는 정해진 주소를 넣어 **다른 동네 GPS 를 버리는지**를 그대로 확인한다.
+     */
+    private val reverse: (lat: Double, lng: Double) -> String? = { lat, lng ->
+        runCatching { SpotLocator.addressOf(context, lat, lng) }.getOrNull()
     }
 ) {
     private val cache = HashMap<String, GeoPoint?>()
@@ -114,6 +134,9 @@ class ReportPlaceResolver(
 
     /** 이름 → 기기 Geocoder 후보 (v1.1.17) — 1차 검증에서 걸린 지명만 한 번 찾아 둔다 */
     private val lookupCandidatesByName = HashMap<String, List<PlacePick.Candidate>>()
+
+    /** 좌표(반올림 키) → 역변환 주소 (v1.1.18) — 같은 좌표를 콜마다 다시 묻지 않는다 (결과 없음도 기억) */
+    private val addressByPoint = HashMap<String, String?>()
 
     /** 지금까지 찾은 좌표들 — 다음 지명의 기준점(중심)이 된다 */
     private val resolved = ArrayList<PlacePick.Candidate>()
@@ -405,11 +428,50 @@ class ReportPlaceResolver(
      * (오프라인·미등록 지명) 견줄 기준이 없으므로 저장된 좌표를 그대로 쓴다.
      */
     private fun validGps(point: GeoPoint, names: Collection<String>): GeoPoint? {
+        // ① 후보 바로 옆이면 그대로 믿는다 — 대부분의 동 이름은 여기서 끝난다 (네트워크 없음)
         val local = nearestCandidateKm(point, names, withLookup = false)
-        if (local != null && local <= GPS_NAME_KM) return point
+        if (local != null && local <= GPS_TRUST_KM) return point
         val withNetwork = nearestCandidateKm(point, names, withLookup = true)
-        if (withNetwork == null) return point
-        return if (withNetwork <= GPS_NAME_KM) point else null
+        if (withNetwork != null && withNetwork <= GPS_TRUST_KM) return point
+        // ② 후보에서 멀다 — **그 자리의 실제 주소**가 그 지명의 동·읍·면인지 확인한다 (v1.1.18)
+        val verdict = addressOf(point)?.let { area -> addressVerdict(area, names) }
+        if (verdict != null) return if (verdict) point else null
+        // ③ 주소를 못 읽었다(오프라인·Geocoder 없음) — 지금까지처럼 거리 기준으로 돌아간다
+        val nearest = withNetwork ?: local
+        if (nearest == null) return point
+        return if (nearest <= GPS_NAME_KM) point else null
+    }
+
+    /** 좌표의 역변환 주소 — 시간 예산 안에서 한 번만 묻고 같은 좌표는 기억한다 (v1.1.18) */
+    private fun addressOf(point: GeoPoint): String? {
+        val key = String.format(java.util.Locale.US, "%.4f,%.4f", point.lat, point.lng)
+        if (addressByPoint.containsKey(key)) return addressByPoint[key]
+        if (geocodeSpent >= geocodeBudgetMillis) return null
+        val started = System.currentTimeMillis()
+        val area = runCatching { reverse(point.lat, point.lng) }.getOrNull()
+        geocodeSpent += System.currentTimeMillis() - started
+        addressByPoint[key] = area
+        return area
+    }
+
+    /**
+     * 역변환 주소가 그 지명 자리인지 — `true` 그 자리 · `false` 다른 동네 · `null` 견줄 수 없음 (v1.1.18).
+     *
+     * 주소 글자에 지명이 그대로 들어 있으면(`포곡읍` ⊂ `경기도 용인시 처인구 포곡읍 전대리 …`) 그 자리이고,
+     * 아니면 **동·읍·면 이름**으로 견준다. 주소의 동네도, 지명의 동네도 알 수 없으면(`여주가남` 처럼 붙여 쓴
+     * 지명) 판단하지 않고 `null` 을 돌려 거리 기준으로 넘긴다 — 멀쩡한 GPS 를 버리지 않기 위해서다.
+     */
+    private fun addressVerdict(area: String, names: Collection<String>): Boolean? {
+        val tightArea = PlacePick.squeeze(area)
+        if (tightArea.isEmpty()) return null
+        names.forEach { name ->
+            val tight = PlacePick.squeeze(name)
+            if (tight.isNotEmpty() && (tightArea.contains(tight) || tight.contains(tightArea))) return true
+            if (PlaceNormalizer.dongOf(name).isNotEmpty() && PlaceNormalizer.sameDong(area, name)) return true
+        }
+        if (PlaceNormalizer.dongOf(area).isEmpty()) return null
+        // 주소의 동네는 아는데 그 지명의 동네와 다르다 — 다른 곳이다 (보정동 ≠ 포곡읍)
+        return if (names.any { PlaceNormalizer.dongOf(it).isNotEmpty() }) false else null
     }
 
     /** 지명 후보 중 저장 좌표에서 **가장 가까운 거리** (km) — 후보가 하나도 없으면 null */
@@ -626,7 +688,18 @@ class ReportPlaceResolver(
         /**
          * 저장된 GPS 가 지명 후보에서 이보다 멀면 **잘못 찍힌 좌표**로 본다 (km, v1.1.17).
          * 동 하나·한 권역은 넉넉히 들어가고, 다른 시로 넘어간 위치(정자동 ↔ 별내동 ~30km)는 걸러진다.
+         * v1.1.18 부터는 **주소를 못 읽었을 때(오프라인)만** 쓰는 기준이다 — 넓은 읍·면은 후보가 8~9km
+         * 떨어져 있어 이 기준만으로는 다른 동네를 걸러 내지 못한다(아래 [GPS_TRUST_KM]).
          */
         const val GPS_NAME_KM = 10.0
+
+        /**
+         * 저장된 GPS 를 **묻지도 따지지도 않고** 믿는 거리 (km, v1.1.18).
+         *
+         * 이 안쪽이면 그 동네의 콜밭·후보 바로 옆이므로 주소를 묻지 않는다(네트워크 0).
+         * 넘으면 역변환 주소로 그 지명의 동·읍·면과 견준다 — `④ 구갈동 → 포곡읍` 의 도착지 GPS
+         * (기흥구 보정동 쪽, 포곡읍 후보에서 ~8km)가 10km 기준을 통과하던 것을 주소로 가려낸다.
+         */
+        const val GPS_TRUST_KM = 3.0
     }
 }

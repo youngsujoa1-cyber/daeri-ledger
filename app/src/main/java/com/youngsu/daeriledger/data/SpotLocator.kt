@@ -161,6 +161,31 @@ object SpotLocator {
     }
 
     /**
+     * 좌표의 **주소 글자** (`경기도 용인시 처인구 포곡읍 전대리 …`) — 좌표가 어느 동네인지 확인할 때 쓴다 (v1.1.18).
+     *
+     * 저장된 GPS 가 그 칸의 지명 자리에 있는지 견주려면 **거리만으로는 부족하다** — 실기기 제보
+     * (2026-12-15 03:48, `구갈동 → 포곡읍`)에서 손님을 내려 준 뒤 북쪽으로 달린 자리(기흥구 보정동 쪽)가
+     * 넓은 읍(`포곡읍`)의 후보에서 10km 안이라는 이유로 통과했다. 좌표의 실제 주소를 읽어 그 지명의
+     * 동·읍·면과 견주면 거리와 상관없이 가려낼 수 있다. 기기 `Geocoder`(무료)만 쓰고, 실패하면 null.
+     * 네트워크를 타므로 워커 스레드에서만 부른다.
+     */
+    fun addressOf(context: Context, lat: Double, lng: Double): String? {
+        if (!Geocoder.isPresent()) return null
+        val geocoder = runCatching { Geocoder(context, Locale.KOREA) }.getOrNull() ?: return null
+        val found = runCatching { geocoder.getFromLocation(lat, lng, 1) }.getOrNull()
+        val address = found?.firstOrNull() ?: return null
+        val parts = listOfNotNull(
+            address.getAddressLine(0),
+            address.adminArea,
+            address.locality,
+            address.subAdminArea,
+            address.subLocality,
+            address.thoroughfare
+        ).map { it.trim() }.filter { it.isNotEmpty() }
+        return parts.joinToString(" ").ifEmpty { null }
+    }
+
+    /**
      * 좌표의 **시·군 이름** (`용인시`) — 권역을 벗어난 지명을 `용인시 남사` 처럼 다시 찾을 때 쓴다 (v1.1.1).
      * 실패하면 null (그때는 접미사 재검색만 한다).
      */

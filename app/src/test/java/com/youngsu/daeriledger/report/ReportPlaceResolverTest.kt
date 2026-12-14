@@ -393,4 +393,103 @@ class ReportPlaceResolverTest {
         assertEquals(onlyGps.lat, point!!.lat, 0.0001)
         assertEquals(onlyGps.lng, point.lng, 0.0001)
     }
+
+    // ============================================================ v1.1.18 — 넓은 읍·면의 도착지 GPS
+    // 실기기 제보(2026-12-15 03:48, `④ 구갈동 → 포곡읍` 카카오T 01:31 · 5.0km · 28,000원) — 사용자:
+    // `"포곡이 에버랜드쪽인데이상하게나와서"`. 진짜 포곡읍은 구갈동 동쪽 9km(내장 콜밭 `둔전사거리`
+    // 37.269953/127.218429, 에버랜드 37.294100/127.202500)인데, 도착지 핀이 구갈동 바로 북쪽
+    // (기흥구 보정동·수지 방향 37.31/127.11)에 찍혔다. 손님을 내려 준 뒤 북쪽으로 달린 자리에서 읽은
+    // 도착지 GPS 가 포곡읍 후보에서 10km 안이라 v1.1.17 의 거리 기준을 그대로 통과한 것이다.
+
+    /** ④ 콜 출발지 — 경기 용인시 기흥구 구갈동 (내장 콜밭 `구갈공원사거리`) */
+    private val gugal = GeoPoint(37.280765, 127.113735)
+
+    /** 도착지로 **잘못** 저장된 자리 — 구갈동 북쪽 보정동·수지 방향 (구갈동에서 4.2km) */
+    private val bogjeongWrong = GeoPoint(37.3120, 127.1100)
+
+    /** 진짜 포곡읍 후보 — 둔전리(내장 콜밭) · 에버랜드 */
+    private val dungeon = GeoPoint(37.269953, 127.218429)
+    private val everland = GeoPoint(37.294100, 127.202500)
+
+    /** 포곡읍 안쪽 북동 `전대리` — 후보에서 5.7km 떨어져 있어도 진짜 그 읍이다 */
+    private val jeondae = GeoPoint(37.320000, 127.230000)
+
+    /** 실기기 역변환처럼 좌표 자리의 주소를 돌려준다 (포곡읍 밖은 `기흥구 보정동`) */
+    private fun fakeReverse(lat: Double, lng: Double): String = when {
+        PlacePick.distanceKm(lat, lng, gugal.lat, gugal.lng) < 1.0 -> "경기도 용인시 기흥구 구갈동 280"
+        PlacePick.distanceKm(lat, lng, bogjeongWrong.lat, bogjeongWrong.lng) < 1.0 -> "경기도 용인시 기흥구 보정동 123-4"
+        else -> "경기도 용인시 처인구 포곡읍 전대리 1"
+    }
+
+    private fun pogokResolver(reverseOrNull: Boolean = true) = ReportPlaceResolver(
+        context = context,
+        mySpots = emptyList(),
+        deviceFix = gugal,
+        lookup = { query, _ ->
+            if (query.replace(" ", "").startsWith("포곡")) {
+                listOf(dungeon.lat to dungeon.lng, everland.lat to everland.lng)
+            } else {
+                emptyList()
+            }
+        },
+        reverse = { lat, lng -> if (reverseOrNull) fakeReverse(lat, lng) else null }
+    )
+
+    @Test
+    fun `구갈동에서 포곡읍은 에버랜드쪽 포곡읍으로 찍힌다`() {
+        val resolver = pogokResolver()
+        // 배차 화면에서 읽은 출발지 GPS(구갈동)는 그대로, 도착지 GPS 는 손님을 내린 뒤 북쪽 자리
+        val call = ride(
+            id = 4L, minute = 0, from = "구갈동", to = "포곡읍", gross = 28_000,
+            fromGps = gugal, toGps = bogjeongWrong
+        )
+        resolver.prime(listOf(call), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(call),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val row = report.rows[0]
+        assertNotNull("포곡읍 좌표를 못 찾았다", row.toPoint)
+        val to = row.toPoint!!
+        val awayFromWrong = PlacePick.distanceKm(to.lat, to.lng, bogjeongWrong.lat, bogjeongWrong.lng)
+        assertTrue("구갈동 북쪽(보정동) 자리에 찍혔다 (${awayFromWrong}km)", awayFromWrong > 5.0)
+        val fromPogok = PlacePick.distanceKm(to.lat, to.lng, everland.lat, everland.lng)
+        assertTrue("에버랜드쪽 포곡읍이어야 한다 (에버랜드에서 ${fromPogok}km)", fromPogok < 3.0)
+        // 출발지 GPS 는 진짜 구갈동 자리 그대로
+        assertEquals(gugal.lat, row.fromPoint!!.lat, 0.01)
+        assertEquals(gugal.lng, row.fromPoint!!.lng, 0.01)
+    }
+
+    @Test
+    fun `포곡읍 안쪽 GPS 는 후보에서 멀어도 그대로 쓴다`() {
+        // 넓은 읍·면은 콜밭이 읍 한쪽에만 있어 5km 넘게 떨어질 수 있다 — 주소가 같으면 그 자리를 지킨다
+        val resolver = pogokResolver()
+        val call = ride(
+            id = 5L, minute = 0, from = "구갈동", to = "포곡읍", gross = 28_000,
+            fromGps = gugal, toGps = jeondae
+        )
+        resolver.prime(listOf(call), cutoffHour = 12)
+        val point = resolver.coordsOf(call, DayReportCalc.Slot.TO)
+        assertNotNull(point)
+        assertEquals("읍 안쪽 실제 GPS 를 버리면 안 된다", jeondae.lat, point!!.lat, 0.0001)
+        assertEquals(jeondae.lng, point.lng, 0.0001)
+    }
+
+    @Test
+    fun `주소를 못 읽는 오프라인에서는 저장 GPS 를 거리 기준으로 지킨다`() {
+        // 네트워크가 없으면 지금까지 동작(후보에서 10km 안이면 그 자리)을 그대로 지킨다
+        val resolver = pogokResolver(reverseOrNull = false)
+        val call = ride(
+            id = 6L, minute = 0, from = "구갈동", to = "포곡읍", gross = 28_000,
+            fromGps = gugal, toGps = jeondae
+        )
+        resolver.prime(listOf(call), cutoffHour = 12)
+        val point = resolver.coordsOf(call, DayReportCalc.Slot.TO)
+        assertNotNull(point)
+        assertEquals(jeondae.lat, point!!.lat, 0.0001)
+        assertEquals(jeondae.lng, point.lng, 0.0001)
+    }
 }
