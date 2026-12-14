@@ -69,10 +69,10 @@ android {
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        // 대리장부 v1.1.11 — 카톡 공유가 조용히 공유 시트로 물러나지 않게(이유를 남기고, 그림이 안 올라가도
-        //  그림 없이 보낸다) + 같은 지명이 한 리포트에서 두 곳에 그려지지 않게 (학암동·삼성동, 2026-12-14)
-        versionCode = 52
-        versionName = "1.1.11"
+        // 대리장부 v1.1.12 — R8 이 카카오 SDK 안의 Retrofit 서비스 인터페이스(Call<T>)를 난독화·제거해
+        //  `Unable to create call adapter for interface J3.c` 로 카톡 공유가 실패하던 문제 (2026-12-14)
+        versionCode = 53
+        versionName = "1.1.12"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
