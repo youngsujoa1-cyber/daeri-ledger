@@ -46,14 +46,25 @@ object ReportExport {
 
     /** 공유용 파일 — 캐시에 쓰고 FileProvider 주소를 돌려준다 */
     fun cacheUri(context: Context, bitmap: Bitmap, day: LocalDate): Uri? {
-        val dir = File(context.cacheDir, "reports").apply { mkdirs() }
-        val file = File(dir, fileName(day))
-        runCatching {
-            file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
-        }.onFailure { return null }
+        val file = cacheFile(context, bitmap, day) ?: return null
         return runCatching {
             FileProvider.getUriForFile(context, context.packageName + AUTHORITY_SUFFIX, file)
         }.getOrNull()
+    }
+
+    /**
+     * 공유용 PNG 파일 — `cacheDir/reports` 에 쓴다 (v1.1.10).
+     *
+     * 공유 시트는 이 파일의 `content://` 주소를 쓰고, 카카오톡 공식 공유는 **이 파일 자체**를
+     * 카카오에 올린다([KakaoReportShare]).
+     */
+    fun cacheFile(context: Context, bitmap: Bitmap, day: LocalDate): File? {
+        val dir = File(context.cacheDir, "reports").apply { mkdirs() }
+        val file = File(dir, fileName(day))
+        val ok = runCatching {
+            file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+        }.isSuccess
+        return file.takeIf { ok }
     }
 
     fun share(context: Context, bitmap: Bitmap, day: LocalDate): Boolean {

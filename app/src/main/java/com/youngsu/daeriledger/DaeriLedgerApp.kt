@@ -2,6 +2,7 @@ package com.youngsu.daeriledger
 
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
+import com.kakao.sdk.common.KakaoSdk
 import com.youngsu.daeriledger.ads.AdManager
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.data.Platforms
@@ -13,11 +14,24 @@ class DaeriLedgerApp : Application() {
         super.onCreate()
         applyThemeMode(AppSettings.get(this).themeMode)
         AdManager.initialize(this)
+        initKakaoShare()
         migrateNetShownGrossOnce()
         // v1.0.38 — 예전에 켜 둔 `배차되면 자동 입력` 을 한 번 끈다. 등록은 사용자가 `장부 등록` 으로 정한다
         AppSettings.get(this).turnOffAutoEntryOnce()
         // v1.1.1 — 이미 스티커를 쓰고 있던 기기는 새로 생긴 `처음 켜기 안내` 를 다시 받지 않는다
         AppSettings.get(this).markStickerOnboardingDoneForExistingUser()
+    }
+
+    /**
+     * 카카오 SDK 초기화 — 하루 운행 리포트를 **카카오톡 공식 공유**(피드 템플릿)로 보내기 위해 (v1.1.10).
+     *
+     * 키는 `local.properties` 의 `KAKAO_NATIVE_KEY` 로만 들어온다(저장소 제외). 비어 있는 오픈소스 빌드에서는
+     * 초기화를 건너뛰고, 공유는 지금까지처럼 안드로이드 공유 시트로 간다 — 앱의 다른 기능은 그대로 돈다.
+     */
+    private fun initKakaoShare() {
+        val key = BuildConfig.KAKAO_NATIVE_KEY
+        if (key.isBlank()) return
+        runCatching { KakaoSdk.init(this, key) }
     }
 
     /**

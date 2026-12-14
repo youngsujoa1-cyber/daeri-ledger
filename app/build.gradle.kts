@@ -31,6 +31,14 @@ val kakaoRestKey: String =
         ?: System.getenv("KAKAO_REST_KEY")
         ?: ""
 
+// 카카오 네이티브 앱 키 — 카카오톡 공식 공유(피드 템플릿)를 쓰기 위한 Android 앱 키 (v1.1.10).
+// local.properties(저장소 제외)의 `KAKAO_NATIVE_KEY` 또는 같은 이름의 환경 변수에서 읽는다.
+// 비어 있는 오픈소스 빌드에서는 카카오톡 공유를 건너뛰고 기존 안드로이드 공유 시트로 보낸다.
+val kakaoNativeKey: String =
+    localProperties.getProperty("KAKAO_NATIVE_KEY")
+        ?: System.getenv("KAKAO_NATIVE_KEY")
+        ?: ""
+
 // 운영자(관리자) 모드 암호 — 콜밭 등록·삭제를 5명 대기 없이 바로 반영하는 잠금 해제 열쇠.
 // 소스에 적지 않고 local.properties(저장소 제외)의 `ADMIN_PASS=...` 에서만 읽어 BuildConfig 로 넣는다.
 // 값이 비어 있는 오픈소스 빌드에서는 설정 화면 버전을 5번 눌러도 운영자 모드가 켜지지 않는다.
@@ -54,13 +62,15 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // 대리장부 v1.1.9 — 하루 운행 리포트를 공유할 때 **플레이 스토어 링크**가 함께 간다.
-        //  공유 글(EXTRA_TEXT)에 링크를 두고, 그림만 받는 앱(카카오톡 등)을 위해 카드 꼬리말에도 넣는다 (2026-12-14)
+        // 대리장부 v1.1.10 — 하루 운행 리포트 `공유하기` 가 **카카오톡 공식 공유**로 간다.
+        //  사용자 요청(`"난 그냥자동으로가길원하는데"`)대로, 카톡이 깔려 있으면 말풍선 하나에
+        //  리포트 그림 + 노란 [대리장부 다운받기] 버튼(피드 템플릿)이 붙어 카톡 친구·단톡방 고르기로 바로 넘어간다.
+        //  카톡이 없거나 업로드·전송이 실패하면 지금까지의 안드로이드 공유 시트로 물러난다 (2026-12-14)
         applicationId = "com.youngsu.daeriledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50
-        versionName = "1.1.9"
+        versionCode = 51
+        versionName = "1.1.10"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
@@ -76,6 +86,9 @@ android {
 
         // 비어 있으면 운영자 모드 잠금 해제가 아예 되지 않는다 (오픈소스 빌드 안전장치)
         buildConfigField("String", "ADMIN_PASS", "\"$adminPass\"")
+
+        // 비어 있으면 카카오톡 공식 공유를 건너뛴다 (오픈소스 빌드 안전장치)
+        buildConfigField("String", "KAKAO_NATIVE_KEY", "\"$kakaoNativeKey\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -183,6 +196,7 @@ dependencies {
     implementation(libs.play.services.ads)
     implementation(libs.guava)
     implementation(libs.play.review.ktx)
+    implementation(libs.kakao.share)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

@@ -15,6 +15,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.databinding.ActivityDayReportBinding
 import com.youngsu.daeriledger.report.DayReportCalc
+import com.youngsu.daeriledger.report.KakaoReportShare
 import com.youngsu.daeriledger.report.OsmTileSource
 import com.youngsu.daeriledger.report.ReportExport
 import com.youngsu.daeriledger.report.ReportPlaceResolver
@@ -164,6 +165,14 @@ class DayReportActivity : AppCompatActivity() {
 
     private fun share() {
         val image = bitmap ?: return
+        // v1.1.10 — 카톡이 깔려 있으면 **카카오 공식 공유**로 바로 간다. 사용자: `"난 그냥자동으로가길원하는데"`
+        //  카톡이 없거나 앱 키가 없거나 업로드·전송이 실패하면 지금까지의 안드로이드 공유 시트로 물러난다.
+        KakaoReportShare.share(this, image, day) { shareSheet(image) }
+    }
+
+    /** 카카오톡 공유를 못 한 때 — 예전 그대로 안드로이드 공유 시트(카톡·단톡방·드라이브 등)로 보낸다 */
+    private fun shareSheet(image: Bitmap) {
+        if (isFinishing || isDestroyed) return
         if (!ReportExport.share(this, image, day)) {
             Snackbar.make(binding.root, "공유할 앱을 찾지 못했어요", Snackbar.LENGTH_SHORT)
                 .setBackgroundTint(color(com.youngsu.daeriledger.R.color.surface_high))
