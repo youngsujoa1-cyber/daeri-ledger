@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -16,7 +15,6 @@ import com.google.android.material.snackbar.Snackbar
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.databinding.ActivityDayReportBinding
 import com.youngsu.daeriledger.report.DayReportCalc
-import com.youngsu.daeriledger.report.KakaoReportShare
 import com.youngsu.daeriledger.report.OsmTileSource
 import com.youngsu.daeriledger.report.ReportExport
 import com.youngsu.daeriledger.report.ReportPlaceResolver
@@ -164,23 +162,21 @@ class DayReportActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 공유 (v1.1.13) — **전체 그림을 그대로** 안드로이드 공유 시트로 보낸다.
+     *
+     * v1.1.10~1.1.12 는 카카오 공식 피드 템플릿으로 먼저 보냈는데, 카톡이 세로로 긴 리포트를
+     * 카드 미리보기에서 잘라 아래 줄들이 가려졌다(사용자: `"다보이는게중요하거든"`, `"그럼차라리없애자"`).
+     * 그래서 피드 카드는 쓰지 않고 [shareSheet] 로 바로 보낸다 — 카톡에 사진으로 들어가 잘리지 않고,
+     * 스토어 링크는 [ReportExport.shareText] 글과 그림 꼬리말(v1.1.9)에 그대로 남는다.
+     * [KakaoReportShare] 는 다른 방향을 다시 볼 때를 위해 코드에 남겨 둔다(지금은 쓰지 않음).
+     */
     private fun share() {
         val image = bitmap ?: return
-        // v1.1.10 — 카톡이 깔려 있으면 **카카오 공식 공유**로 바로 간다. 사용자: `"난 그냥자동으로가길원하는데"`
-        //  v1.1.11 — 실패하면 **이유를 한 줄 알려 주고**(`"노란버튼이어딨어?"` 제보) 공유 시트로 물러난다.
-        KakaoReportShare.share(this, image, day) { reason ->
-            if (reason != null && !isFinishing && !isDestroyed) {
-                Toast.makeText(
-                    this,
-                    "카카오톡 공유 실패 · $reason — 공유창으로 보냅니다",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-            shareSheet(image)
-        }
+        shareSheet(image)
     }
 
-    /** 카카오톡 공유를 못 한 때 — 예전 그대로 안드로이드 공유 시트(카톡·단톡방·드라이브 등)로 보낸다 */
+    /** 안드로이드 공유 시트(카톡·단톡방·드라이브 등)로 그림 + 글을 함께 보낸다 */
     private fun shareSheet(image: Bitmap) {
         if (isFinishing || isDestroyed) return
         if (!ReportExport.share(this, image, day)) {
