@@ -377,6 +377,24 @@ class LogiDetailTest {
     // ============================================================ 화면인지 알아보기
 
     @Test
+    fun `v1_1_15 - 콜마너 적요의 중괄호 후불 표기를 CARD 로 읽는다`() {
+        // 사용자 캡처 `52862` — 적요 `{후불30K]완료20분후입금}`, 출발지 `후)경기 화성시…`·`즉후)카/gs25화성진안점`
+        listOf(
+            "{후불30K]완료20분후입금}",
+            "[후불30K]",
+            "{후불65,000/업체수동입금}",
+            "(후불25,000/종료10분후자동충전)",
+            "즉후)카/gs25화성진안점",
+            "후)경기 화성시병점구 진안동 GS25 화성진안점",
+            "■법인후불/"
+        ).forEach { text ->
+            assertEquals("후불로 읽어야 해요: $text", PaymentType.CARD, CallScreenParser.detectPayment(listOf(text)))
+        }
+        // 금액이 붙은 현금 칸은 그대로 현금이다 (콜마너 `현금 35,000원`)
+        assertEquals(PaymentType.CASH, CallScreenParser.detectPayment(listOf("현금", "35,000원")))
+    }
+
+    @Test
     fun `v1_1_15 - 다른 앱 화면은 상세 화면으로 보지 않는다`() {
         val callmaner = listOf(
             "콜마너", "고객전화", "상황실", "지사명", "DL4000콜", "고객명", "***",
