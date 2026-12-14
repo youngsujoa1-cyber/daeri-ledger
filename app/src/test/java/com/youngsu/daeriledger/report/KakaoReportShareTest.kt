@@ -3,8 +3,10 @@ package com.youngsu.daeriledger.report
 import android.app.Activity
 import android.graphics.Bitmap
 import com.kakao.sdk.common.KakaoSdk
+import com.kakao.sdk.template.model.FeedTemplate
 import com.youngsu.daeriledger.BuildConfig
 import com.youngsu.daeriledger.util.AppShare
+import kotlinx.serialization.json.Json
 import com.youngsu.daeriledger.util.BizTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -90,6 +92,27 @@ class KakaoReportShareTest {
 
         // 이 테스트 환경에는 카카오톡이 없다 → 카카오 공유 대신 공유 시트로 가야 한다
         assertTrue("카톡이 없는데 공유가 멈췄어요", fellBack)
+    }
+
+    @Test
+    fun `카톡으로 나가는 피드 템플릿 JSON 이 카카오 규격과 맞는다`() {
+        val template = KakaoReportShare.template(
+            day = day,
+            imageUrl = "https://mud-kage.kakao.com/report.png",
+            widthPx = 800,
+            heightPx = 1170
+        )
+        val json = Json { encodeDefaults = true }.encodeToString(FeedTemplate.serializer(), template)
+
+        // 카카오 문서(메시지 템플릿 > 기본 템플릿 > 피드)의 칸 이름 그대로여야 카톡이 읽는다
+        assertTrue("object_type 이 feed 가 아니에요: $json", json.contains("\"object_type\":\"feed\""))
+        assertTrue("그림 주소 칸이 없어요: $json", json.contains("\"image_url\":\"https://mud-kage.kakao.com/report.png\""))
+        assertTrue("그림 비율이 빠졌어요: $json", json.contains("\"image_width\":800") && json.contains("\"image_height\":1170"))
+        assertTrue("버튼이 없어요: $json", json.contains("\"title\":\"대리장부 다운받기\""))
+        assertTrue(
+            "버튼·그림 링크가 스토어가 아니에요: $json",
+            json.contains("\"mobile_web_url\":\"https://play.google.com/store/apps/details?id=com.youngsu.daeriledger\"")
+        )
     }
 
     @Test
