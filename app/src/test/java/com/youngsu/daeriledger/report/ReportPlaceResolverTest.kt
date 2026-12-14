@@ -321,4 +321,76 @@ class ReportPlaceResolverTest {
         )
         assertTrue(com.youngsu.daeriledger.data.SpotLocator.looseNameMatch(inDong, "삼성동"))
     }
+
+    // ============================================================ v1.1.17 — 출발지 GPS 오저장
+    // 실기기 제보(2026-12-14 동선 지도, `attachments/2026-12-15/52895`) — `정자동 → 별내동` 콜의
+    // ① `정자동` 이 **별내동** 자리에 찍혔다. 배차 화면을 거치지 않고 운행 완료 화면을 처음 읽어
+    // `fromGps` 에 **도착지 GPS** 가 저장된 기록이다 (장부는 고치지 않고 리포트만 바로잡는다).
+
+    /** 경기 성남시 분당구 정자동 — 진짜 출발지 */
+    private val jeongja = GeoPoint(37.3665, 127.1085)
+
+    /** 경기 남양주시 별내동 — 도착지 (잘못 저장된 GPS 자리) */
+    private val byeolnae = GeoPoint(37.6420, 127.1260)
+
+    @Test
+    fun `잘못 저장된 출발지 GPS 는 지명 자리로 바로잡는다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = listOf(
+                MySpot(id = 1, name = "정자동", lat = jeongja.lat, lng = jeongja.lng),
+                MySpot(id = 2, name = "별내동", lat = byeolnae.lat, lng = byeolnae.lng)
+            ),
+            deviceFix = byeolnae,
+            lookup = { query, _ ->
+                when {
+                    query.contains("정자") -> listOf(jeongja.lat to jeongja.lng)
+                    query.contains("별내") -> listOf(byeolnae.lat to byeolnae.lng)
+                    else -> emptyList()
+                }
+            }
+        )
+        // fromGps 에 도착지(별내동) 좌표가 잘못 저장된 오늘 기록
+        val bad = ride(
+            id = 11L, minute = 0, from = "정자동", to = "별내동", gross = 55_000,
+            fromGps = byeolnae, toGps = byeolnae
+        )
+        resolver.prime(listOf(bad), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(bad),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val row = report.rows[0]
+        assertNotNull("출발지 좌표를 못 찾았다", row.fromPoint)
+        assertEquals("분당 정자동이어야 한다", jeongja.lat, row.fromPoint!!.lat, 0.01)
+        assertEquals(jeongja.lng, row.fromPoint!!.lng, 0.01)
+        val km = PlacePick.distanceKm(row.fromPoint!!.lat, row.fromPoint!!.lng, byeolnae.lat, byeolnae.lng)
+        assertTrue("출발지가 별내동 GPS 로 오염됐다 ($km km)", km > 20.0)
+        // 도착지는 저장된 GPS 그대로
+        assertEquals(byeolnae.lat, row.toPoint!!.lat, 0.01)
+        assertEquals(byeolnae.lng, row.toPoint!!.lng, 0.01)
+    }
+
+    @Test
+    fun `지명 후보를 하나도 못 찾으면 저장된 GPS 를 그대로 쓴다`() {
+        // 오프라인·미등록 지명 — 견줄 후보가 없으면 그 자리에 그리던 지금까지 동작을 지킨다
+        val onlyGps = GeoPoint(37.5000, 127.0000)
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = null,
+            lookup = { _, _ -> emptyList() }
+        )
+        val one = ride(
+            id = 12L, minute = 0, from = "없는지명테스트동", to = "", gross = 30_000, fromGps = onlyGps
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val point = resolver.coordsOf(one, DayReportCalc.Slot.FROM)
+        assertNotNull("저장된 GPS 를 버리면 안 된다", point)
+        assertEquals(onlyGps.lat, point!!.lat, 0.0001)
+        assertEquals(onlyGps.lng, point.lng, 0.0001)
+    }
 }

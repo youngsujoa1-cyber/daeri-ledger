@@ -48,6 +48,15 @@ import com.youngsu.daeriledger.location.LastKnownGps
  *  2. 장부에는 v1.0.45 부터 `화정동` 처럼 **짧은 지역명만** 들어가 콜카드의 `경기 고양 덕양구` 가 사라진다.
  *     그래서 자동 콜카드 원문([callPlaces])이 있으면 그 글로 찾는다 — 장부 카드는 지금처럼 짧게 둔다.
  *
+ * ## 잘못 찍힌 저장 GPS (실기기 제보, v1.1.17)
+ * 2026-12-14 동선 지도에서 ① `정자동` 이 **별내동** 자리에 찍혔다 — `정자동 → 별내동` 콜의
+ * `fromGps` 에 **도착지 GPS**(운행 완료 화면을 처음 읽은 순간의 위치)가 저장돼 있었다.
+ * 저장된 GPS 라도 그 칸의 **지명과 어울리는지** 먼저 견준다: 그 지명의 후보(내 콜밭·내장 콜밭·기기
+ * Geocoder, 동명이인 포함)가 하나라도 있으면 **가장 가까운 후보**와 [GPS_NAME_KM] 안에 있어야 쓴다.
+ * 넘게 떨어져 있으면 도착지·나중에 열린 화면의 위치로 보고 버린 뒤 지명으로 찾는다 — 장부(DB)의
+ * 좌표를 고치지 않아도 리포트가 바로 맞는 자리에 그린다. 후보를 하나도 못 찾았을 때(오프라인·미등록)만
+ * 저장된 GPS 를 그대로 믿는다.
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -100,6 +109,12 @@ class ReportPlaceResolver(
     /** 이름 → 그날 그 이름으로 찍힌 실제 GPS (배차·완료 화면에서 남은 것) */
     private val gpsByName = HashMap<String, MutableList<GeoPoint>>()
 
+    /** 이름 → 로컬 후보 좌표 (v1.1.17) — 저장 GPS 가 그 지명 자리에 있는지 확인할 때만 쓴다 */
+    private val localCandidatesByName = HashMap<String, List<PlacePick.Candidate>>()
+
+    /** 이름 → 기기 Geocoder 후보 (v1.1.17) — 1차 검증에서 걸린 지명만 한 번 찾아 둔다 */
+    private val lookupCandidatesByName = HashMap<String, List<PlacePick.Candidate>>()
+
     /** 지금까지 찾은 좌표들 — 다음 지명의 기준점(중심)이 된다 */
     private val resolved = ArrayList<PlacePick.Candidate>()
 
@@ -117,21 +132,13 @@ class ReportPlaceResolver(
 
     /**
      * 장부 기록의 좌표 — **저장된 실제 GPS 를 최우선**으로 쓴다 (v1.1.1).
-     * GPS 가 없는 칸(수동 입력·옛 기록)만 지명으로 찾는다.
+     * GPS 가 없거나 **그 칸의 지명과 너무 멀리 떨어진**(잘못 찍힌) 칸만 지명으로 찾는다 (v1.1.17).
      */
     fun coordsOf(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? {
-        val own = when (slot) {
-            DayReportCalc.Slot.FROM -> ride.fromGps?.let { GeoPoint(it.first, it.second) }
-            DayReportCalc.Slot.TO -> ride.toGps?.let { GeoPoint(it.first, it.second) }
-            // 경유지는 GPS 를 저장하지 않는다 — 지명으로만 찾는다
-            DayReportCalc.Slot.VIA -> null
-        }
+        // v1.1.17 — 저장된 GPS 도 **그 칸의 지명과 어울릴 때만** 믿는다 (도착지 GPS 가 출발지에 찍힌 값)
+        val own = validGpsOf(ride, slot)
         // 한 지명 = 한 자리 (v1.1.11) — 그 이름의 대표 좌표가 따로 있으면 그것을 쓴다
-        val name = when (slot) {
-            DayReportCalc.Slot.FROM -> ride.fromPlace
-            DayReportCalc.Slot.TO -> ride.toPlace
-            DayReportCalc.Slot.VIA -> ride.viaPlace
-        }.trim()
+        val name = placeNameOf(ride, slot)
         val pin = pinned[name]
         if (pin != null && (own == null || run {
                 PlacePick.distanceKm(own.lat, own.lng, pin.lat, pin.lng) > SAME_NAME_KM
@@ -139,7 +146,8 @@ class ReportPlaceResolver(
         ) {
             return pin
         }
-        return own
+        // GPS 를 버렸으면 [prime] 이 찾아 둔 지명 좌표를 쓴다 (지오코딩을 다시 타지 않는다)
+        return own ?: cachedPoint(name)
     }
 
     /**
@@ -153,15 +161,15 @@ class ReportPlaceResolver(
     fun prime(rides: List<Ride>, cutoffHour: Int = 12) {
         val ordered = rides.sortedBy { DayReportCalc.shiftMinutes(it.timeMillis, cutoffHour) }
         if (anchor == null) {
-            anchor = ordered.firstNotNullOfOrNull { it.fromGps?.let { gps -> GeoPoint(gps.first, gps.second) } }
+            // v1.1.17 — 지명과 어울리지 않는 저장 GPS(도착지가 출발지에 찍힌 것)는 기준점으로도 쓰지 않는다
+            val first = ordered.firstOrNull()
+            anchor = first?.let {
+                validGpsOf(it, DayReportCalc.Slot.FROM) ?: validGpsOf(it, DayReportCalc.Slot.TO)
+            }
         }
         var here: GeoPoint? = anchor
-        // 저장된 GPS 가 있으면 지오코딩을 아예 건너뛴다 (v1.1.1) — 이름에는 그 좌표를 기억해 둔다
-        fun gpsOf(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? = when (slot) {
-            DayReportCalc.Slot.FROM -> ride.fromGps?.let { GeoPoint(it.first, it.second) }
-            DayReportCalc.Slot.TO -> ride.toGps?.let { GeoPoint(it.first, it.second) }
-            DayReportCalc.Slot.VIA -> null
-        }
+        // 저장된 GPS 가 지명과 어울리면 지오코딩을 아예 건너뛴다 (v1.1.1) — 이름에는 그 좌표를 기억해 둔다
+        fun gpsOf(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? = validGpsOf(ride, slot)
         fun cachedOrNull(name: String, point: GeoPoint?): GeoPoint? {
             if (point == null) return null
             if (name.isNotBlank() && !cache.containsKey(name.trim())) remember(name.trim(), point)
@@ -183,7 +191,9 @@ class ReportPlaceResolver(
                 )
             // 도착 — 다음 콜 출발지 기준
             val next = ordered.getOrNull(index + 1)
-            val nextFrom = next?.let { knownPoint(it.fromPlace) ?: it.fromGps?.let { gps -> GeoPoint(gps.first, gps.second) } }
+            val nextFrom = next?.let {
+                knownPoint(it.fromPlace) ?: validGpsOf(it, DayReportCalc.Slot.FROM)
+            }
             // 경유지와 도착지가 한 콜에 같이 있으면 **같은 시로 묶이는 짝**을 먼저 본다 (`원시 → 성곡동`)
             if (ride.viaPlace.isNotBlank() && !cache.containsKey(ride.toPlace.trim()) &&
                 !cache.containsKey(ride.viaPlace.trim())
@@ -209,7 +219,7 @@ class ReportPlaceResolver(
                 alias = ride.viaPlace
             )
             // 도착지를 찾았으면 다음 콜은 그 자리에서 시작한다
-            here = to ?: ride.toGps?.let { GeoPoint(it.first, it.second) } ?: from ?: here
+            here = to ?: validGpsOf(ride, DayReportCalc.Slot.TO) ?: from ?: here
         }
         // 다 풀고 나서 — 같은 이름이 두 군데로 그려지지 않게 GPS 좌표로 한 번 맞춘다 (v1.1.11)
         pinGpsNames()
@@ -356,6 +366,141 @@ class ReportPlaceResolver(
 
     private fun cachedPoint(name: String?): GeoPoint? = cache[name?.trim().orEmpty()]
 
+    /** 장부 한 칸의 **지명** — 출발지·도착지·경유 (v1.1.17) */
+    private fun placeNameOf(ride: Ride, slot: DayReportCalc.Slot): String = when (slot) {
+        DayReportCalc.Slot.FROM -> ride.fromPlace
+        DayReportCalc.Slot.TO -> ride.toPlace
+        DayReportCalc.Slot.VIA -> ride.viaPlace
+    }.trim()
+
+    /** 장부 한 칸에 저장된 **GPS** — 경유지는 저장하지 않는다 */
+    private fun storedGps(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? = when (slot) {
+        DayReportCalc.Slot.FROM -> ride.fromGps?.let { GeoPoint(it.first, it.second) }
+        DayReportCalc.Slot.TO -> ride.toGps?.let { GeoPoint(it.first, it.second) }
+        DayReportCalc.Slot.VIA -> null
+    }
+
+    /**
+     * 저장된 GPS 가 **그 칸의 지명 자리**에 있는지 확인한 좌표 — 아니면 null (v1.1.17).
+     *
+     * 견줄 지명은 콜카드 원문([callPlaceOf], `경기 고양 덕양구 화정동`)이 있으면 그것과 장부의 짧은 지명
+     * 둘 다다 — 원문으로는 후보가 없고 짧은 지명(`정자동`)으로는 후보가 있는 경우에도 잘못된 GPS 를 가려낸다.
+     */
+    private fun validGpsOf(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? {
+        val own = storedGps(ride, slot) ?: return null
+        val names = LinkedHashSet<String>(2)
+        callPlaceOf(ride, slot)?.trim()?.takeIf { it.isNotEmpty() }?.let { names.add(it) }
+        placeNameOf(ride, slot).takeIf { it.isNotEmpty() }?.let { names.add(it) }
+        if (names.isEmpty()) return own
+        return validGps(own, names)
+    }
+
+    /**
+     * 저장된 좌표가 지명 후보 중 **가장 가까운 곳**에서 [GPS_NAME_KM] 안에 있으면 그 좌표, 아니면 null (v1.1.17).
+     *
+     * 1차는 앱이 이미 가진 후보(내 콜밭·내장 콜밭)만 본다 — `정자동`·`역삼동` 같은 대부분은 여기서 끝나
+     * 네트워크를 타지 않는다. 1차에서 후보가 없거나 [GPS_NAME_KM] 밖이면 기기 Geocoder 후보까지 더해
+     * 한 번 더 견준다 — 같은 이름이 다른 시에도 있는데 내장 목록이 그 시를 담고 있지 않은 지명
+     * (`중동`·`화정동`)에서 **맞는 GPS 를 버리지 않기** 위해서다. 그래도 후보를 하나도 못 찾았으면
+     * (오프라인·미등록 지명) 견줄 기준이 없으므로 저장된 좌표를 그대로 쓴다.
+     */
+    private fun validGps(point: GeoPoint, names: Collection<String>): GeoPoint? {
+        val local = nearestCandidateKm(point, names, withLookup = false)
+        if (local != null && local <= GPS_NAME_KM) return point
+        val withNetwork = nearestCandidateKm(point, names, withLookup = true)
+        if (withNetwork == null) return point
+        return if (withNetwork <= GPS_NAME_KM) point else null
+    }
+
+    /** 지명 후보 중 저장 좌표에서 **가장 가까운 거리** (km) — 후보가 하나도 없으면 null */
+    private fun nearestCandidateKm(
+        point: GeoPoint,
+        names: Collection<String>,
+        withLookup: Boolean
+    ): Double? {
+        var nearest: Double? = null
+        names.forEach { name ->
+            val candidates = ArrayList<PlacePick.Candidate>(localCandidates(name))
+            if (withLookup) candidates.addAll(lookupCandidates(name))
+            candidates.forEach { candidate ->
+                val km = PlacePick.distanceKm(point.lat, point.lng, candidate.lat, candidate.lng)
+                val best = nearest
+                if (best == null || km < best) nearest = km
+            }
+        }
+        return nearest
+    }
+
+    /**
+     * 한 지명이 가리킬 수 있는 **로컬 후보** — 동명이인까지 (v1.1.17).
+     *
+     * 내가 저장한 콜밭 → 내장 콜밭(이름이 서로를 담는 곳·붙여 쓴 지명은 주소 두 조각).
+     * 저장 GPS 가 진짜 그 동네에 있는지 견주는 데만 쓰므로 어느 하나를 **고르지 않고** 전부 모은다.
+     */
+    private fun localCandidates(name: String): List<PlacePick.Candidate> {
+        val key = name.trim()
+        if (key.isEmpty()) return emptyList()
+        localCandidatesByName[key]?.let { return it }
+        val out = LinkedHashMap<String, PlacePick.Candidate>()
+        fun add(lat: Double?, lng: Double?) {
+            if (lat == null || lng == null) return
+            if (!PlacePick.plausible(lat, lng)) return
+            out["$lat,$lng"] = PlacePick.Candidate(lat, lng)
+        }
+        mySpots.forEach { spot ->
+            if (spot.hasLocation && savedSpotMatches(spot.name, key)) add(spot.lat, spot.lng)
+        }
+        builtIn.forEach { spot ->
+            if (SpotLocator.looseNameMatch(spot, key)) add(spot.lat, spot.lng)
+        }
+        PlacePick.regionSplits(key).forEach { split ->
+            builtIn.forEach { spot ->
+                val text = PlacePick.squeeze(spot.name + " " + spot.area + " " + spot.city + " " + spot.tip)
+                if (text.contains(split.head) && text.contains(split.tail)) add(spot.lat, spot.lng)
+            }
+        }
+        val list = out.values.toList()
+        localCandidatesByName[key] = list
+        return list
+    }
+
+    /** 기기 `Geocoder` 후보 — 시간 예산([geocodeBudgetMillis]) 안에서 한 지명당 한 번만 (v1.1.17) */
+    private fun lookupCandidates(name: String): List<PlacePick.Candidate> {
+        val key = name.trim()
+        if (key.isEmpty()) return emptyList()
+        lookupCandidatesByName[key]?.let { return it }
+        val out = LinkedHashMap<String, PlacePick.Candidate>()
+        fun add(lat: Double, lng: Double) {
+            if (!PlacePick.plausible(lat, lng)) return
+            out["$lat,$lng"] = PlacePick.Candidate(lat, lng)
+        }
+        val ref = referencePoint() ?: anchor
+        val queries = ArrayList<String>(PlacePick.nameVariants(key))
+        PlacePick.regionSplits(key).forEach { split -> queries.addAll(PlacePick.splitQueries(split)) }
+        queries.distinct().forEach { query ->
+            if (geocodeSpent >= geocodeBudgetMillis) return@forEach
+            val started = System.currentTimeMillis()
+            lookup(query, ref).forEach { (lat, lng) -> add(lat, lng) }
+            geocodeSpent += System.currentTimeMillis() - started
+        }
+        val list = out.values.toList()
+        // 빈 결과도 기억한다 — 같은 지명으로 콜마다 지오코딩을 다시 타지 않게 (결과 없음도 답이다)
+        lookupCandidatesByName[key] = list
+        return list
+    }
+
+    /** 저장한 콜밭 이름이 그 지명과 같은 곳으로 볼 수 있는지 — [fromMySpots] 와 같은 규칙 (v1.1.17) */
+    private fun savedSpotMatches(saved: String, name: String): Boolean {
+        if (PlaceNormalizer.samePlace(saved, name)) return true
+        val a = saved.replace(" ", "")
+        val b = name.replace(" ", "")
+        if (a.isEmpty() || b.isEmpty() || !(a.contains(b) || b.contains(a))) return false
+        if (PlaceNormalizer.isBareAreaName(name)) {
+            return a.contains(b) || PlaceNormalizer.dongOf(saved) == PlaceNormalizer.dongOf(name)
+        }
+        return true
+    }
+
     private fun fromMySpots(name: String): GeoPoint? {
         val exact = mySpots.firstOrNull { it.hasLocation && PlaceNormalizer.samePlace(it.name, name) }
         if (exact?.lat != null && exact.lng != null) return GeoPoint(exact.lat, exact.lng)
@@ -477,5 +622,11 @@ class ReportPlaceResolver(
     private companion object {
         /** 같은 이름의 좌표가 이 안쪽이면 같은 자리로 본다 (km) — 동 하나의 폭보다 넉넉하게 */
         const val SAME_NAME_KM = 1.5
+
+        /**
+         * 저장된 GPS 가 지명 후보에서 이보다 멀면 **잘못 찍힌 좌표**로 본다 (km, v1.1.17).
+         * 동 하나·한 권역은 넉넉히 들어가고, 다른 시로 넘어간 위치(정자동 ↔ 별내동 ~30km)는 걸러진다.
+         */
+        const val GPS_NAME_KM = 10.0
     }
 }

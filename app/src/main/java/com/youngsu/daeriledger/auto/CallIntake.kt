@@ -147,6 +147,9 @@ class CallIntake(
 
         // v1.1.1 — 배차·완료 화면을 읽은 순간의 **마지막 알려진 위치**를 장부 좌표로 남긴다.
         //  권한이 없거나 위치가 없으면 null — 그래도 지명 지오코딩으로 리포트는 계속 동작한다.
+        //  v1.1.17 — 이 위치가 **출발지인지 도착지인지**는 화면 상태가 정한다: 배차 화면이면 출발지,
+        //   운행 완료 화면이면 도착지. 완료 화면의 위치를 출발지에 넣으면 `정자동 → 별내동` 콜의
+        //   `정자동` 이 별내동에 찍힌다 (실기기 제보 2026-12-14 동선 지도 ①).
         val gps = if (parsed.status.isDriven) LastKnownGps.read(appContext) else null
 
         var call: SeenCall
@@ -176,9 +179,12 @@ class CallIntake(
             val nextCompletedAt = duplicate.completedAt.takeIf { it > 0L }
                 ?: if (nextStatus == CallStatus.COMPLETED) now else 0L
             // 배차 시점 위치는 한 번만, 완료 시점 위치는 완료로 올라올 때 한 번만 채운다
+            //  v1.1.17 — **지금 읽은 화면이 배차일 때만** 그 위치가 출발지다. 완료 화면(또는 이미 완료로
+            //   올라간 콜)의 위치를 출발지 칸에 채우면 도착지 GPS 가 출발지로 둔갑한다. 배차 때 위치를
+            //   못 남긴 콜은 출발지 GPS 를 비워 둔다 — 리포트는 지명으로 찾는다.
             val nextFromGps = if (duplicate.fromLat != null && duplicate.fromLng != null) {
                 duplicate.fromLat to duplicate.fromLng
-            } else if (gps != null && nextStatus.isDriven) gps else null
+            } else if (gps != null && nextStatus == CallStatus.ASSIGNED) gps else null
             val nextToGps = if (duplicate.toLat != null && duplicate.toLng != null) {
                 duplicate.toLat to duplicate.toLng
             } else if (gps != null && nextStatus == CallStatus.COMPLETED) gps else null
@@ -274,9 +280,11 @@ class CallIntake(
                 //  (배차 시각을 모르므로 운행 시간은 0 — 지어내지 않는다)
                 assignedAt = if (parsed.status.isDriven) now else 0L,
                 completedAt = if (parsed.status == CallStatus.COMPLETED) now else 0L,
-                // 배차 화면을 처음 읽은 순간의 위치 = 출발지 GPS, 완료 화면이면 도착지 GPS 도
-                fromLat = gps?.takeIf { parsed.status.isDriven }?.first,
-                fromLng = gps?.takeIf { parsed.status.isDriven }?.second,
+                // 배차 화면을 처음 읽은 순간의 위치 = 출발지 GPS, 완료 화면이면 도착지 GPS 만
+                //  v1.1.17 — 운행 완료로 **처음** 들어온 콜(배차 화면을 못 본 콜)은 지금 위치가 도착지다.
+                //   출발지 칸에 같은 좌표를 넣으면 출발지가 도착지 자리에 찍힌다.
+                fromLat = gps?.takeIf { parsed.status == CallStatus.ASSIGNED }?.first,
+                fromLng = gps?.takeIf { parsed.status == CallStatus.ASSIGNED }?.second,
                 toLat = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.first,
                 toLng = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.second
             )

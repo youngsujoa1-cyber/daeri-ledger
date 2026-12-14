@@ -1,6 +1,10 @@
 package com.youngsu.daeriledger.auto
 
+import android.Manifest
+import android.app.Application
 import android.content.Context
+import android.location.Location
+import android.location.LocationManager
 import androidx.test.core.app.ApplicationProvider
 import com.youngsu.daeriledger.data.CallSpotName
 import com.youngsu.daeriledger.data.CallStatus
@@ -10,6 +14,7 @@ import com.youngsu.daeriledger.data.PaymentType
 import com.youngsu.daeriledger.data.PlaceNormalizer
 import com.youngsu.daeriledger.data.SeenCall
 import com.youngsu.daeriledger.data.SeenCallStore
+import com.youngsu.daeriledger.location.LastKnownGps
 import com.youngsu.daeriledger.settings.AppSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +25,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -60,6 +66,8 @@ class CallIntakeTest {
         settings.watchAllCallApps = false
         store = SeenCallStore(context)
         repo = LedgerRepository(context)
+        // 위치 캐시는 테스트 사이에 남는다 — 앞 테스트의 좌표를 물려받지 않게 비운다 (v1.1.17)
+        LastKnownGps.clear()
         // 테스트에서는 콜밭 집계를 보내지 않는다 — 집계 횟수는 전용 테스트에서 센다 (v1.0.51)
         intake = CallIntake(context) { _, _ -> }
     }
@@ -2200,5 +2208,95 @@ class CallIntakeTest {
         intake.handleScreen(roji, bottom, now = base + 30_000L)
         assertEquals(1, store.count())
         assertEquals(1, repo.counts().first)
+    }
+
+    // ============================================================ v1.1.17 — 출발지 GPS 오저장
+    // 실기기 제보(2026-12-14 동선 지도, `attachments/2026-12-15/52895`): `정자동 → 별내동` 콜의 ①
+    // `정자동` 이 **별내동** 자리에 찍혔다. 배차 화면을 거치지 않고 운행 완료 화면을 **처음** 읽었을 때
+    // 그 순간의 위치(도착지)를 출발지 좌표에도 같이 남긴 탓이다.
+
+    /** 기기의 마지막 위치를 정해 준다 — Robolectric 의 위치 제공자에 넣고 캐시를 비운다 */
+    private fun fixGps(lat: Double, lng: Double) {
+        shadowOf(context as Application).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val location = Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = lat
+            longitude = lng
+            time = System.currentTimeMillis()
+            accuracy = 5f
+        }
+        shadowOf(manager).setLastKnownLocation(LocationManager.GPS_PROVIDER, location)
+        LastKnownGps.clear()
+    }
+
+    /** 상세배차정보 화면을 운행 완료 화면으로 — 제목만 `완료` 로 바뀌고 칸은 같다 */
+    private fun completedDetail(vararg screen: List<String>): List<List<String>> =
+        screen.map { lines -> lines.map { if (it == "상세배차정보") "상세완료정보" else it } }
+
+    @Test
+    fun `v1_1_17 - 운행 완료로 처음 읽은 콜은 도착지 GPS 만 남긴다`() {
+        settings.autoEntryEnabled = true
+        // 그때 기기는 손님을 내려 준 **별내동**에 있었다 — 출발지가 아니다
+        fixGps(37.6420, 127.1260)
+        val base = 1_769_200_000_000L
+        val (completeTop, completeBottom) = completedDetail(detailTop, detailBottom)
+        assertNull(intake.handleScreen(roji, completeTop, now = base))
+        val result = intake.handleScreen(roji, completeBottom, now = base + 3_000L)
+        assertNotNull("완료 화면의 콜을 놓쳤어요", result)
+        assertEquals(CallStatus.COMPLETED, result!!.call.status)
+        assertNull("출발지에 도착지 GPS 가 찍혔어요", result.call.fromLat)
+        assertNull(result.call.fromLng)
+        assertNotNull("도착지 GPS 는 남아야 해요", result.call.toLat)
+        assertEquals(37.6420, result.call.toLat!!, 0.0001)
+        assertEquals(127.1260, result.call.toLng!!, 0.0001)
+        // 장부에도 도착지 좌표만 들어간다
+        val ride = result.ride
+        assertNotNull("장부에 들어가지 않았어요", ride)
+        assertNull(ride!!.fromLat)
+        assertNull(ride.fromLng)
+        assertEquals(37.6420, ride.toLat!!, 0.0001)
+    }
+
+    @Test
+    fun `v1_1_17 - 배차 때 위치를 못 남긴 콜은 완료 위치를 출발지에 넣지 않는다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_769_300_000_000L
+        // 배차 상세 — 그때는 위치를 못 읽었다 (권한·측정 없음)
+        assertNull(intake.handleScreen(roji, detailTop, now = base))
+        val assigned = intake.handleScreen(roji, detailBottom, now = base + 3_000L)
+        assertNotNull(assigned)
+        assertEquals(CallStatus.ASSIGNED, assigned!!.call.status)
+        assertNull(assigned.call.fromLat)
+
+        // 운행을 마치고 완료 화면 — 이때 잡힌 위치는 **도착지**다
+        fixGps(37.6420, 127.1260)
+        val (completeTop, completeBottom) = completedDetail(detailTop, detailBottom)
+        intake.handleScreen(roji, completeTop, now = base + 25 * 60_000L)
+        val completed = intake.handleScreen(roji, completeBottom, now = base + 25 * 60_000L + 3_000L)
+        assertNotNull(completed)
+        assertEquals(1, store.count())
+        assertEquals(CallStatus.COMPLETED, completed!!.call.status)
+        assertNull("배차 때 없던 출발지 GPS 에 완료 위치가 들어갔어요", completed.call.fromLat)
+        assertNotNull(completed.call.toLat)
+        assertEquals(37.6420, completed.call.toLat!!, 0.0001)
+        // 저장된 줄도 그대로여야 한다 (다시 열어도 출발지에 도착지 GPS 가 없다)
+        val stored = store.byId(assigned.call.id)
+        assertNotNull(stored)
+        assertNull(stored!!.fromLat)
+        assertEquals(37.6420, stored.toLat!!, 0.0001)
+    }
+
+    @Test
+    fun `v1_1_17 - 배차 화면에서 처음 읽은 콜은 그 위치를 출발지에 남긴다`() {
+        settings.autoEntryEnabled = true
+        // 배차 순간 기기는 출발지(분당 정자동)에 있었다 — 이때는 출발지 GPS 가 맞다
+        fixGps(37.3665, 127.1085)
+        val base = 1_769_400_000_000L
+        assertNull(intake.handleScreen(roji, detailTop, now = base))
+        val assigned = intake.handleScreen(roji, detailBottom, now = base + 3_000L)
+        assertNotNull(assigned)
+        assertEquals(CallStatus.ASSIGNED, assigned!!.call.status)
+        assertEquals(37.3665, assigned.call.fromLat!!, 0.0001)
+        assertNull("배차만으로 도착지 GPS 를 지어내면 안 돼요", assigned.call.toLat)
     }
 }
