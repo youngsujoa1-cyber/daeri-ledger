@@ -142,6 +142,17 @@ data class ParsedCall(
  * 결제는 반대로 `고객`·`메모`·`적요` 글자로 가른다(`■법인후불/`·`{후불25,000…}` → 후불, 굿서비스 콜은 현금 표기가 없으면 후불).
  * 위아래 스크롤로 반쪽만 오는 화면은 [LogiDetailHold] 가 이어 붙이고, 칸 이름표 없이 `구간 + 요금` 만 있는
  * 상세 화면(실기기 `51655`)은 메모·적요·단추를 덜어 낸 줄로 다시 본다.
+ *
+ * **v1.1.20 — 대구시민·대구사랑: 오더 목록 표와 `배차 확인` 팝업은 잡은 콜이 아니다 (실기기 `53155`~`53158`).**
+ * 사용자: `"안잡혔는데잡힌다네 대구프로그램"`, `"확인누르고가야잡히는거로하면좋을듯"`,
+ * `"이건대구사랑 이거도 누른다음에사게"`.
+ * - `오더` 목록의 표 머리는 **네 칸**(`거리 | 출발지 | 도착지 | 요금`)이다 — 예전에는 이것이 `배차` 표 머리
+ *   (`출발지 | 도착지 | 요금`)와 겹쳐 보여 첫 행이 `잡은 콜` 로 올라가고, 구분 칸 `개인` 이 출발지로 읽혔다.
+ *   이제 [orderTableHeaderAt] 이 네 칸 머리를 오더 목록으로 알아보고, 그 행은 [orderTableDrafts] 가
+ *   요금 칸(`1.4K`)까지 붙여 `떴던 콜` 로만 남긴다.
+ * - `배차 확인` 팝업(`확인` 을 누르기 전)은 팝업 글자만으로 판단해 **언제나 `떴던 콜`** 이고, 요금은
+ *   지갑 잔액이 아니라 `예상요금` 이다. 팝업 머리는 `배차 확 인` 처럼 벌어져 와도 찾는다.
+ * - 표 요금 칸의 **소수점 `K`** 는 만원 단위다 — `1.4K` = 14,000원 (예전에는 `4K` 로 읽어 4,000원).
  */
 object CallScreenParser {
 
@@ -305,8 +316,13 @@ object CallScreenParser {
 
     /**
      * **`배차 확인` 팝업 머리** (v1.0.56) — 대구사랑 대리운전. 띄어쓰기가 달라도 본다.
+     * v1.1.20 — `배차 확 인` 처럼 글자 사이가 벌어져 와도(대구사랑 실기기 캡처 `53158`) 찾도록
+     * 띄어쓰기를 뺀 글자로 견준다.
      */
     private val DISPATCH_CONFIRM_WORDS = listOf("배차 확인", "배차확인")
+
+    /** `배차 확인` 팝업의 예상요금 이름표 — `예상요금 : 14000원` · `예상요금 :` + `19000원` (v1.1.20) */
+    private val POPUP_FARE_LABEL = Regex("""예상\s*요금""")
 
     /**
      * **대구세종(`세종연합`) `배차요청` 팝업** (v1.0.57 — 실기기 캡처 2026-12-04 21:11).
@@ -511,8 +527,21 @@ object CallScreenParser {
     /**
      * `40ⓚ` · `40Ⓚ` · `45k` · `100K` — 천원 단위 (45000원이 아니라 45,000원).
      * 원형 K 는 앱마다 다르게 그린다 — 카카오T·로지 D1~D3 는 `Ⓚ`(U+24C0), 예전 화면은 `ⓚ`(U+24DA) (v1.0.45).
+     *
+     * **소수점 뒤 숫자는 집지 않는다** (v1.1.20) — `1.4K` 를 `4K`(4,000원)로 읽던 문제. 소수가 붙은 `K` 는
+     * 아래 [AMOUNT_MAN_K] 가 만원 단위로 읽는다.
      */
-    private val AMOUNT_CHEON = Regex("""(\d{1,3}(?:,\d{3})*)\s*(?:[ⓚⓀ]|[kK](?![0-9A-Za-z가-힣]))""")
+    private val AMOUNT_CHEON = Regex("""(?<![\d.,])(\d{1,3}(?:,\d{3})*)\s*(?:[ⓚⓀ]|[kK](?![0-9A-Za-z가-힣]))""")
+
+    /**
+     * **소수점이 붙은 `K` 는 만원 단위** (v1.1.20 — 대구시민·대구사랑 `오더` 목록 표, 실기기 캡처 `53155`).
+     *
+     * 대구 지역 앱의 표 요금 칸은 `1.4K` = 1.4만원(14,000원) · `3.8K` = 3.8만원(38,000원) 으로 적는다.
+     * 예전에는 [AMOUNT_CHEON] 이 소수점 뒤 `4` 를 집어 `1.4K` 를 4,000원으로 읽었고, 그 값이 최소 금액(3,000원)
+     * 위라서 요금으로 채택됐다. 소수점이 붙은 `K` 는 천원 단위로 쓸 일이 없으므로(1.4천원 = 1,400원)
+     * **만원 단위**로 읽는다 — 숫자 없는 `50K`(천원)와는 다른 표기다.
+     */
+    private val AMOUNT_MAN_K = Regex("""(?<![\d.,])(\d{1,2}\.\d)\s*[kK](?![0-9A-Za-z가-힣])""")
 
     /** `36,000P` · `36,000 포인트` — 카카오T·티맵·핸들포유는 요금을 포인트로 보여 준다 */
     private val AMOUNT_POINT = Regex("""(\d{1,3}(?:,\d{3})+|\d{3,7})\s*(?:포인트|[Pp](?![0-9A-Za-z가-힣]))""")
@@ -730,6 +759,21 @@ object CallScreenParser {
         // 4) 이름표도 화살표도 없이 장소처럼 보이는 두 줄이 붙어 있는 카드
         if (drafts.isEmpty()) drafts.addAll(adjacentPlaceDrafts(lines))
 
+        // 0-2) **대구시민·대구사랑 `오더` 목록 표 행** (v1.1.20 — 캡처 `53155`) —
+        //    머리 `거리 | 출발지 | 도착지 | 요금` 의 행은 **아직 잡지 않은 오더**다. 요금 칸(`1.4K`)을 붙여
+        //    한 행씩 읽고 [Draft.orderTable] 로 두어 언제나 `떴던 콜` 로 남긴다.
+        //    (예전에는 이 표가 `출발지 | 도착지 | 요금` 배차 표로 읽혀 `잡은 콜` 로 올라갔다)
+        val orderHeaderAt = orderTableHeaderAt(lines)
+        if (popupRows.isEmpty() && !liveDetail && orderHeaderAt != null) {
+            val rows = orderTableDrafts(lines, orderHeaderAt)
+            if (rows.isNotEmpty()) {
+                drafts.removeAll { card ->
+                    rows.any { it.route.from == card.route.from && it.route.to == card.route.to }
+                }
+                drafts.addAll(rows)
+            }
+        }
+
         // 0) **`배차` 표 행** (v1.0.39) — `오더` 목록 화살표 카드가 같은 화면(3단 분할)에 있어도
         //    표 머리 `출발지 | 도착지 | 요금` 아래 행은 내가 잡은 콜이다.
         //    같은 구간이 화살표 카드로도 잡혔으면 표 쪽 하나만 남긴다 (요금·상태가 표에서 더 정확하다).
@@ -772,10 +816,12 @@ object CallScreenParser {
             if (!isPlaceLike(from) || !isPlaceLike(to) || from == to) return@forEach
             // 콜마너 오더 목록의 메모 칸(`에스원-3D]/…` · `k/기사즉시…`)은 출발지·도착지가 아니다 (v1.0.63)
             if (callmanerListOnly && (hasRemarkMarks(from) || hasRemarkMarks(to))) return@forEach
-            // 표에서 뽑은 행은 `요금` 칸의 금액이 먼저다 — 출발지 글자 속 `즉후/22:20출/30k` 의 `30k` 를
-            // 70,000원보다 앞세우지 않는다 (v1.0.39). 콜마너분할 `후불31K` 칸도 같이 쓴다 (v1.0.45)
+            // 지갑 잔액은 팝업의 `예상요금` 보다 뒤다 — `배차 확인` 팝업은 `예상요금` 만 쓴다 (v1.1.20)
             val amount = if (draft.fixedAmount || draft.tableAmount > 0) {
                 draft.tableAmount
+            } else if (draft.dispatchPopup) {
+                popupFareAmount(lines, dispatchConfirmHeaderAt(lines)).takeIf { it > 0 }
+                    ?: chooseAmount(lines, draft, owners)
             } else {
                 chooseAmount(lines, draft, owners)
             }
@@ -798,6 +844,10 @@ object CallScreenParser {
             // 실시간 배차 상세 창은 **그 창의 글자**로만 상태를 본다 — 위 창 오더 목록의 `수락`·`거절` 에 흔들리지 않게 (v1.0.59)
             val statusText = if (draft.liveDetail) draft.ownLines else if (drafts.size == 1) lines else window
             val status = when {
+                // `배차 확인` 팝업은 `확인` 을 누르기 전 화면이다 — 언제나 떴던 콜 (v1.1.20)
+                draft.dispatchPopup -> CallStatus.DROPPED
+                // `오더` 목록 표 행도 아직 잡지 않은 오더다 (v1.1.20)
+                draft.orderTable -> CallStatus.DROPPED
                 // 표 행은 표 자기 글자로만 판단한다 — 같은 화면 다른 창의 `탐색`·`자동배차` 에 흔들리지 않게
                 draft.assignedTable -> tableStatus(if (drafts.size == 1) lines else draft.ownLines)
                 // 실시간 배차 상세 창은 그 창의 글자로만 본다 (v1.0.59) — 위 창 오더 목록의 표 머리(`거리`)·`수락` 에 흔들리지 않게
@@ -1532,8 +1582,11 @@ object CallScreenParser {
      *    (`오더` 목록의 `거리` 머리와 혼동하지 않도록 `요금` 을 반드시 요구한다)
      */
     private fun fareHeaderIndex(lines: List<String>): TableHeader? {
+        // 대구시민·대구사랑 `오더` 목록의 네 칸 머리(`거리 | 출발지 | 도착지 | 요금`)는 **배차 표가 아니다** (v1.1.20)
+        val orderAt = orderTableHeaderAt(lines)
         // 1) `출발지 | 도착지 | 요금` 이 나란히 (칸에 정렬 표시가 붙어도 머리로 본다)
         for (i in 0..lines.size - 3) {
+            if (orderAt != null && i >= orderAt && i <= orderAt + 3) continue
             if (isHeaderCell(lines[i], FROM_LABELS) && isHeaderCell(lines[i + 1], TO_LABELS) &&
                 isFareHeaderCell(lines[i + 2])
             ) return TableHeader(i, i + 2)
@@ -1549,12 +1602,93 @@ object CallScreenParser {
         for (i in 2 until lines.size) {
             if (!isFareHeaderCell(lines[i])) continue
             for (j in 0 until i - 1) {
+                if (orderAt != null && j >= orderAt && j <= orderAt + 3) continue
                 if (isHeaderCell(lines[j], FROM_LABELS) && isHeaderCell(lines[j + 1], TO_LABELS)) {
                     return TableHeader(j, i)
                 }
             }
         }
         return null
+    }
+
+    /**
+     * **대구시민·대구사랑 `오더` 목록의 네 칸 표 머리 위치** (v1.1.20) — `거리 | 출발지 | 도착지 | 요금`.
+     *
+     * 대구 지역 앱의 오더 탭은 표 머리에 **거리 칸**을 함께 그린다(실기기 캡처 `53155`).
+     * 이 네 칸은 `배차` 탭의 `출발지 | 도착지 | 요금` 과 글자가 겹쳐서, 예전에는 이 표의 첫 행이
+     * `배차` 표 행으로 읽혀 **잡지 않은 오더가 `잡은 콜` 로 장부에 들어갔다**
+     * (사용자: `"안잡혔는데잡힌다네 대구프로그램"`).
+     *
+     * 거리 칸이 **바로 앞 칸**으로 붙어 있는 네 칸만 오더 목록으로 본다 — 로지 3단 분할의 `배차` 창
+     * (`출발지 | 도착지 | 요금`)이나 `오더` 창(`거리 | 출발지 | 도착지`, `요금` 없음)은 걸리지 않는다.
+     */
+    private fun orderTableHeaderAt(lines: List<String>): Int? {
+        for (i in 0..lines.size - 4) {
+            if (!isHeaderCell(lines[i], listOf(ORDER_HEADER_DISTANCE))) continue
+            if (!isHeaderCell(lines[i + 1], FROM_LABELS)) continue
+            if (!isHeaderCell(lines[i + 2], TO_LABELS)) continue
+            if (!isFareHeaderCell(lines[i + 3])) continue
+            return i
+        }
+        return null
+    }
+
+    /**
+     * **대구시민·대구사랑 `오더` 목록 표의 행** (v1.1.20 — 실기기 캡처 `53155`).
+     *
+     * 행은 `거리 / 구분(개인·업소·(시)) / 출발지 / 도착지 / 요금 / 결제` 순서로 온다.
+     * 요금 칸(`1.4K` · `3.8K` · `38,000원`)을 읽지 못한 행은 만들지 않는다 — 거리 칸 숫자(`3.4`)나
+     * 지갑 잔액(`41,410원`)을 요금으로 붙이면 장부에 틀린 금액이 들어간다.
+     */
+    private fun orderTableDrafts(lines: List<String>, headerAt: Int): List<Draft> {
+        val out = ArrayList<Draft>(2)
+        var i = headerAt + 4
+        while (i < lines.size - 1 && out.size < MAX_CARDS) {
+            val from = cleanPlace(lines[i])
+            if (!isPlaceLike(from)) {
+                i++
+                continue
+            }
+            val to = cleanPlace(lines[i + 1])
+            if (!isPlaceLike(to) || from == to) {
+                i++
+                continue
+            }
+            var fare = 0
+            var fareAt = -1
+            for (k in i + 2..minOf(lines.size - 1, i + 3)) {
+                val cell = clean(lines[k])
+                if (cell.isEmpty()) continue
+                val money = amountsIn(cell, nearRoute = true)
+                    .filter { it.value in MIN_AMOUNT..MAX_AMOUNT }
+                    .maxByOrNull { it.score }
+                if (money != null) {
+                    fare = money.value
+                    fareAt = k
+                    break
+                }
+                // 요금 칸 자리에 다음 행의 출발지가 오면 이 행에는 요금이 없다
+                if (isPlaceLike(cleanPlace(cell))) break
+            }
+            if (fare <= 0) {
+                i++
+                continue
+            }
+            val end = maxOf(i + 1, fareAt)
+            out.add(
+                Draft(
+                    route = Route(from, "", to),
+                    start = i,
+                    end = i + 1,
+                    tableAmount = fare,
+                    fixedAmount = true,
+                    ownLines = lines.subList(i, minOf(lines.size, end + 1)).toList(),
+                    orderTable = true
+                )
+            )
+            i = end + 1
+        }
+        return out
     }
 
     /** 표 머리 칸인지 — `출발지`, `출발지 ▼`, `요금 ▲` (v1.0.42) */
@@ -1590,12 +1724,17 @@ object CallScreenParser {
         val own = lines.subList(header.start, minOf(lines.size, toIdx + 2)).toList()
         // 표 행 앞뒤에 **날짜 칸**(`12-03`)이 있으면 과거에 끝난 운행 기록이다 (v1.0.73)
         if (hasPastDateCell(lines.subList(header.start, minOf(lines.size, toIdx + 3)))) return emptyList()
+        // **오더 목록 표의 행에는 콜 종류 칸(`개인`·`업소`)이 붙는다** — 잡은 콜 표에는 없다 (v1.1.20).
+        //  머리 글자를 다 못 읽어 이 길로 왔더라도, 구분 칸이 보이면 오더 목록이므로 `떴던 콜` 로 둔다.
+        val orderLike = lines.subList(header.start, minOf(lines.size, toIdx + 3))
+            .any { cleanPlace(it) in ORDER_ROW_TYPE_WORDS }
         return listOf(
             Draft(
                 route = Route(from, "", to),
                 start = fromIdx,
                 end = toIdx,
-                assignedTable = true,
+                assignedTable = !orderLike,
+                orderTable = orderLike,
                 tableAmount = tableAmountOf(lines, toIdx),
                 ownLines = own
             )
@@ -1888,8 +2027,30 @@ object CallScreenParser {
      *
      * 같은 화면의 `65,526원`(지갑 잔액)은 `예상요금 110000원` 보다 작아 요금으로 쓰이지 않는다.
      */
+    private fun dispatchConfirmHeaderAt(lines: List<String>): Int =
+        lines.indexOfFirst { line ->
+            val text = compact(line)
+            DISPATCH_CONFIRM_WORDS.any { text == it.replace(" ", "") }
+        }
+
+    /**
+     * `배차 확인` 팝업의 `예상요금` — 지갑 잔액(`41,410원`·`68,472원`)보다 먼저 쓴다 (v1.1.20).
+     * 이름표와 금액이 다른 줄로 와도(`예상요금 :` / `19000원`) 이름표 뒤 두 줄까지 본다.
+     */
+    private fun popupFareAmount(lines: List<String>, headerAt: Int): Int {
+        val fareAt = (headerAt until minOf(lines.size, headerAt + DISPATCH_LOOK + 6))
+            .firstOrNull { POPUP_FARE_LABEL.containsMatchIn(clean(lines[it])) } ?: return 0
+        for (k in fareAt..minOf(lines.size - 1, fareAt + 2)) {
+            val money = amountsIn(clean(lines[k]), nearRoute = true)
+                .filter { it.value in MIN_AMOUNT..MAX_AMOUNT }
+                .maxByOrNull { it.score } ?: continue
+            return money.value
+        }
+        return 0
+    }
+
     private fun dispatchConfirmDrafts(lines: List<String>): List<Draft> {
-        val header = lines.indexOfFirst { line -> DISPATCH_CONFIRM_WORDS.any { clean(line) == it } }
+        val header = dispatchConfirmHeaderAt(lines)
         if (header < 0) return emptyList()
         val places = ArrayList<Int>(2)
         var looked = 0
@@ -1906,7 +2067,11 @@ object CallScreenParser {
         val from = cleanPlace(lines[places[0]])
         val to = cleanPlace(lines[places[1]])
         if (from == to) return emptyList()
-        return listOf(Draft(Route(from, "", to), places[0], places[1]))
+        // 팝업 글자만 이 카드의 것으로 묶어 둔다 — 예상요금·상태를 뒤 화면(오더 목록)과 섞지 않는다
+        val own = lines.subList(header, minOf(lines.size, places[1] + 4)).toList()
+        return listOf(
+            Draft(Route(from, "", to), places[0], places[1], ownLines = own, dispatchPopup = true)
+        )
     }
 
     /**
@@ -1990,6 +2155,16 @@ object CallScreenParser {
         val ownLines: List<String> = emptyList(),
         /** 콜마너 분할의 **실시간 배차 상세 창**에서 뽑은 콜 — 상태·결제도 그 창의 글자로만 본다 (v1.0.59) */
         val liveDetail: Boolean = false,
+        /**
+         * **`배차 확인` 팝업**에서 뽑은 콜 (v1.1.20) — `확인` 을 누르기 전 화면이라 언제나 [CallStatus.DROPPED].
+         * 뒤 화면이나 팝업 창에 `배차`·`운행 완료` 글자가 섞여 있어도 올리지 않는다.
+         */
+        val dispatchPopup: Boolean = false,
+        /**
+         * **대구시민·대구사랑 `오더` 목록 표**(`거리 | 출발지 | 도착지 | 요금`)의 행 (v1.1.20) —
+         * 잡지 않은 오더라서 언제나 [CallStatus.DROPPED]. `배차` 탭의 표 행([assignedTable])과 다르다.
+         */
+        val orderTable: Boolean = false,
         /** 이 카드만의 구분 표시(접수 시각·요금) — 같은 구간의 다른 콜과 가르는 단서 (v1.0.70) */
         val signal: CardSignal = CardSignal.NONE
     )
@@ -2456,6 +2631,12 @@ object CallScreenParser {
         AMOUNT_MAN.findAll(text).forEach { m ->
             val man = m.groupValues[1].toDoubleOrNull() ?: return@forEach
             out.add(Money((man * 10_000).toInt(), 95))
+        }
+        // `1.4K` 는 1.4만원(14,000원) — 소수점 없는 `50K`(50,000원)보다 먼저 본다 (v1.1.20)
+        AMOUNT_MAN_K.findAll(text).forEach { m ->
+            val man = m.groupValues[1].toDoubleOrNull() ?: return@forEach
+            val rounded = (man * 10_000).toInt()
+            if (rounded in 1_000..MAX_AMOUNT) out.add(Money(rounded, 92))
         }
         AMOUNT_CHEON.findAll(text).forEach { m ->
             m.groupValues[1].toDigits()?.let { out.add(Money(it * 1_000, 90)) }
@@ -3496,9 +3677,21 @@ object CallScreenParser {
         RegexOption.IGNORE_CASE
     )
 
+    /**
+     * **오더 목록 표의 `구분` 칸** — `개인` · `업소` · `(시)` (v1.1.20 — 실기기 캡처 `53155`).
+     *
+     * 대구시민·대구사랑 오더 표는 출발지 앞에 콜 종류 칸(`개인`·`업소`)과 시외 표시(`(시)`)를 그린다.
+     * 이 글자가 장소로 읽히면 `개인 → 평리4동주민센터` 같은 가짜 콜이 생긴다.
+     * 지명과 겹치지 않도록 **칸 글자가 정확히 같을 때만** 거른다.
+     */
+    private val ORDER_ROW_TYPE_WORDS =
+        setOf("개인", "업소", "법인", "(시)", "(개)", "(업)", "개인[전]", "업소[전]")
+
     /** 사람이 읽는 장소처럼 보이는지 — 숫자·금액·상태 낱말·UI 이름표만 있는 줄은 장소가 아니다 */
     private fun isPlaceLike(text: String): Boolean {
         if (text.length < 2 || text.length > 40) return false
+        // 오더 목록 표의 구분 칸(`개인`·`업소`·`(시)`)은 장소가 아니다 (v1.1.20)
+        if (text in ORDER_ROW_TYPE_WORDS) return false
         // 서술어·안내 문장(`출발지에 도착하시면`, `도착완료 해주세요`)은 장소가 아니다 (v1.0.66)
         if (isSentenceLike(text)) return false
         // 거리·소요시간 이름표(`경로거리 : 9.3km` · `예상소요시간 : 22분`)는 장소가 아니다 (v1.0.74)

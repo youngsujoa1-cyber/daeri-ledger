@@ -3673,4 +3673,183 @@ class CallScreenParserTest {
         val calls = CallScreenParser.parseAll(screen)
         assertTrue("이 창이 콜을 만들면 안 됩니다: $calls", calls.isEmpty())
     }
+
+    // ============================================================ v1.1.20
+    // 실기기 제보 (2026-12-15 19:59~20:01, 대구시민·대구사랑 대리운전)
+    //  사용자: "안잡혔는데잡힌다네 대구프로그램", "확인누르고가야잡히는거로하면좋을듯",
+    //          "이건대구사랑 이거도 누른다음에사게"
+    //  · `오더` 목록의 표 행(`거리 | 출발지 | 도착지 | 요금`)이 `잡은 콜` 로 올라가고
+    //    요금이 `1.4K`(14,000원) 대신 지갑 잔액 `41,410원` 으로 들어갔다.
+    //  · `배차 확인` 팝업(확인을 누르기 전 화면)도 `잡은 콜` 로 올라갔다.
+
+    /** 캡처 `53155` — 대구시민 `오더` 목록. 표 머리 `거리 | 출발지 | 도착지 | 요금`, 잔액 `41,410원` */
+    private fun daeguCitizenOrderList() = listOf(
+        "메뉴", "공지", "당일내역", "GPS ON",
+        "오더", "완료", "설정", "41,410원",
+        "위치", "용산시장4[78M]", "거리", "2.0",
+        "오더보기", "지원보기", "순환차량", "자동배차",
+        "거리", "출발지", "도착지", "요금",
+        "3.4", "개인", "평리4동주민센터", "대신동", "1.4K", "현금",
+        "(시)", "업소", "성주광영3", "화원", "3.8K", "현금",
+        "우선배차", "보유1개", "사용2개", "사용"
+    )
+
+    @Test
+    fun `v1_1_20 - 대구시민 오더 목록의 표 행은 잡은 콜이 아니라 떴던 콜이다`() {
+        val calls = CallScreenParser.parseAll(daeguCitizenOrderList())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+        // 오더 목록은 **아직 잡지 않은** 콜이다 — 한 건도 `잡은 콜` 로 올라가면 안 된다
+        assertTrue(
+            "오더 목록이 잡은 콜로 올라갔어요: $dump",
+            calls.none { it.status.isDriven }
+        )
+        // 1번째 행 — `1.4K` 는 1.4만원(14,000원)이지 지갑 잔액 41,410원이 아니다
+        val first = calls.firstOrNull { it.fromPlace == "평리4동주민센터" }
+        assertNotNull("평리4동주민센터 행을 읽어야 해요: $dump", first)
+        assertEquals("대신동", first!!.toPlace)
+        assertEquals("요금은 1.4만원(14,000원)이어야 해요: $dump", 14_000, first.amount)
+        assertEquals(CallStatus.DROPPED, first.status)
+        assertEquals(PaymentType.CASH, first.payment)
+        // 2번째 행 — `3.8K` 는 3.8만원(38,000원)
+        val second = calls.firstOrNull { it.fromPlace == "성주광영3" }
+        assertNotNull("성주광영3 행을 읽어야 해요: $dump", second)
+        assertEquals("화원", second!!.toPlace)
+        assertEquals("요금은 3.8만원(38,000원)이어야 해요: $dump", 38_000, second.amount)
+        assertEquals(CallStatus.DROPPED, second.status)
+        // 잔액(41,410원)은 어느 행의 요금도 아니다
+        assertTrue("지갑 잔액이 요금으로 들어갔어요: $dump", calls.none { it.amount == 41_410 })
+    }
+
+    @Test
+    fun `v1_1_20 - 대구시민 배차 확인 팝업은 확인 전이므로 떴던 콜이고 요금은 예상요금이다`() {
+        // 캡처 `53157` — 오더 목록 위에 `배차 확인` / `출발 평리4동주민센터` ↓ `도착 대신동` /
+        // `거리 : 3.4Km` / `예상요금 : 14000원` / `취소` `확인`
+        val screen = daeguCitizenOrderList() + listOf(
+            "배차 확인",
+            "출발", "평리4동주민센터",
+            "도착", "대신동",
+            "거리 : 3.4Km",
+            "예상요금 : 14000원",
+            "취소", "확인",
+            "자료 수신중..."
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+        assertEquals("팝업의 한 건만이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("평리4동주민센터", call.fromPlace)
+        assertEquals("대신동", call.toPlace)
+        // 지갑 잔액 `41,410원` 이 아니라 `예상요금 : 14000원`
+        assertEquals("요금은 예상요금 14,000원이어야 해요: $dump", 14_000, call.amount)
+        assertEquals("확인을 누르기 전 팝업은 떴던 콜이어야 해요: $dump", CallStatus.DROPPED, call.status)
+    }
+
+    @Test
+    fun `v1_1_20 - 대구사랑 배차 확인 팝업도 떴던 콜이고 요금은 예상요금이다`() {
+        // 캡처 `53158` — `배차 확 인` / `이현3` ↓ `만촌동` / `거리 : 2.9Km` / `예상요금 : 19000원` /
+        // `취소` `확인`. 대구사랑 화면의 잔액은 `68,472원`
+        val screen = listOf(
+            "대구사랑 대리운전",
+            "메뉴", "공지", "당일내역",
+            "GPS ON", "68,472원", "오더", "완료", "설정",
+            "거리", "2.0", "위치", "용산시장4[78M]",
+            "자동배차", "오더보기", "지원보기", "순환차량",
+            "거리", "출발지", "도착지", "요금",
+            "2.9", "개인", "이현3", "만촌동", "1.9K", "현금",
+            "배차 확 인",
+            "이현3",
+            "아래 화살표",
+            "만촌동",
+            "거리 :", "2.9Km",
+            "예상요금 :", "19000원",
+            "취소", "확인"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+        assertEquals("팝업의 한 건만이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("이현3", call.fromPlace)
+        assertEquals("만촌동", call.toPlace)
+        // 지갑 잔액 `68,472원` 이 아니라 `예상요금` 19,000원
+        assertEquals("요금은 예상요금 19,000원이어야 해요: $dump", 19_000, call.amount)
+        assertEquals("확인을 누르기 전 팝업은 떴던 콜이어야 해요: $dump", CallStatus.DROPPED, call.status)
+    }
+
+    @Test
+    fun `v1_1_20 - 배차 확인 팝업은 배차·운행 완료 글자가 뒤에 있어도 떴던 콜이다`() {
+        // 확인을 누르기 전 팝업이므로, 뒤 화면(또는 창)에 `배차완료`·`운행 완료` 가 보여도 올리지 않는다
+        listOf("배차완료", "운행 완료", "운행중", "배차 되었습니다").forEach { word ->
+            val screen = listOf(
+                "대구시민", "오더", "완료", "설정",
+                "거리", "출발지", "도착지", "요금",
+                word,
+                "배차 확인",
+                "출발", "평리4동주민센터", "도착", "대신동",
+                "거리 : 3.4Km", "예상요금 : 14000원", "취소", "확인"
+            )
+            val calls = CallScreenParser.parseAll(screen)
+            val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+            assertTrue("`$word` 가 있어도 팝업은 떴던 콜이어야 해요: $dump", calls.none { it.status.isDriven })
+            assertTrue("가짜 콜이에요: $dump", calls.all { it.fromPlace == "평리4동주민센터" })
+        }
+    }
+
+    @Test
+    fun `v1_1_20 - 거리 머리를 못 읽은 오더 목록도 구분 칸으로 떴던 콜임을 알아본다`() {
+        // 접근성 트리에서 `거리` 머리 칸이 빠지고 `출발지 | 도착지 | 요금` 만 남아도,
+        // 콜 종류 칸(`개인`·`업소`)이 붙은 행은 오더 목록이다 — 잡은 콜 표에는 그런 칸이 없다
+        val screen = listOf(
+            "오더", "완료", "설정", "41,410원", "자동배차", "오더보기",
+            "출발지", "도착지", "요금",
+            "3.4", "개인", "평리4동주민센터", "대신동", "1.4K", "현금"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+        assertTrue("오더 목록이 잡은 콜로 올라갔어요: $dump", calls.none { it.status.isDriven })
+        val call = calls.firstOrNull { it.fromPlace == "평리4동주민센터" }
+        assertNotNull("행을 읽어야 해요: $dump", call)
+        assertEquals("대신동", call!!.toPlace)
+        assertEquals("요금은 14,000원이어야 해요: $dump", 14_000, call.amount)
+    }
+
+    @Test
+    fun `v1_1_20 - 대구 오더상세의 취소요청·완료·대기 단추는 그대로 잡은 콜이다`() {
+        // 확인을 누른 뒤 실제로 배차된 화면은 그대로 `잡은 콜` 이어야 한다 (기존 v1.0.56 규칙)
+        listOf(
+            "대구시민" to listOf("성당동한일병원", "서변동"),
+            "대구사랑" to listOf("신천역4", "서재메가태왕아너스")
+        ).forEach { (app, route) ->
+            val screen = listOf(
+                app, "오더상세",
+                "출발", route[0],
+                "도착", route[1],
+                "금액", "26,000원",
+                "결제", "현금결제",
+                "거리", "1192 m",
+                "콜비", "5,200원",
+                "취소요청", "완 료[587초]", "대 기",
+                "닫기"
+            )
+            val calls = CallScreenParser.parseAll(screen)
+            val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+            assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+            assertEquals(route[0], calls.first().fromPlace)
+            assertEquals(route[1], calls.first().toPlace)
+            assertEquals(26_000, calls.first().amount)
+            assertEquals("배차된 화면은 잡은 콜이어야 해요: $dump", CallStatus.ASSIGNED, calls.first().status)
+        }
+    }
+
+    @Test
+    fun `v1_1_20 - 대구 표의 1점4K·3점8K 는 만원 단위 요금이다`() {
+        // `1.4K` = 1.4만원 = 14,000원 (1,400원도 4,000원도 아니다)
+        assertEquals(14_000, CallScreenParser.detectAmount(listOf("1.4K")))
+        assertEquals(38_000, CallScreenParser.detectAmount(listOf("3.8K")))
+        assertEquals(21_000, CallScreenParser.detectAmount(listOf("2.1K")))
+        assertEquals(9_000, CallScreenParser.detectAmount(listOf("0.9K")))
+        // 소수점 없는 `K` 는 그대로 천원 단위다 (콜마너 `후불31K` · `50K`)
+        assertEquals(50_000, CallScreenParser.detectAmount(listOf("50K")))
+        assertEquals(31_000, CallScreenParser.detectAmount(listOf("후불31K")))
+        assertEquals(45_000, CallScreenParser.detectAmount(listOf("4.5만원")))
+    }
 }
