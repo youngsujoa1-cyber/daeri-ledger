@@ -3852,4 +3852,137 @@ class CallScreenParserTest {
         assertEquals(31_000, CallScreenParser.detectAmount(listOf("후불31K")))
         assertEquals(45_000, CallScreenParser.detectAmount(listOf("4.5만원")))
     }
+
+    // ============================================================ v1.1.21
+    // 실기기 2026-12-16 제보 — 대구시민·대구사랑 목록이 잡은 콜로 올라가고 지갑 잔액이 요금이 되던 문제,
+    // 콜마너 `현금 0원`(후불)이 현금으로 남던 문제, `(청/후)` 지명 꼬리표·여러 줄 도착지.
+
+    /** 대구시민 `당일내역` — 머리에 지갑 잔액 `37,431원`, 아래로 시간·구간 카드가 이어진다 (캡처 `53273`) */
+    private fun daeguCitizenDailyList() = listOf(
+        "대구시민",
+        "메뉴", "공지", "당일내역", "GPS ON",
+        "37,431원",
+        "오더", "완료", "설정",
+        "오더보기", "지원보기", "순환차량", "자동배차",
+        "20:56 철곡구암 → 사월역",
+        "21:04 세번들드에르디안A → 태전동",
+        "21:06 대신태왕아너스A → 풍세면풍",
+        "21:06 동변7동우체국 → 동변동"
+    )
+
+    @Test
+    fun `v1_1_21 - 목록 머리의 지갑 잔액은 어느 콜의 요금도 아니다`() {
+        val calls = CallScreenParser.parseAll(daeguCitizenDailyList())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+        assertTrue("지갑 잔액이 요금으로 들어갔어요: $dump", calls.none { it.amount == 37_431 })
+    }
+
+    @Test
+    fun `v1_1_21 - 대구 목록 카드에 붙은 K 요금은 도착지 글자에 남지 않는다`() {
+        // 캡처 `53269` — `대구역 → 옥포이진캐스빌 2.1K` · `현충4 → 이곡사랑부담담 죽전4 1.9K`
+        val screen = listOf(
+            "대구사랑 대리운전",
+            "68,472원",
+            "대구역 → 옥포이진캐스빌 2.1K",
+            "현충4 → 이곡사랑부담담 죽전4 1.9K",
+            "남산역 → 고성동"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}" }
+        val first = calls.firstOrNull { it.fromPlace == "대구역" }
+        assertNotNull("대구역 콜을 읽어야 해요: $dump", first)
+        assertEquals("도착지에 요금 글자가 붙었어요: $dump", "옥포이진캐스빌", first!!.toPlace)
+        assertEquals("요금은 2.1K(21,000원)여야 해요: $dump", 21_000, first.amount)
+        // 지갑 잔액 68,472원은 요금이 아니다
+        assertTrue("지갑 잔액이 요금으로 들어갔어요: $dump", calls.none { it.amount == 68_472 })
+    }
+
+    @Test
+    fun `v1_1_21 - 콜마너 현금 0원은 후불요금 칸이 없어도 후불이다`() {
+        // `현금` 이름표와 `0원` 이 다른 줄로 와도 후불이다 (사용자: `"후불인데현금잡힘"`)
+        listOf(
+            listOf("현금 0원"),
+            listOf("현금 : 0원"),
+            listOf("현금: 0원"),
+            listOf("현금", "0원"),
+            listOf("현금", "0"),
+            listOf("현금", "TextView", "0원")
+        ).forEach { lines ->
+            assertEquals(
+                "`${lines.joinToString(" / ")}` 은 후불이어야 해요",
+                PaymentType.CARD,
+                CallScreenParser.detectPayment(lines)
+            )
+        }
+        // 현금 0원과 함께 다른 현금 줄이 있어도 후불이 이긴다
+        assertEquals(
+            PaymentType.CARD,
+            CallScreenParser.detectPayment(listOf("현금", "0원", "미수금", "0원"))
+        )
+    }
+
+    @Test
+    fun `v1_1_21 - 후불(카드·법인수송전용) 표시는 후불이다`() {
+        listOf(
+            "후불(카드/법인수송전용)",
+            "후불(카드/법인 수송전용)",
+            "(청/후)",
+            "후불요금 : 35,000원",
+            "합계 : 35,000원 후불요금 : 35,000원"
+        ).forEach { line ->
+            assertEquals("`$line` 은 후불이어야 해요", PaymentType.CARD, CallScreenParser.detectPayment(listOf(line)))
+        }
+    }
+
+    @Test
+    fun `v1_1_21 - 콜마너 상세의 청후 꼬리표와 여러 줄 도착지를 지명으로 읽는다`() {
+        // 캡처 `53273` 01:13 — 출발지 `(청/후)경기 성남시 분당구 삼평동 …`,
+        // 도착지 `서울 강남구` / `A동` / `도곡동.대림아크로빌`, `현금 0원`, `후불요금 : 35,000원`
+        val screen = listOf(
+            "콜마너",
+            "지사명", "청방(청방)",
+            "고객명", "김윤진/대표",
+            "출발지", "(청/후)경기 성남시 분당구 삼평동 740 ㅇ청방빌딩", "분당삼평동.H스퀘어N동",
+            "도착지", "서울 강남구", "A동", "도곡동.대림아크로빌",
+            "출도", "경로거리 : 11.3km", "(예상소요시간 : 11분)",
+            "요금", "35,000원 (수익금:25,285원)",
+            "현금", "0원",
+            "입금합계", "합계 : 35,000원", "후불요금 : 35,000원",
+            "고객위치", "출도경로", "길안내", "서명", "운행시작"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        assertEquals("한 건이어야 해요: ${calls.map { it.routeLabel }}", 1, calls.size)
+        val call = calls.first()
+        assertEquals("경기 성남시 분당구 삼평동 740 ㅇ청방빌딩", call.fromPlace)
+        assertEquals("A동 이 아니라 동 이름이 있는 줄을 도착지로 써야 해요", "도곡동.대림아크로빌", call.toPlace)
+        assertEquals(35_000, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+        assertTrue("후불 표시를 읽었어야 해요", call.paymentKnown)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+        // 장부에는 동 이름으로 짧게 들어간다 — 목록에서 먼저 읽은 `삼평동 → 도곡동` 과 같은 곳
+        assertEquals("삼평동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("도곡동", PlaceNormalizer.shortArea(call.toPlace))
+    }
+
+    @Test
+    fun `v1_1_21 - 잡은 콜 글자가 있는 화면만 배차로 인정한다`() {
+        val accepted = listOf(
+            "대구시민", "오더상세", "출발", "성당동한일병원", "도착", "서변동",
+            "금액", "26,000원", "취소요청", "완 료[587초]", "대 기"
+        )
+        assertTrue("오더상세는 잡은 콜이에요", CallScreenParser.hasExplicitDispatchMark(accepted))
+        listOf("운행중", "운행 중", "배차완료", "접수내역확인", "고객에게전화", "완료보고").forEach { word ->
+            assertTrue("`$word` 는 잡은 콜 표시예요", CallScreenParser.hasExplicitDispatchMark(listOf("대구시민", word)))
+        }
+        // 목록·팝업 화면의 글자는 잡은 콜 표시가 아니다
+        listOf(
+            listOf("대구시민", "오더", "완료", "설정", "거리", "출발지", "도착지", "요금"),
+            listOf("배차 확인", "출발", "평리4동주민센터", "도착", "대신동", "예상요금 : 14000원", "취소", "확인"),
+            listOf("대구역 → 옥포이진캐스빌 2.1K")
+        ).forEach { lines ->
+            assertFalse("목록 화면은 잡은 콜이 아니에요: ${lines.joinToString()}", CallScreenParser.hasExplicitDispatchMark(lines))
+        }
+        // 파서도 그 판정을 카드에 실어 준다
+        assertTrue(CallScreenParser.parseAll(accepted).first().dispatchMarked)
+    }
 }

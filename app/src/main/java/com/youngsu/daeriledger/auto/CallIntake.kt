@@ -133,7 +133,7 @@ class CallIntake(
 
     /** 카드 하나를 떴던 콜 목록·장부로 잇는다 */
     private fun handleOne(
-        parsed: ParsedCall,
+        parsedIn: ParsedCall,
         packageName: String,
         programId: String,
         label: String,
@@ -141,6 +141,17 @@ class CallIntake(
         /** 이 화면을 읽은 순간의 마지막 알려진 내 위치 — 떴던 콜 거리의 기준점 (v1.1.19) */
         fix: Pair<Double, Double>? = null
     ): CardResult? {
+        // **대구시민·대구사랑은 잡은 콜 글자가 있을 때만 배차로 본다** (v1.1.21).
+        //  이 두 앱은 `오더` 목록·`당일내역` 목록을 콜 카드처럼 그려서 목록 줄이 `잡은 콜`로 올라가고
+        //  장부에 자동 입력됐다 (사용자: `"안잡혔는데잡힌다네 대구프로그램"`,
+        //  `"확인누르고가야잡히는거로하면좋을듯"`). 목록 줄의 구간·금액은 그대로 `떴던 콜`로 남긴다.
+        val parsed = if (parsedIn.status.isDriven && programId in STRICT_DISPATCH_PROGRAMS &&
+            !parsedIn.dispatchMarked
+        ) {
+            parsedIn.copy(status = CallStatus.DROPPED)
+        } else {
+            parsedIn
+        }
         val duplicate = store.findRecentDuplicate(
             programId = programId,
             fromPlace = parsed.fromPlace,
@@ -652,6 +663,15 @@ class CallIntake(
          * 장부에 바로 들어오는 길에서도 같은 콜이 두 번 적히지 않게 한 번 더 본다.
          */
         const val SAME_MOMENT_WINDOW_MS = 2 * 60_000L
+
+        /**
+         * **잡은 콜 글자가 있어야만 배차로 인정하는 프로그램** (v1.1.21) — 대구시민·대구사랑.
+         *
+         * 이 앱들의 `오더` 목록과 `당일내역` 목록은 콜 카드처럼 그려져 목록 줄이 `잡은 콜`로 올라갔다.
+         * 사용자는 `확인`을 누르고 실제로 배차된 화면(`취소요청`+`완 료[초]`/`대 기`, `운행중`, `배차완료`)에서만
+         * 잡은 것으로 보기를 두 번 요구했다 (2026-12-15 — `"확인누르고가야잡히는거로하면좋을듯"`).
+         */
+        val STRICT_DISPATCH_PROGRAMS = setOf("daegucitizen", "daegusarang")
 
         /** 목록에서 쓸 상태 이름 */
         fun statusLabel(status: CallStatus): String = status.label

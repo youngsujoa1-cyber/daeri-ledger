@@ -26,6 +26,15 @@ data class ParsedCall(
     val paymentKnown: Boolean = false,
     val status: CallStatus = CallStatus.UNKNOWN,
     /**
+     * **이 카드에도 `잡은 콜` 임을 밝히는 글자가 있었는지** (v1.1.21).
+     *
+     * `취소요청`(+`완 료[초]`·`대 기`), `운행중`, `배차완료`, `접수내역확인`, `고객에게전화`·`완료보고`
+     * 같은 **배차 뒤 화면에만 나오는 글자**다 ([hasExplicitDispatchMark]).
+     * 대구시민·대구사랑처럼 `오더` 목록·내역 목록이 배차 화면과 비슷하게 그려지는 앱은
+     * 이 표시가 있을 때만 `잡은 콜`로 본다 — [CallIntake] 가 프로그램별로 가른다.
+     */
+    val dispatchMarked: Boolean = false,
+    /**
      * 이 카드의 **잘리기 전 원문**에 경유 콜 표시(`경)`)가 있었는지 (v1.0.70).
      *
      * [snippet] 은 300자에서 잘리므로, 화면 아래쪽에 붙은 `경)` 배지가 잘려 나가면
@@ -299,6 +308,35 @@ object CallScreenParser {
         }
         return cancelRequest && other
     }
+
+    /**
+     * **배차가 끝난 화면에만 나오는 글자** (v1.1.21) — 대구시민·대구사랑 게이트.
+     *
+     * 사용자 제보(2026-12-16 01:50·02:27·02:31): `대구시민`·`대구사랑` 은 `오더` 목록과 `당일내역` 목록을
+     * 카드처럼 그려서, 목록 줄이 `잡은 콜`로 올라가 장부에 자동 입력됐다 (`대구역 → 옥포이진캐스빌 2.1K`).
+     * 사용자는 두 번 지시했다 — `"확인누르고가야잡히는거로하면좋을듯"` · `"이건대구사랑 이거도 누른다음에사게"`.
+     *
+     * 그래서 이 앱들은 아래 글자가 화면에 있을 때만 `잡은 콜`로 인정한다.
+     * - `취소요청` (+ `완 료[587초]`·`대 기`) — 이미 배차된 `오더상세` (v1.0.56)
+     * - `운행중`·`운행 중`·`배차완료` — 배차가 확정된 상태
+     * - `접수내역확인`·`고객에게전화`·`완료보고` — 대구세종(`세종연합`)의 접수 상세 (v1.0.57)
+     *
+     * `배차`·`완료` 탭 이름나 `배차 확인` 팝업의 글자는 여기에 넣지 않는다 — 아직 잡지 않은 화면이다.
+     */
+    fun hasExplicitDispatchMark(texts: List<String>): Boolean {
+        if (isAcceptedDetail(texts)) return true
+        if (isSejongDetail(texts)) return true
+        return texts.any { raw ->
+            val text = compact(raw)
+            if (text.isEmpty()) return@any false
+            EXPLICIT_DISPATCH_MARKS.any { text.contains(it.replace(" ", "")) }
+        }
+    }
+
+    /** 배차 뒤 화면에만 나오는 글자 — 띄어쓰기를 뺀 줄과 견준다 (v1.1.21) */
+    private val EXPLICIT_DISPATCH_MARKS = listOf(
+        "취소요청", "운행중", "배차완료", "접수내역확인", "고객에게전화", "완료보고"
+    )
 
     /**
      * **`오더` 목록 화면에만 있는 글자** (v1.0.38 — 실기기 `오더`/`배차` 화면 비교).
@@ -807,6 +845,12 @@ object CallScreenParser {
 
         // 금액 줄은 **가장 가까운 카드**의 것으로 본다 (여러 카드가 한 화면에 있어도 요금이 섞이지 않게)
         val owners = ownersOf(lines.size, drafts)
+        // 목록 화면(`drafts.size > 1`)의 **첫 카드보다 위쪽에 홀로 앉은 금액 줄**은 카드가 아니고 화면 머리다 —
+        // 거기 앉은 잔액·합계(`37,431원`·`68,472원`)는 요금이 아니다 (v1.1.21).
+        //  목록 중간의 표 칸(`40ⓚ국/후불/21:00/분당구미동…`)은 다른 카드의 칸이므로 그대로 둔다
+        //  — 금액만 적힌 줄([MONEY_ONLY])만 머리로 본다
+        val firstCardAt = drafts.minOf { it.start }
+        val headerLimit = if (drafts.size > 1) firstCardAt else 0
 
         val out = ArrayList<ParsedCall>(drafts.size)
         drafts.take(MAX_CARDS).forEach { draft ->
@@ -821,9 +865,9 @@ object CallScreenParser {
                 draft.tableAmount
             } else if (draft.dispatchPopup) {
                 popupFareAmount(lines, dispatchConfirmHeaderAt(lines)).takeIf { it > 0 }
-                    ?: chooseAmount(lines, draft, owners)
+                    ?: chooseAmount(lines, draft, owners, headerLimit)
             } else {
-                chooseAmount(lines, draft, owners)
+                chooseAmount(lines, draft, owners, headerLimit)
             }
             val hasClue = window.any { clean(it) in ALL_LABELS } ||
                 window.any { clean(it) in ACCEPT_WORDS } ||
@@ -893,6 +937,8 @@ object CallScreenParser {
                     payment = paymentRead.type,
                     paymentKnown = paymentRead.marked,
                     status = finalStatus,
+                    // 대구시민·대구사랑처럼 목록과 배차 화면이 비슷한 앱은 **잡은 콜 글자**가 있을 때만 배차로 본다 (v1.1.21)
+                    dispatchMarked = hasExplicitDispatchMark(statusText),
                     // `snippet`(300자)으로 잘리기 전 **카드 원문 전체**에서 경유 배지를 미리 판정한다 (v1.0.70)
                     hasViaBadge = PlaceNormalizer.hasViaBadge(from) ||
                         PlaceNormalizer.hasViaBadge(to) ||
@@ -942,6 +988,8 @@ object CallScreenParser {
             payment = payment,
             paymentKnown = paymentRead.marked || payment != paymentRead.type,
             status = if (fields.kind == LogiDetailKind.COMPLETE) CallStatus.COMPLETED else CallStatus.ASSIGNED,
+            // `상세배차정보`·`상세완료정보` 자체가 **배차된 콜**의 화면이다 — 잡은 콜 글자가 따로 필요없다 (v1.1.21)
+            dispatchMarked = true,
             // 경유콜 배지(`경)석촌동[노랑통닭]`)는 cleanPlace 가 떼어 내므로 **원문**에서 먼저 판정한다 (v1.1.15)
             hasViaBadge = PlaceNormalizer.hasViaBadge(fields.fromPlace) ||
                 PlaceNormalizer.hasViaBadge(fields.toPlace),
@@ -1440,14 +1488,27 @@ object CallScreenParser {
         return index > 0 && (isPromoLine(lines[index - 1]) || isBannerLine(lines[index - 1]))
     }
 
-    /** 이 카드의 금액 — 가장 가까운 카드로 배정된 줄에서 표기가 가장 확실한 것 */
-    private fun chooseAmount(lines: List<String>, draft: Draft, owners: IntArray): Int {
+    /**
+     * 이 카드의 금액 — 가장 가까운 카드로 배정된 줄에서 표기가 가장 확실한 것
+     *
+     * @param skipBefore 이 줄 번호보다 위에 있는 금액은 이 화면의 **머리 숫자**(잔액·합계)라 요금으로 쓰지 않는다.
+     *   목록 화면(`drafts.size > 1`)의 머리에는 대구 앱의 **지갑 잔액**(`37,431원`·`68,472원`)이 앉아 있고,
+     *   그것이 첫 카드의 요금으로 새어 둘어갔다 (v1.1.21).
+     */
+    private fun chooseAmount(
+        lines: List<String>,
+        draft: Draft,
+        owners: IntArray,
+        skipBefore: Int = 0
+    ): Int {
         var nearScore = -1
         var nearValue = 0
         var farScore = -1
         var farValue = 0
         lines.forEachIndexed { i, line ->
             if (owners.getOrElse(i) { -1 } != draft.start) return@forEachIndexed
+            // 목록 머리의 잔액·합계 — 금액만 적힌 줄이면 이 콜의 요금이 아니다 (v1.1.21)
+            if (i < skipBefore && MONEY_ONLY.matches(clean(line))) return@forEachIndexed
             if (isMoneySummary(lines, i)) return@forEachIndexed
             // 이벤트·프로모션 배너의 상금은 이 콜의 요금이 아니다 (v1.0.72)
             //  — `3콜 타주실 거죠 → 4콜은 더 좋아요` 옆의 `60,000원`
@@ -2378,14 +2439,54 @@ object CallScreenParser {
     /** 이름표 다음에 나오는 첫 번째 `장소 같은` 글자 — 최대 3줄까지 내려다본다 */
     private fun nextValue(lines: List<String>, labelIndex: Int): String? {
         var looked = 0
+        var first: String? = null
         for (j in labelIndex + 1 until lines.size) {
-            if (looked++ >= 3) return null
+            if (looked++ >= 3) break
             val candidate = cleanPlace(lines[j])
-            if (candidate in ALL_LABELS) return null
-            if (isPlaceLike(candidate)) return candidate
+            if (candidate in ALL_LABELS) return first
+            if (!isPlaceLike(candidate)) continue
+            if (first == null) {
+                first = candidate
+                // `도착지` 칸이 `서울 강남구` / `A동` / `도곡동.대림아크로빌` 처럼 여러 줄로 나뉘면
+                //  첫 줄만으로는 동 이름을 잃는다 — 더 구체적인 줄을 찾는다 (v1.1.21)
+                if (!isBareAdminArea(candidate)) return candidate
+                continue
+            }
+            if (hasTownName(candidate)) return candidate
         }
-        return null
+        return first
     }
+
+    /**
+     * **시·도·구·군까지만 적힌 줄** — `서울 강남구` · `경기 성남시` (v1.1.21).
+     *
+     * 콜마너 상세의 `도착지` 칸은 주소를 여러 줄로 그린다 (`서울 강남구` / `A동` / `도곡동.대림아크로빌`).
+     * 첫 줄만 첫 장소로 쓰면 `도곡동`을 잃어, 목록에서 먼저 읽은 `삼평동 → 도곡동 35,000원` 과
+     * 견주지 못해 같은 콜이 한 건 더 들어간다.
+     */
+    private fun isBareAdminArea(text: String): Boolean {
+        val value = text.trim()
+        if (value.isEmpty() || hasTownName(value)) return false
+        // 도로명 주소(`성남시 분당구 판교로`)는 건물을 가리킬 만큼 구체적이다
+        if (value.contains('로') || value.contains('길')) return false
+        val tokens = value.split(' ').filter { it.isNotEmpty() }
+        if (tokens.size > 3 || tokens.any { it.length > 6 }) return false
+        val last = tokens.last()
+        if (ADMIN_UNIT_END.none { last.length > it.length && last.endsWith(it) }) return false
+        // 앞 칸은 시·도·구·군으로 끝나거나 짧은 도 이름(`서울`·`경기`)이다
+        return tokens.dropLast(1).all { tok ->
+            ADMIN_UNIT_END.any { tok.length > it.length && tok.endsWith(it) } || tok.length <= 3
+        }
+    }
+
+    /** 행정구역 꼬리 — `성남시`·`경기도`·`강남구`·`양평군` */
+    private val ADMIN_UNIT_END = listOf("시", "도", "구", "군")
+
+    /** 동·읍·면·리 이름이 들어 있는 줄인지 — `도곡동.대림아크로빌` ○ , `A동` ✗ (v1.1.21) */
+    private fun hasTownName(text: String): Boolean = TOWN_NAME.containsMatchIn(text)
+
+    /** 한글 두 글자 이상 + 동·읍·면·리 (영문·숫자로 시작하는 `A동` 은 지명이 아니다) */
+    private val TOWN_NAME = Regex("""[가-힣]{2}(?:동|읍|면|리)(?![가-힣])""")
 
     /**
      * 화살표도 이름표도 없는 카드 — **장소처럼 보이는 두 줄이 붙어 있고** 곁에 요금이 있으면 구간으로 본다.
@@ -2570,7 +2671,10 @@ object CallScreenParser {
         "보유 포인트", "보유포인트", "내 포인트", "내포인트", "포인트 잔액", "포인트잔액",
         "출금가능", "출금 가능", "사용가능", "사용 가능",
         // v1.0.57 — 대구세종(`세종연합`) 머리의 코인 잔액 (`코인: 138,250원`) 은 요금이 아니다
-        "코인"
+        "코인",
+        // v1.1.21 — 대구 앱 머리의 지갑·정산 숫자 (`잔여액`·`보관금`·`당일`·`누계`).
+        //  실기기 2026-12-16: `대구시민` 화면의 잔액 `37,431원` 이 콜 목록의 모든 콜 요금으로 들어갔다.
+        "잔여액", "보관금", "예수금", "선수금", "입금액", "출금액", "정산액", "누계", "당일 수입", "당일수입"
     )
 
     /**
@@ -2709,9 +2813,16 @@ object CallScreenParser {
     private fun hasMoneyWord(line: String): Boolean {
         val lower = line.lowercase()
         // `실수익 16,800P` 는 이 콜의 요금이다 (티맵 대리) — 지갑 숫자(총수입·순수익)와 구분한다 (v1.0.38)
+        // v1.1.21 — 괄호 안 `(수익금:25,285원)` 도 같은 이치다. 콜마너 상세의 요금 칸은
+        //  `35,000원 (수익금:25,285원)` 처럼 **화면 금액 + 괄호 안 수수료 차감액**을 한 줄에 적는다.
+        //  괄호 안 숫자까지 지갑 숫자로 보면 이 줄을 통째로 버려 요금을 못 읽는다 (캡처 `53273`).
         val cleaned = lower.replace("실수익", " ")
+            .replace(NET_IN_PAREN, " ")
         return MONEY_WORDS.any { cleaned.contains(it) }
     }
+
+    /** 요금 칸에 함께 적히는 **괄호 안 수익금** — `(수익금:25,285원)` · `(예상 수익금:27,671원)` (v1.1.21) */
+    private val NET_IN_PAREN = Regex("""\((?:예상\s*)?(?:수익금|수익)\s*[:：]?\s*[\d,]+\s*원?\)""")
 
     /** 요금 이름표가 줄 앞에 있는지 — `요금 25,000원 (예상 수익금:19,764원)` */
     private val FARE_LINE = Regex("""(?:예상\s*)?요금|금액|현금""")
@@ -2991,13 +3102,17 @@ object CallScreenParser {
         }
         return PaymentRead(
             type = when {
+                // **`현금 0원` 은 언제나 후불이다 (v1.1.21 — 사용자 재확인).**
+                //  콜마너 상세는 `현금` 칸에 **손님에게 현금으로 받는 금액**을 적는다 — `현금 0원` 이면
+                //  현금으로 받는 돈이 없으니 후불(CARD)이다. `예상 후불요금` 칸이 안 읽혀도, 같은 화면에
+                //  다른 `현금 …원` 줄이 있어도 이 규칙이 이긴다 (사용자: `"후불인데현금잡힘"`,
+                //  `"현금 0원은 무조건 후불"`).
+                zeroCash -> PaymentType.CARD
                 // 현금 칸에 0원보다 큰 금액이 적혀 있으면 현금이다 — `예상 후불요금` 이 함께 있어도 현금이 이긴다
                 cashPaid -> PaymentType.CASH
                 // `예상 후불요금 : 35,000원` 이 0원보다 크게 적힌 화면은 **후불**이다 (v1.0.69)
                 //  콜마너 상세의 현금 칸 금액을 못 읽었거나 0원으로 읽혀도, 결제 방식을 못박은 이 칸이 이긴다
                 futureFare -> PaymentType.CARD
-                // 현금 칸이 `0원` — 손님에게 현금을 받지 않았으니 후불이다
-                zeroCash -> PaymentType.CARD
                 // **`현금` 이름표만 있고 금액을 못 읽은 줄과 다른 위치**에 `후불`·`카드`·`법인` 표시가 있으면
                 // 그 명시적 표시가 이긴다 (v1.0.70). 같은 줄에 붙은 `카/ 현금` 처럼 결제 칸이 한 칸이면
                 // 지금까지처럼 현금이 이긴다 (`카/ 현금` · `카) 계좌`).
@@ -3142,6 +3257,8 @@ object CallScreenParser {
         value = stripLeadSymbols(value)
         // 요금·거리·시간 꼬리표 제거
         value = value.replace(Regex("""\s*(약\s*)?\d+(\.\d+)?\s*(km|m|분)\s*$"""), "").trim()
+        // 지명 뒤에 붙은 **요금 칸**을 뗀다 (v1.1.21 — 대구 `대구역 → 옥포이진살성 2.1K`)
+        value = TRAILING_FARE.replace(value, "").trim()
         value = value.replace(Regex("""\s*\([^)]*\)\s*$"""), "").trim()
         // 잘려서 닫히지 않은 괄호 꼬리 (v1.0.57) — 대구세종 `월촌역(상인` → `월촌역`
         value = value.replace(Regex("""\s*\([^)]*$"""), "").trim()
@@ -3169,6 +3286,18 @@ object CallScreenParser {
 
     /** `[2:53]` · `(2:53)` · `[12:7]` — 표 칸 앞에 붙는 시각 배지 (v1.0.42) */
     private val BRACKET_TIME_TAG = Regex("""^\s*[\[\(（]\s*\d{1,2}\s*:\s*\d{1,2}\s*[\]\)）]\s*""")
+
+    /**
+     * **지명 뒤에 붙은 요금 칸** — `옥포이진살성 2.1K` · `사월역 19,000원` (v1.1.21).
+     *
+     * 대구시민·대구사랑 `오더` 목록은 행을 `대구역 → 옥포이진살성 2.1K` 처럼 **한 줄에 요금까지** 그린다.
+     * 그대로 두면 도착지가 `옥포이진살성 2.1K` 라는 다른 곳이 되어, 같은 콜이 다른 화면에서 다시 잡힐 때
+     * 견줄 수 없고 장부 카드에도 요금 글자가 섞인다. 숫자+단위(`K`·`원`·`만원`)만 떼고,
+     * `정자동 96-1`·`강남역 2번출구` 같은 번지·출구 번호는 건드리지 않는다.
+     */
+    private val TRAILING_FARE = Regex(
+        """\s+\d{1,3}(?:[.,]\d{1,2})?\s*(?:[kK]|[ⓚⓀ]|만\s*원|원)\s*$"""
+    )
 
     /**
      * 장소 앞에 붙는 콜 종류·시각 **괄호 태그** (v1.0.48).

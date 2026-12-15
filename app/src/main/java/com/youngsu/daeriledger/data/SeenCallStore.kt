@@ -131,6 +131,17 @@ class SeenCallStore(context: Context) {
         const val VIA_CALL_WINDOW_MS = 5 * 60_000L
 
         /**
+         * **경유 표시 없이 도착지만 다르게 읽힌 같은 콜**을 한 건으로 묶는 시간 창 (5분, v1.1.21).
+         *
+         * 실기기 제보(2026-12-16 01:21·01:22, 티맵): `청담동 → 기안동 65,000원` 과
+         * `청담동 → 갈현동 65,000원` 이 1분 사이에 두 건으로 장부에 들어갔다. 실제로는
+         * `청담동 → (갈현동 경유) → 기안동` 한 건이었다. [findSameOriginFareTwin] 이 이 창 안에서
+         * 같은 프로그램·같은 출발지·같은 금액의 다른 도착지를 경유지로 합친다.
+         * 목록에서 스쳐간 `떴던 콜` 끼리는 묶지 않는다 — 진짜 다른 콜이 사라질 수 있다.
+         */
+        const val WAYPOINT_SPLIT_WINDOW_MS = 5 * 60_000L
+
+        /**
          * **앞서 저장된 구간이 콜 조건·옵션 낱말이었을 때** 한 줄로 묶는 시간 창 (5분, v1.1.6).
          *
          * 실기기 제보(2026-12-13 16:45·16:46 `52727`, 로지): 배차 상세의 조건 칩이
@@ -417,6 +428,13 @@ class SeenCallStore(context: Context) {
         //   `석촌동 → 성곡동` 처럼 같은 콜이 다른 구간으로 또 들어오는 것을 한 줄로 합친다
         findViaRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now, newRaw, newViaBadge)
             ?.let { return it }
+        // 0-0. **경유 표시 없이 도착지만 다른 같은 콜** (v1.1.21 — 티맵 `청담동 → 갈현경유 기안동`).
+        //   경유 표시(`경)`)를 그리지 않는 앱은 `청담동 → 기안동` 과 `청담동 → 갈현동` 이 1분 차이로
+        //   따로 읽혀 65,000원이 두 건으로 들어갔다 (사용자: `"청담에서 갈현경유 기안동인데
+        //   이렇게로잡힘"`). 한쪽을 경유지로 붙여 한 건으로 만든다.
+        if (newStatus.isDriven) {
+            findSameOriginFareTwin(programId, fromPlace, toPlace, amount, now)?.let { return it }
+        }
         // 0-1. **앞서 저장된 구간이 콜 조건 낱말이었다** (v1.1.6) — 이번에 제대로 읽힌 구간으로 그 줄을 고친다
         if (newStatus.isDriven) {
             findSuspectRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now)?.let { return it }
@@ -1016,6 +1034,60 @@ class SeenCallStore(context: Context) {
         if (call.amount == 0) return true
         if (call.status != CallStatus.DROPPED) return false
         return call.amount != amount || newStatus.isDriven
+    }
+
+    /**
+     * **경유 표시 없이 도착지만 다르게 읽힌 같은 콜** — 한쪽 도착지를 경유지로 붙인다 (v1.1.21).
+     *
+     * 실기기 제보(2026-12-16 01:21·01:22, 티맵): `청담동 → 기안동 65,000원` 과
+     * `청담동 → 갈현동 65,000원` 이 1분 차이로 두 건 들어갔다. 실제로는 **갈현동을 경유해 기안동으로**
+     * 가는 한 건의 콜이었다 (사용자: `"청담에서 갈현경유 기안동인데 이렇게로잡힘"`).
+     * 티맵은 경유지를 도착지 칸에 번갈아 그려 `경)` 배지도 없다 — [findViaRouteTwin] 의 조건
+     * (한쪽에라도 경유 표시)을 채우지 못해 두 건으로 남았다.
+     *
+     * 합치는 조건 ([WAYPOINT_SPLIT_WINDOW_MS] 5분 안):
+     * - 같은 프로그램 · **같은 금액**(0원보다 큼) · **같은 곳에서 출발** ([PlaceNormalizer.samePlace])
+     * - 도착지가 다르다
+     * - **양쪽 다 잡은 콜**이다 (`ACCEPTED`·`COMPLETED`) — 목록에서 스쳐간 떴던 콜끼리는 묶지 않는다.
+     *   두 콜이 모두 배차된 상태에서 출발지·요금이 같은데 5분 안에 도착지만 달라졌다면,
+     *   같은 콜을 경유지·최종 도착지로 번갈아 그린 화면이다.
+     *
+     * 합친 결과는 **먼저 읽힌 줄의 도착지를 최종 도착지로 두고 새 도착지를 경유지로** 넣는다 —
+     * 이미 장부에 들어간 기록의 도착지를 바꾸지 않으면서 두 곳을 모두 남기는 쪽이 안전하다
+     * (`청담동 → 갈현동 → 기안동` 또는 읽힌 순서에 따라 `청담동 → 기안동 → 갈현동`).
+     * 5분이 지난 뒤에 들어온 다른 도착지는 새 콜이다 — 따로 배차받은 운행을 지우지 않는다.
+     */
+    private fun findSameOriginFareTwin(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0) return null
+        if (fromPlace.isBlank() || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - WAYPOINT_SPLIT_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
+                if (PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                // 이미 경유지가 붙은 줄은 건드리지 않는다 — 합병을 두 번 해 경로가 틀어지지 않게
+                if (call.viaPlace.isNotBlank()) continue
+                if (PlaceNormalizer.samePlace(call.fromPlace, toPlace)) continue
+                return call.copy(
+                    fromPlace = call.fromPlace,
+                    viaPlace = toPlace,
+                    toPlace = call.toPlace
+                )
+            }
+        }
+        return null
     }
 
     /**

@@ -971,7 +971,56 @@ class SeenCallStoreTest {
     }
 
     @Test
+    fun `v1_1_21 - 경유 표시가 없어도 같은 출발지·같은 요금이면 5분 안의 다른 도착지를 경유지로 합친다`() {
+        // 실기기 2026-12-16 01:21·01:22 티맵 — `청담동 → 기안동 65,000원` · `청담동 → 갈현동 65,000원`
+        // 이 1분 사이에 두 건으로 장부에 들어갔다. 실제로는 `청담동 → (갈현동 경유) → 기안동` 한 건이었다
+        // (사용자: `"청담에서 갈현경유 기안동인데 이렇게로잡힘"`).
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(t, from = "청담동", to = "기안동", amount = 65_000, status = CallStatus.ASSIGNED, program = "tmap")
+        )
+        val twin = store.findRecentDuplicate(
+            "tmap", "청담동", "갈현동", 65_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("경유지로 읽힌 같은 콜을 새 콜로 받았어요", twin)
+        assertEquals(id, twin!!.id)
+        assertEquals("기안동", twin.toPlace)
+        assertEquals("갈현동", twin.viaPlace)
+    }
+
+    @Test
+    fun `v1_1_21 - 경유 합치기는 5분이 지나거나 요금이 다르면 하지 않는다`() {
+        val t = 1_767_000_000_000L
+        store.insert(
+            call(t, from = "청담동", to = "기안동", amount = 65_000, status = CallStatus.ASSIGNED, program = "tmap")
+        )
+        // 6분 뒤 다른 도착지 — 다른 운행이다
+        assertNull(
+            "5분이 지났는데 합쳤어요",
+            store.findRecentDuplicate(
+                "tmap", "청담동", "갈현동", 65_000, t + 6 * 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+        // 1분 뒤라도 요금이 다르면 다른 콜이다
+        assertNull(
+            "요금이 다른데 합쳤어요",
+            store.findRecentDuplicate(
+                "tmap", "청담동", "갈현동", 55_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+        // 출발지가 다르면 다른 콜이다
+        assertNull(
+            "출발지가 다른데 합쳤어요",
+            store.findRecentDuplicate(
+                "tmap", "삼성동", "갈현동", 65_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
     fun `v1_0_70 - 경유 표시가 어느 쪽에도 없으면 잘린 원문만으로는 합치지 않는다`() {
+        // v1.1.21 — 5분 안의 같은 출발지·같은 요금은 이제 경유지로 합친다([findSameOriginFareTwin]).
+        // 이 테스트는 그 바깥(5분을 넘긴 같은 출발지·같은 요금)에서 합치지 않는 것을 고정한다.
         val t = 1_767_000_000_000L
         store.insert(
             call(t, from = "석촌동", to = "성곡동", amount = 65_000, status = CallStatus.ASSIGNED, program = "roji")
@@ -980,7 +1029,7 @@ class SeenCallStoreTest {
         assertNull(
             "경유콜이 아닌 두 콜을 합쳤어요",
             store.findRecentDuplicate(
-                "roji", "석촌동", "안산원시동", 65_000, t + 60_000L, newStatus = CallStatus.ASSIGNED
+                "roji", "석촌동", "안산원시동", 65_000, t + 6 * 60_000L, newStatus = CallStatus.ASSIGNED
             )
         )
     }

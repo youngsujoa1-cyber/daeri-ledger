@@ -76,8 +76,11 @@ android {
         // 대리장부 v1.1.19 — 떴던 콜 거리 표시(내 위치 450m)·떴던 콜 보관 100건·화면 읽기 간격 0.08초 (2026-12-15)
         // 대리장부 v1.1.20 — 대구시민·대구사랑: `오더` 목록 표(`거리 | 출발지 | 도착지 | 요금`) 행이 잡은 콜로
         //  올라가고 요금이 지갑 잔액으로 들어가던 문제 · `배차 확인` 팝업은 `확인` 전이면 떴던 콜 · `1.4K`=14,000원 (2026-12-15)
-        versionCode = 61
-        versionName = "1.1.20"
+        // 대리장부 v1.1.21 — 대구시민·대구사랑은 **잡은 콜 글자**(`취소요청`·`운행중`·`배차완료`)가 있을 때만 배차로 인정 · 목록 머리의
+        //  지갑 잔액(`37,431원`)을 요금으로 쓰지 않음 · 콜마너 `현금 0원`은 언제나 후불 · `(청/후)` 지명 꼬리표 · 도착지 여러 줄 주소
+        //  · 티맵 경유콜(`청담동 → 갈현동 → 기안동`) 두 건 분리 · Google Play 인앱 업데이트 (2026-12-16)
+        versionCode = 62
+        versionName = "1.1.21"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
@@ -203,6 +206,8 @@ dependencies {
     implementation(libs.play.services.ads)
     implementation(libs.guava)
     implementation(libs.play.review.ktx)
+    // 플레이 스토어 인앱 업데이트 (v1.1.21)
+    implementation(libs.play.app.update.ktx)
     implementation(libs.kakao.share)
 
     testImplementation(libs.junit)

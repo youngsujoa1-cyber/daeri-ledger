@@ -2326,4 +2326,110 @@ class CallIntakeTest {
         assertNull(result.call.atLng)
         assertNotNull("콜은 남아야 해요", store.byId(result.call.id))
     }
+
+    // ============================================================ v1.1.21
+    // 실기기 2026-12-16 — 대구시민·대구사랑 목록이 자동 입력됐고, 콜마너 후불이 현금으로 남았고,
+    // 티맵 경유콜이 두 건으로 갈라졌다.
+
+    private val daegucitizen = "ddriver.qtec.com.ddiver"
+    private val daegusarang = "ddriver.qtec.com.dsarang"
+    private val tmap = "com.tmapmobility.drive.driver"
+
+    /** 대구시민 `당일내역` 목록 — 머리 잔액 `37,431원`, 아래로 이미 끝난 운행 카드가 이어진다 (캡처 `53273`) */
+    private fun daeguDailyList() = listOf(
+        "대구시민",
+        "메뉴", "공지", "당일내역", "GPS ON",
+        "37,431원",
+        "오더", "완료", "설정",
+        "20:56 철곡구암 → 사월역 19,000원",
+        "21:04 세번들드에르디안A → 태전동 17,000원",
+        "운행 완료"
+    )
+
+    @Test
+    fun `v1_1_21 - 대구 목록 화면은 잡은 콜 글자가 없으면 자동 등록하지 않는다`() {
+        settings.autoEntryEnabled = true
+        // 파서는 이 화면을 운행 완료로 읽는다 — 앱별 게이트가 그것을 떴던 콜로 되돌려야 한다
+        val parsed = CallScreenParser.parseAll(daeguDailyList())
+        assertTrue("테스트 화면이 잡은 콜로 읽히지 않아요: ${parsed.map { it.status }}", parsed.any { it.status.isDriven })
+        listOf(daegucitizen to "대구시민", daegusarang to "대구사랑").forEach { (pkg, label) ->
+            store.clear()
+            repo.clearRides()
+            val result = intake.handleScreen(pkg, daeguDailyList(), now = 5_000_000L, appLabel = label)
+            assertNotNull("콜은 떴던 콜로 남아야 해요", result)
+            assertFalse("목록 화면이 잡은 콜로 올라갔어요: ${result!!.call.status}", result.call.status.isDriven)
+            assertNull("목록 화면이 장부에 자동 등록됐어요", result.ride)
+            assertEquals("목록 화면이 장부에 자동 등록됐어요", 0, repo.counts().first)
+            // 지갑 잔액이 요금으로 들어가지도 않는다
+            assertTrue(
+                "지갑 잔액이 요금이 됐어요",
+                store.recent(10).none { it.amount == 37_431 }
+            )
+        }
+    }
+
+    @Test
+    fun `v1_1_21 - 대구 오더상세는 잡은 콜 글자가 있어 장부에 들어간다`() {
+        settings.autoEntryEnabled = true
+        val detail = listOf(
+            "대구시민", "오더상세",
+            "출발", "성당동한일병원",
+            "도착", "서변동",
+            "금액", "26,000원",
+            "결제", "현금결제",
+            "취소요청", "완 료[587초]", "대 기",
+            "닫기"
+        )
+        val result = intake.handleScreen(daegucitizen, detail, now = 6_000_000L, appLabel = "대구시민")
+        assertNotNull(result)
+        assertEquals(CallStatus.ASSIGNED, result!!.call.status)
+        val ride = result.ride
+        assertNotNull("배차된 콜이 장부에 안 들어갔어요", ride)
+        assertEquals(26_000, ride!!.gross)
+    }
+
+    @Test
+    fun `v1_1_21 - 콜마너 현금 0원 상세는 후불요금 칸이 없어도 장부에 후불로 들어간다`() {
+        settings.autoEntryEnabled = true
+        val t = 7_000_000L
+        val first = intake.handleScreen(callmaner, callmanerListNoPayment, now = t, appLabel = "콜마너")!!.ride!!
+        assertEquals(PaymentType.CASH, first.payment)
+        // 상세에는 `현금` · `0원` 만 있고 `후불요금` 칸이 없다 — 현금 0원은 후불이다
+        val detailNoFutureFare = listOf(
+            "콜마너",
+            "출발지", "청/후)경기 성남시분당구 삼평동", "분당삼평동.H스퀘어N동",
+            "도착지", "서울 송파구 신천동 더샵스타리버아파트 101동",
+            "요금", "35,000원 (수익금:27,671원)",
+            "현금", "0원",
+            "고객위치", "출도경로", "길안내", "서명", "운행 시작"
+        )
+        val result = intake.handleScreen(callmaner, detailNoFutureFare, now = t + 20_000L, appLabel = "콜마너")
+        assertEquals("같은 콜이 두 줄이 됐어요", 1, store.count())
+        assertEquals("같은 콜이 장부에 두 번 들어갔어요", 1, repo.counts().first)
+        assertEquals(PaymentType.CARD, result!!.call.payment)
+        assertEquals("장부 기록이 현금으로 남았어요", PaymentType.CARD, repo.rideById(first.id)!!.payment)
+    }
+
+    @Test
+    fun `v1_1_21 - 티맵 경유콜은 한 건으로 들어가고 두 번째 도착지가 경유지가 된다`() {
+        settings.autoEntryEnabled = true
+        val t = 8_000_000L
+        // 캡처 `53273` 01:21·01:22 — `청담동 → 기안동 65,000원` · `청담동 → 갈현동 65,000원`
+        val firstScreen = listOf(
+            "티맵 대리", "출발", "청담동", "도착", "기안동", "65,000원", "후불", "배차완료"
+        )
+        val secondScreen = listOf(
+            "티맵 대리", "출발", "청담동", "도착", "갈현동", "65,000원", "후불", "배차완료"
+        )
+        val first = intake.handleScreen(tmap, firstScreen, now = t, appLabel = "티맵 대리")!!
+        assertNotNull(first.ride)
+        intake.handleScreen(tmap, secondScreen, now = t + 60_000L, appLabel = "티맵 대리")
+        assertEquals("같은 콜이 두 줄이 됐어요", 1, store.count())
+        assertEquals("경유콜이 장부에 두 번 들어갔어요", 1, repo.counts().first)
+        val ride = repo.rideById(first.ride!!.id)!!
+        assertEquals("기안동", ride.toPlace)
+        assertEquals("갈현동", ride.viaPlace)
+        // 티맵은 화면 금액이 **실수익**이라 장부에는 총매출로 역산해 들어간다 (65,000 ÷ 0.8)
+        assertEquals(81_250, ride.gross)
+    }
 }
