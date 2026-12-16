@@ -1672,6 +1672,17 @@ fun main() {
         pp.choose(listOf(용인중동, 부천중동), 정자동.lat, 정자동.lng, null, null, 18_000),
         용인중동
     )
+    // v1.1.22 — 출발지 칸은 "내가 그때 있는 자리"라 요금과 상관없이 가까운 후보 (판교 시흥동 제보)
+    expect(
+        "지명: 출발지는 비싼 콜에도 가까운 후보",
+        pp.choose(listOf(용인중동, 부천중동), 정자동.lat, 정자동.lng, null, null, 42_400, preferNearby = true),
+        용인중동
+    )
+    expect(
+        "지명: 도착지는 그대로 중거리 우선",
+        pp.choose(listOf(용인중동, 부천중동), 정자동.lat, 정자동.lng, null, null, 42_400, preferNearby = false),
+        부천중동
+    )
     expect(
         "지명: 경남 300km 후보 탈락",
         pp.choose(listOf(경남남사, 용인남사), 역북동.lat, 역북동.lng, null, null, 31_000),

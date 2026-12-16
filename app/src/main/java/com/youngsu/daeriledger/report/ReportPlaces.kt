@@ -24,7 +24,7 @@ import com.youngsu.daeriledger.location.LastKnownGps
  * 한반도 전체로 축소됐다. `정자동 → 중동` 은 용인 중동이 출발지에 더 가깝다고 부천 중동을 건너뛰었다.
  * 그래서
  *  - 기준점(그 콜의 출발지 · 같은 날 먼저 찾은 좌표들의 중심) 주변 **±1도 박스를 1차로** 찾고,
- *  - 후보를 **최대 5개** 받아 [PlacePick.choose] 로 고른다 —
+ *  - 후보를 **최대 10개** 받아(v1.1.22, 예전 5개) [PlacePick.choose] 로 고른다 —
  *    요금이 크지 않은데 120km 넘게 떨어진 후보는 버리고, **다음 콜 출발지 힌트**에 가까운 후보를 우선한다.
  *
  * ## 기준점 규칙 (사용자 지시, 2026-12-12 · v1.1.5)
@@ -68,12 +68,39 @@ import com.youngsu.daeriledger.location.LastKnownGps
  * 버리고 지명으로 찾고, 같은 동네면 8km 떨어져 있어도 그대로 쓴다. 주소를 못 읽으면(오프라인) 지금까지처럼
  * [GPS_NAME_KM] 거리 기준으로 돌아간다.
  *
+ * ## 판교 `시흥동` 이 서울 금천구로 찍힌 문제 (실기기 제보, v1.1.22)
+ * 2026-12-16 동선 지도에서 ③ `시흥동 → 비전동`(평택)의 출발지가 **서울 금천구 시흥동**(독산동 옆)에 찍혔다
+ * (`"시흥동이판교시흥동인데 독산동옆시흥동으로잡혔아"` · `"카카온데 비었을리가없지않나"`). 진짜는 **성남시 수정구
+ * 시흥동(판교)** 이고, 카카오T 콜이라 배차 순간의 출발지 GPS 도 남아 있었다. GPS 를 버린 이유는 세 가지다:
+ *  1. 내장 콜밭 `callspots.tsv` 에 `시흥동` 이라는 콜밭이 **없다**(금천·성남 모두) → 1차 검사가 늘 비어 있다.
+ *  2. 기기 Geocoder 후보를 **5건만** 받는데 `시흥동` 은 금천구 쪽 결과가 여러 건 나와 **성남 수정구 후보가
+ *     목록에 아예 들어오지 않는다** → "가장 가까운 후보"가 금천(20km 밖).
+ *  3. 그래서 마지막 수단인 **역변환 주소 확인**([addressOf])까지 가야 하는데, 이 조회가 앞선 지오코딩과
+ *     **같은 시간 예산**([geocodeBudgetMillis])을 나눠 쓰던 탓에 콜이 많은 날은 예산이 먼저 바닥나 `null`
+ *     을 돌려줬다 → 거리 기준(10km)으로 떨어져 **정상 GPS 가 버려지고** 금천 후보가 그려졌다.
+ *
+ * 그래서 v1.1.22 에서는
+ *  - 후보를 **10건씩** 받고,
+ *  - **역변환 주소를 거리보다 먼저** 본다 — 주소에 그 칸 지명의 동·읍·면이 있으면 거리와 상관없이 그 GPS 를 쓴다
+ *    ([addressBudgetMillis] 로 예산을 따로 준다),
+ *  - GPS 가 없을 때는 **이웃 정류지(직전 도착지·다음 출발지)의 시·군 이름을 붙여** 다시 묻는다
+ *    ([regionQualifiedCandidates], `성남시 시흥동`) — 동명이인이 많은 동도 후보에 남는다,
+ *  - **출발지**는 요금과 상관없이 "내가 그때 있는 자리"에서 가장 가까운 후보를 쓴다 ([PlacePick.choose] 의
+ *    `preferNearby`). 예전에는 3.5만 원 이상 콜이면 12km 안 후보를 일부러 미뤄 출발지가 먼 동명이인으로 갈 수 있었다.
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
     private val context: Context,
     private val mySpots: List<MySpot>,
     private val geocodeBudgetMillis: Long = 6_000L,
+    /**
+     * 좌표 → **시·군 이름** (v1.1.22) — 이웃 정류지의 행정 이름을 붙여 지명을 다시 물을 때 쓴다.
+     * 기본은 기기 `Geocoder` 역변환([SpotLocator.geocodeRegion]). 테스트는 정해진 시·군을 넣는다.
+     */
+    private val regionOf: (lat: Double, lng: Double) -> String? = { lat, lng ->
+        runCatching { SpotLocator.geocodeRegion(context, lat, lng) }.getOrNull()
+    },
     /** 기기의 **마지막 위치** — 첫 콜 출발지의 기준점 (위치 권한이 없으면 null) */
     private val deviceFix: GeoPoint? = runCatching { LastKnownGps.read(context) }.getOrNull()
         ?.let { GeoPoint(it.first, it.second) },
@@ -91,11 +118,18 @@ class ReportPlaceResolver(
      * 테스트는 정해진 후보를 넣어 **동명이인 고르기**를 그대로 확인한다.
      */
     private val lookup: (query: String, ref: GeoPoint?) -> List<Pair<Double, Double>> = { query, ref ->
-        val out = ArrayList<Pair<Double, Double>>(8)
+        val out = ArrayList<Pair<Double, Double>>(16)
         if (ref != null) {
-            out.addAll(SpotLocator.geocodeBox(context, query, ref.lat, ref.lng, PlacePick.BOX_DEGREES))
+            // v1.1.22 — 5건으로는 `시흥동` 처럼 한 동네 결과가 여러 건인 이름에서 다른 시의 동명이인이 목록에
+            //  아예 들어오지 않는다(판교 시흥동 → 금천 시흥동). 10건씩 받아 고를 후보를 남긴다.
+            out.addAll(
+                SpotLocator.geocodeBox(
+                    context, query, ref.lat, ref.lng, PlacePick.BOX_DEGREES,
+                    limit = CANDIDATE_LIMIT
+                )
+            )
         }
-        out.addAll(SpotLocator.geocodeCandidates(context, query, 5))
+        out.addAll(SpotLocator.geocodeCandidates(context, query, CANDIDATE_LIMIT))
         out
     },
     /**
@@ -111,6 +145,17 @@ class ReportPlaceResolver(
     private val cache = HashMap<String, GeoPoint?>()
     private val builtIn by lazy { CallSpots.all(context) }
     private var geocodeSpent = 0L
+
+    /**
+     * 역변환(주소·시군)에 쓴 시간 (v1.1.22) — 앞 지오코딩 예산([geocodeBudgetMillis])과 **따로** 센다.
+     *
+     * 예전에는 한 예산을 같이 써서, 콜이 많은 날은 저장 GPS 를 검증할 때쯤 예산이 바닥나 주소를 못 읽고
+     * 거리 기준으로 떨어졌다 — 판교 `시흥동` GPS 가 금천 후보(20km 밖) 때문에 버려진 직접 원인이다.
+     */
+    private var addressSpent = 0L
+
+    /** 좌표(반올림 키) → 역변환 시·군 이름 (v1.1.22) — 같은 자리를 콜마다 다시 묻지 않는다 */
+    private val regionByPoint = HashMap<String, String?>()
 
     /**
      * 한 지명 = 한 자리 (v1.1.11).
@@ -210,7 +255,9 @@ class ReportPlaceResolver(
                     ride.gross,
                     hint = null,
                     ref = here ?: referencePoint(),
-                    alias = ride.fromPlace
+                    alias = ride.fromPlace,
+                    // v1.1.22 — 출발지는 요금과 상관없이 **내가 그때 있는 자리**에서 가까운 후보다
+                    preferNearby = true
                 )
             // 도착 — 다음 콜 출발지 기준
             val next = ordered.getOrNull(index + 1)
@@ -362,13 +409,15 @@ class ReportPlaceResolver(
         hint: GeoPoint?,
         ref: GeoPoint? = null,
         /** 찾은 좌표를 **장부의 짧은 지명**으로도 기억할 이름 (v1.1.8) */
-        alias: String? = null
+        alias: String? = null,
+        /** 출발지처럼 "내가 있는 자리"를 묻는 칸 — 가장 가까운 후보를 쓴다 (v1.1.22) */
+        preferNearby: Boolean = false
     ): GeoPoint? {
         val key = name?.trim().orEmpty()
         if (key.isEmpty()) return null
         if (cache.containsKey(key)) return cache[key]
         val point = fromMySpots(key) ?: fromBuiltIn(key)
-            ?: geocodeSmart(key, fareWon, hint, ref)
+            ?: geocodeSmart(key, fareWon, hint, ref, preferNearby)
         return remember(key, point, alias)
     }
 
@@ -431,32 +480,59 @@ class ReportPlaceResolver(
      *
      * ③ 주소를 못 읽었으면(오프라인·Geocoder 없음) 지금까지처럼 [GPS_NAME_KM] 거리 기준으로 돌아가고,
      * 후보를 하나도 못 찾았으면(미등록 지명) 견줄 기준이 없으므로 저장된 좌표를 그대로 쓴다.
+     *
+     * **v1.1.22 순서 변경**: 주소 확인을 **거리(네트워크 후보)보다 앞**으로 옮겼다. 후보 목록에 그 동네가
+     * 아예 없을 수 있기 때문이다 — 판교 `시흥동` 은 내장 콜밭에도 없고 Geocoder 후보도 금천구 것만 5건이
+     * 들어와, 거리로는 "20km 밖"이라 정상 GPS 가 버려졌다. 주소에 지명의 동·읍·면이 있으면 그 자리다.
      */
     private fun validGps(point: GeoPoint, names: Collection<String>): GeoPoint? {
         // ① 후보 바로 옆이면 그대로 믿는다 — 대부분의 동 이름은 여기서 끝난다 (네트워크 없음)
         val local = nearestCandidateKm(point, names, withLookup = false)
         if (local != null && local <= GPS_TRUST_KM) return point
+        // ② 그 자리의 **실제 주소**가 그 지명의 동·읍·면인지 먼저 확인한다 (v1.1.22 — 거리보다 앞)
+        val verdict = addressOf(point)?.let { area -> addressVerdict(area, names) }
+        if (verdict == true) return point
+        // ③ 주소로 못 가렸으면 후보 거리 — 네트워크 후보까지 (행정동·법정동 표기가 달라도 바로 옆이면 살린다)
         val withNetwork = nearestCandidateKm(point, names, withLookup = true)
         if (withNetwork != null && withNetwork <= GPS_TRUST_KM) return point
-        // ② 후보에서 멀다 — **그 자리의 실제 주소**가 그 지명의 동·읍·면인지 확인한다 (v1.1.18)
-        val verdict = addressOf(point)?.let { area -> addressVerdict(area, names) }
-        if (verdict != null) return if (verdict) point else null
-        // ③ 주소를 못 읽었다(오프라인·Geocoder 없음) — 지금까지처럼 거리 기준으로 돌아간다
+        if (verdict == false) return null
+        // ④ 주소를 못 읽었다(오프라인·Geocoder 없음) — 지금까지처럼 거리 기준으로 돌아간다
         val nearest = withNetwork ?: local
         if (nearest == null) return point
         return if (nearest <= GPS_NAME_KM) point else null
     }
 
-    /** 좌표의 역변환 주소 — 시간 예산 안에서 한 번만 묻고 같은 좌표는 기억한다 (v1.1.18) */
+    /**
+     * 좌표의 역변환 주소 — 같은 좌표는 한 번만 묻고 기억한다 (v1.1.18).
+     *
+     * v1.1.22 부터는 앞 지오코딩 예산과 **따로** [addressBudgetMillis] 를 쓴다 — 지오코딩을 많이 한 날에도
+     * 저장 GPS 검증이 주소를 못 읽어 엉뚱한 이름 후보로 떨어지는 일이 없게.
+     */
     private fun addressOf(point: GeoPoint): String? {
         val key = String.format(java.util.Locale.US, "%.4f,%.4f", point.lat, point.lng)
         if (addressByPoint.containsKey(key)) return addressByPoint[key]
-        if (geocodeSpent >= geocodeBudgetMillis) return null
+        if (addressSpent >= addressBudgetMillis) return null
         val started = System.currentTimeMillis()
         val area = runCatching { reverse(point.lat, point.lng) }.getOrNull()
-        geocodeSpent += System.currentTimeMillis() - started
+        addressSpent += System.currentTimeMillis() - started
         addressByPoint[key] = area
         return area
+    }
+
+    /**
+     * 좌표의 **시·군 이름** (`성남시`) — 이웃 정류지 이름을 붙여 지명을 다시 묻는 데 쓴다 (v1.1.22).
+     * 같은 좌표는 한 번만 묻고 [addressBudgetMillis] 를 함께 쓴다.
+     */
+    private fun regionAt(point: GeoPoint): String? {
+        val key = String.format(java.util.Locale.US, "%.3f,%.3f", point.lat, point.lng)
+        if (regionByPoint.containsKey(key)) return regionByPoint[key]
+        if (addressSpent >= addressBudgetMillis) return null
+        val started = System.currentTimeMillis()
+        val region = runCatching { regionOf(point.lat, point.lng) }.getOrNull()
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        addressSpent += System.currentTimeMillis() - started
+        regionByPoint[key] = region
+        return region
     }
 
     /**
@@ -636,6 +712,77 @@ class ReportPlaceResolver(
         return null
     }
 
+    /**
+     * 시·군을 붙여 찾은 후보가 기존 후보보다 **기준점·다음 정류지에 가까운지** (v1.1.22).
+     *
+     * 둘 중 가까운 쪽 거리로 견주고 1km 여유를 둔다 — 같은 동네의 다른 지점 차이로 뒤집히지 않게.
+     */
+    private fun isCloserToAnchors(
+        point: GeoPoint,
+        picked: GeoPoint?,
+        ref: GeoPoint,
+        hint: GeoPoint?
+    ): Boolean {
+        fun anchorKm(p: GeoPoint): Double {
+            val atRef = PlacePick.distanceKm(p.lat, p.lng, ref.lat, ref.lng)
+            val atHint = hint?.let { PlacePick.distanceKm(p.lat, p.lng, it.lat, it.lng) } ?: Double.MAX_VALUE
+            return minOf(atRef, atHint)
+        }
+        if (picked == null) return true
+        return anchorKm(point) + 1.0 < anchorKm(picked)
+    }
+
+    /**
+     * **이웃 정류지의 시·군 이름을 붙여** 찾은 후보 (v1.1.22) — `성남시 시흥동`.
+     *
+     * 동명이인이 많은 동은 한 동네 결과가 Geocoder 결과 여러 건을 채워, 다른 시의 같은 동이 후보 목록에
+     * 아예 들어오지 않는다(판교 `시흥동` → 서울 금천구 것만). 직전 도착지·다음 출발지의 시·군을 알면
+     * `성남시 시흥동` 으로 물어 그 동네 후보를 확보할 수 있다. 시간 예산이 남았을 때만 묻는다.
+     */
+    private fun regionQualifiedCandidates(
+        name: String,
+        ref: GeoPoint,
+        hint: GeoPoint?
+    ): List<PlacePick.Candidate> {
+        val anchors = listOfNotNull(ref, hint)
+            .mapNotNull { point -> regionAt(point)?.let { it to point } }
+            .distinctBy { PlacePick.squeeze(it.first) }
+            .take(2)
+        if (anchors.isEmpty()) return emptyList()
+        val out = LinkedHashMap<String, PlacePick.Candidate>()
+        anchors.forEach { (region, point) ->
+            val query = PlacePick.qualified(region, name) ?: return@forEach
+            if (PlacePick.squeeze(query) == PlacePick.squeeze(name)) return@forEach
+            addLookup(out, query, point)
+        }
+        return out.values.toList()
+    }
+
+    /** 이 지명이 기준점·다음 정류지에서 멀리 떨어져 **다시 물어볼 만한지** (v1.1.22) */
+    private fun needsRegionHelp(point: GeoPoint, ref: GeoPoint, hint: GeoPoint?): Boolean {
+        val atRef = PlacePick.distanceKm(point.lat, point.lng, ref.lat, ref.lng)
+        if (atRef <= NEAR_PICK_KM) return false
+        if (hint != null && PlacePick.distanceKm(point.lat, point.lng, hint.lat, hint.lng) <= NEAR_PICK_KM) {
+            return false
+        }
+        return true
+    }
+
+    /** 지오코딩 결과를 후보 목록에 담는다 — 시간도 함께 센다 (v1.1.22) */
+    private fun addLookup(
+        out: LinkedHashMap<String, PlacePick.Candidate>,
+        query: String,
+        ref: GeoPoint?
+    ) {
+        if (geocodeSpent >= geocodeBudgetMillis) return
+        val started = System.currentTimeMillis()
+        val found = runCatching { lookup(query, ref) }.getOrDefault(emptyList())
+        geocodeSpent += System.currentTimeMillis() - started
+        found.forEach { (lat, lng) ->
+            if (PlacePick.plausible(lat, lng)) out["$lat,$lng"] = PlacePick.Candidate(lat, lng)
+        }
+    }
+
     /** 지금까지 찾은 좌표들의 중심 — 아직 없으면 null */
     private fun referencePoint(): GeoPoint? =
         PlacePick.center(resolved)?.let { GeoPoint(it.lat, it.lng) }
@@ -647,15 +794,27 @@ class ReportPlaceResolver(
      * 기기 Geocoder — 무료지만 느릴 수 있어 전체 시간을 [geocodeBudgetMillis] 로 묶는다.
      * 시간을 다 쓰면 그 뒤로는 시도하지 않는다(리포트가 지오코딩 때문에 늘어지지 않게).
      */
-    private fun geocodeSmart(name: String, fareWon: Int, hint: GeoPoint?, ref: GeoPoint?): GeoPoint? {
+    private fun geocodeSmart(
+        name: String,
+        fareWon: Int,
+        hint: GeoPoint?,
+        ref: GeoPoint?,
+        preferNearby: Boolean = false
+    ): GeoPoint? {
         if (geocodeSpent >= geocodeBudgetMillis) return null
         val started = System.currentTimeMillis()
-        val point = runCatching { doGeocode(name, fareWon, hint, ref) }.getOrNull()
+        val point = runCatching { doGeocode(name, fareWon, hint, ref, preferNearby) }.getOrNull()
         geocodeSpent += System.currentTimeMillis() - started
         return point
     }
 
-    private fun doGeocode(name: String, fareWon: Int, hint: GeoPoint?, refIn: GeoPoint?): GeoPoint? {
+    private fun doGeocode(
+        name: String,
+        fareWon: Int,
+        hint: GeoPoint?,
+        refIn: GeoPoint?,
+        preferNearby: Boolean = false
+    ): GeoPoint? {
         val ref = refIn ?: nowPoint()
         fun pick(candidates: List<PlacePick.Candidate>): GeoPoint? = PlacePick.choose(
             candidates = candidates,
@@ -663,7 +822,8 @@ class ReportPlaceResolver(
             refLng = ref?.lng,
             hintLat = hint?.lat,
             hintLng = hint?.lng,
-            fareWon = fareWon
+            fareWon = fareWon,
+            preferNearby = preferNearby
         )?.let { GeoPoint(it.lat, it.lng) }
 
         if (ref == null) {
@@ -672,8 +832,21 @@ class ReportPlaceResolver(
             return if (PlacePick.plausible(first.first, first.second)) GeoPoint(first.first, first.second) else null
         }
 
-        // 1·2차 — 기준점 박스 + 전국 후보 5개 (접미사 생략 지명·붙여 쓴 시군 지명은 나눈 이름도 함께)
-        pick(candidatesOf(name, ref))?.let { return it }
+        // 1·2차 — 기준점 박스 + 전국 후보 10개 (접미사 생략 지명·붙여 쓴 시군 지명은 나눈 이름도 함께)
+        val base = candidatesOf(name, ref)
+        val picked = pick(base)
+        if (picked != null && !needsRegionHelp(picked, ref, hint)) return picked
+
+        // 2.5차 (v1.1.22) — 이웃 정류지의 **시·군 이름을 붙여** 다시 묻는다 (`성남시 시흥동`).
+        //  `시흥동` 처럼 한 동네 결과가 여러 건인 지명은 다른 시의 동명이인 후보가 목록에 아예 없어서,
+        //  거리로는 엉뚱한 시(서울 금천구)가 가장 가깝게 나온다. 판교 시흥동 출발지 제보가 이 경우다.
+        val extra = regionQualifiedCandidates(name, ref, hint)
+        if (extra.isNotEmpty()) {
+            pick(base + extra)?.let { point ->
+                if (isCloserToAnchors(point, picked, ref, hint)) return point
+            }
+        }
+        picked?.let { return it }
 
         // 3차 — 시·군 / 읍·면 접미사를 붙여 다시 (남사 → 용인시 남사 / 남사읍)
         val region = runCatching { SpotLocator.geocodeRegion(context, ref.lat, ref.lng) }.getOrNull()
@@ -689,6 +862,26 @@ class ReportPlaceResolver(
     private companion object {
         /** 같은 이름의 좌표가 이 안쪽이면 같은 자리로 본다 (km) — 동 하나의 폭보다 넉넉하게 */
         const val SAME_NAME_KM = 1.5
+
+        /**
+         * 한 지명으로 기기 `Geocoder` 에서 받을 **후보 개수** (v1.1.22).
+         *
+         * 5건일 때는 `시흥동` 처럼 한 동네 결과가 여러 건인 이름에서 다른 시의 동명이인 후보가 목록에
+         * 들어오지 못했다 — 판교 `시흥동` 출발지가 서울 금천구 `시흥동` 으로 그려진 직접 원인이다.
+         */
+        const val CANDIDATE_LIMIT = 10
+
+        /**
+         * 역변환(주소·시·군) 조회에 주는 시간 (ms, v1.1.22) — 앞 지오코딩([geocodeBudgetMillis])과 따로 센다.
+         * 저장 GPS 검증과 이웃 시·군 보완이 지오코딩에 굶지 않게 한다.
+         */
+        const val addressBudgetMillis = 4_000L
+
+        /**
+         * 지명 후보가 기준점·다음 정류지에서 이보다 멀면 **시·군을 붙여 다시 묻는다** (km, v1.1.22).
+         * 같은 시·군 안의 동은 대개 8km 안에 있다.
+         */
+        const val NEAR_PICK_KM = 8.0
 
         /**
          * 저장된 GPS 가 지명 후보에서 이보다 멀면 **잘못 찍힌 좌표**로 본다 (km, v1.1.17).

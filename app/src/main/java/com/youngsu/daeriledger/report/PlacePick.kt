@@ -71,6 +71,11 @@ object PlacePick {
      * 3. 힌트가 없으면 기준점(출발지·당일 중심)에 가장 가까운 후보 — 단 같은 권역 안에서만
      *
      * 후보가 모두 권역 밖이면 `null` — 부른 쪽이 시·군·읍/면을 붙여 다시 찾는다.
+     *
+     * @param preferNearby **출발지**처럼 "내가 지금 있는 자리"를 묻는 칸이면 `true` (v1.1.22).
+     *   그러면 아래 3.5만 원 규칙(비싼 콜이면 12km 안 후보를 일부러 미룬다)을 쓰지 않고 **가장 가까운
+     *   후보**를 쓴다 — 출발지는 요금과 상관없이 이미 그 자리에 있기 때문이다. 실기기 제보(2026-12-17):
+     *   판교 `시흥동` 출발지가 요금 때문에 서울 금천구 `시흥동` 으로 밀려 하루 동선이 서쪽으로 튀었다.
      */
     fun choose(
         candidates: List<Candidate>,
@@ -78,7 +83,8 @@ object PlacePick {
         refLng: Double?,
         hintLat: Double?,
         hintLng: Double?,
-        fareWon: Int = 0
+        fareWon: Int = 0,
+        preferNearby: Boolean = false
     ): Candidate? {
         val usable = candidates.filter { plausible(it.lat, it.lng) }
         if (usable.isEmpty()) return null
@@ -87,7 +93,7 @@ object PlacePick {
         var near = usable.filter { distanceKm(it.lat, it.lng, refLat, refLng) <= reach }
         if (near.isEmpty()) return null
         // 3.5만 원 이상 콜이면 출발지에서 12km 안쪽 동명이인(예: 용인 중동)보다 20~60km 중거리(부천 중동)를 먼저 본다
-        if (fareWon >= MID_FARE_WON) {
+        if (!preferNearby && fareWon >= MID_FARE_WON) {
             val farther = near.filter { distanceKm(it.lat, it.lng, refLat, refLng) >= NEAR_KM }
             if (farther.isNotEmpty()) near = farther
         }

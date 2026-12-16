@@ -63,6 +63,38 @@ class PlacePickTest {
         assertEquals(용인중동, picked)
     }
 
+    // ============================================================ v1.1.22 — 출발지 가까운 후보
+    // 실기기 제보(2026-12-17): 판교 `시흥동 → 비전동`(평택) 출발지가 서울 금천구 `시흥동` 에 찍혔다.
+    // 출발지는 요금과 상관없이 **내가 그때 있는 자리**이므로 비싼 콜 규칙(12km 안 후보 미루기)을 쓰지 않는다.
+
+    @Test
+    fun `출발지 칸은 비싼 콜이어도 가까운 후보를 쓴다`() {
+        val picked = PlacePick.choose(
+            candidates = listOf(용인중동, 부천중동),
+            refLat = 정자동.lat,
+            refLng = 정자동.lng,
+            hintLat = null,
+            hintLng = null,
+            fareWon = 42_400,
+            preferNearby = true
+        )
+        assertEquals("출발지는 내가 있는 자리(용인 중동)여야 한다", 용인중동, picked)
+    }
+
+    @Test
+    fun `도착지 칸은 지금처럼 비싼 콜에서 중거리 후보를 먼저 본다`() {
+        val picked = PlacePick.choose(
+            candidates = listOf(용인중동, 부천중동),
+            refLat = 정자동.lat,
+            refLng = 정자동.lng,
+            hintLat = null,
+            hintLng = null,
+            fareWon = 42_400,
+            preferNearby = false
+        )
+        assertEquals(부천중동, picked)
+    }
+
     @Test
     fun `경남 300km 후보는 버리고 용인 남사를 고른다`() {
         val picked = PlacePick.choose(

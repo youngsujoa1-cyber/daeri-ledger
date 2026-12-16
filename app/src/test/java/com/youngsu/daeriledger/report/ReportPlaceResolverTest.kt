@@ -478,6 +478,110 @@ class ReportPlaceResolverTest {
         assertEquals(jeondae.lng, point.lng, 0.0001)
     }
 
+    // ============================================================ v1.1.22 — 판교 시흥동
+    // 실기기 제보(2026-12-17 05:16, `attachments/2026-12-17/53410`) — 12/16 동선 지도 ③ `시흥동 → 비전동`(평택)의
+    // 출발지가 **서울 금천구 시흥동**(독산동 옆)에 찍혔다 (`"시흥동이판교시흥동인데 독산동옆시흥동으로잡혔아"`,
+    // `"출발지가잘못된거였잖아"`, `"판교족에서 평택간건데"`). 진짜는 **성남시 수정구 시흥동(판교)** 이고
+    // 카카오T 콜이라 배차 순간의 출발지 GPS 도 있었다 (`"카카온데 비었을리가없지않나"`).
+    //  · 내장 콜밭에는 `시흥동` 이라는 콜밭이 **하나도 없다** (금천·성남 모두)
+    //  · 기기 Geocoder 후보 5건을 금천구 결과가 다 채워 **성남 수정구 후보가 목록에 없다**
+    //  · 역변환 주소 확인이 앞 지오코딩과 같은 예산을 나눠 써서 굶으면 거리 기준(10km)으로 떨어져 GPS 가 버려진다
+
+    /** 경기 성남시 수정구 시흥동(판교) — 진짜 출발지 */
+    private val pangyoSiheung = GeoPoint(37.4439, 127.0863)
+
+    /** 서울 금천구 시흥동(독산동 옆) — Geocoder 후보를 채우던 동명이인 */
+    private val geumcheonSiheung = GeoPoint(37.4520, 126.8950)
+
+    /** ② 콜의 도착지 `경기 광주시 수레실길` — 다음 콜 출발지의 기준점 (판교 시흥동 동쪽 14km) */
+    private val gwangju = GeoPoint(37.4380, 127.2400)
+
+    @Test
+    fun `판교 시흥동 출발지 GPS 는 거리보다 주소를 먼저 확인해 지킨다`() {
+        val calls = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gwangju,
+            // 실제 Geocoder 처럼 `시흥동` 후보는 금천구 것만 돌려준다 (성남 후보는 목록에 없다)
+            lookup = { query, _ ->
+                calls.add("lookup:$query")
+                if (query.replace(" ", "").startsWith("시흥")) {
+                    listOf(
+                        geumcheonSiheung.lat to geumcheonSiheung.lng,
+                        geumcheonSiheung.lat + 0.004 to geumcheonSiheung.lng + 0.003,
+                        geumcheonSiheung.lat - 0.003 to geumcheonSiheung.lng - 0.002
+                    )
+                } else {
+                    emptyList()
+                }
+            },
+            reverse = { lat, lng ->
+                calls.add("reverse")
+                if (PlacePick.distanceKm(lat, lng, pangyoSiheung.lat, pangyoSiheung.lng) < 2.0) {
+                    "경기도 성남시 수정구 시흥동 100-1"
+                } else {
+                    "서울특별시 금천구 시흥동 1-1"
+                }
+            },
+            regionOf = { _, _ -> "성남시" }
+        )
+        val call = ride(
+            id = 31L, minute = 0, from = "시흥동", to = "비전동", gross = 38_000,
+            fromGps = pangyoSiheung
+        )
+        resolver.prime(listOf(call), cutoffHour = 12)
+        val point = resolver.coordsOf(call, DayReportCalc.Slot.FROM)
+        assertNotNull("출발지 좌표를 못 찾았다", point)
+        val fromPangyo = PlacePick.distanceKm(point!!.lat, point.lng, pangyoSiheung.lat, pangyoSiheung.lng)
+        assertTrue("판교 시흥동 GPS 를 지켜야 한다 (판교에서 ${fromPangyo}km)", fromPangyo < 1.0)
+        // 주소 확인이 후보 거리보다 **먼저** — 후보에 성남 시흥동이 없어도 GPS 를 살린다
+        val firstLookup = calls.indexOfFirst { it.startsWith("lookup:") }
+        assertTrue("역변환 주소를 먼저 봐야 한다 — 호출 순서: $calls", calls.indexOf("reverse") >= 0)
+        if (firstLookup >= 0) {
+            assertTrue(
+                "주소 확인이 지오코딩보다 먼저여야 한다 — 호출 순서: $calls",
+                calls.indexOf("reverse") < firstLookup
+            )
+        }
+    }
+
+    @Test
+    fun `출발지 시흥동 은 이웃 정류지의 시·군을 붙여 판교로 찾는다`() {
+        // GPS 가 없는 출발지 — 후보에 금천구만 오더라도 직전 콜 도착지(광주)의 시·군으로 다시 물어 고른다
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gwangju,
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                when {
+                    tight.startsWith("성남시시흥") -> listOf(pangyoSiheung.lat to pangyoSiheung.lng)
+                    tight.startsWith("시흥") -> listOf(
+                        geumcheonSiheung.lat to geumcheonSiheung.lng,
+                        geumcheonSiheung.lat + 0.004 to geumcheonSiheung.lng + 0.003
+                    )
+                    else -> emptyList()
+                }
+            },
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> "성남시" }
+        )
+        val call = ride(id = 32L, minute = 0, from = "시흥동", to = "비전동", gross = 38_000)
+        resolver.prime(listOf(call), cutoffHour = 12)
+        val point = resolver.coordsOf(call, DayReportCalc.Slot.FROM)
+        assertNotNull("출발지 좌표를 못 찾았다 — 물어본 글자: $queries", point)
+        val fromPangyo = PlacePick.distanceKm(point!!.lat, point.lng, pangyoSiheung.lat, pangyoSiheung.lng)
+        assertTrue(
+            "금천 시흥동이 아니라 판교 시흥동이어야 한다 (판교에서 ${fromPangyo}km, 물어본 글자: $queries)",
+            fromPangyo < 2.0
+        )
+        assertTrue("이웃 시·군을 붙여 다시 물어야 한다 — 물어본 글자: $queries",
+            queries.any { it.replace(" ", "").startsWith("성남시") })
+    }
+
     @Test
     fun `주소를 못 읽는 오프라인에서는 저장 GPS 를 거리 기준으로 지킨다`() {
         // 네트워크가 없으면 지금까지 동작(후보에서 10km 안이면 그 자리)을 그대로 지킨다
