@@ -124,7 +124,10 @@ class MainActivity : AppCompatActivity() {
 
         maybeShowAccessibilityGuide()
         // 새 판이 올려져 있으면 Play 업데이트 창을 띄운다 (v1.1.21) — 스토어가 없는 기기에서는 조용히 지나간다
-        binding.root.post { com.youngsu.daeriledger.update.AppUpdate.check(this, binding.root) }
+        //  `새 판 준비됐어요` 안내 막대는 하단 탭 바(bottomNav) **위에** 띄워 탭 글자·광고 배너를 가리지 않는다 (v1.1.24)
+        binding.root.post {
+            com.youngsu.daeriledger.update.AppUpdate.check(this, binding.root, binding.bottomNav)
+        }
     }
 
     override fun onResume() {
@@ -133,7 +136,7 @@ class MainActivity : AppCompatActivity() {
         // 콜밭 화면은 이때 새 GPS 측정을 다시 건다 (v1.0.31)
         screens[currentTab]?.refresh()
         // 내려받아 둔 새 판이 있으면 `지금 재시작` 단추를 다시 보여 준다 (v1.1.21)
-        com.youngsu.daeriledger.update.AppUpdate.resume(this, binding.root)
+        com.youngsu.daeriledger.update.AppUpdate.resume(this, binding.root, binding.bottomNav)
     }
 
     override fun onPause() {

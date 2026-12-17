@@ -1,6 +1,7 @@
 package com.youngsu.daeriledger.ui.today
 
 import android.view.View
+import androidx.core.view.doOnLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.youngsu.daeriledger.R
 import com.youngsu.daeriledger.data.SeenCallStore
@@ -12,6 +13,7 @@ import com.youngsu.daeriledger.ui.dialog.ExpenseDialog
 import com.youngsu.daeriledger.ui.seen.SeenCallsActivity
 import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.color
+import com.youngsu.daeriledger.util.dp
 import com.youngsu.daeriledger.util.toast
 
 /** 오늘(영업일) 요약 화면 */
@@ -51,6 +53,12 @@ class TodayScreen(private val activity: MainActivity) : Screen {
             refreshStickerChip()
         }
         refreshStickerChip()
+        // v1.1.24 — 폴드7 커버처럼 화면이 짧으면 `오늘 운행 0건` 아래 안내 글자가 오른쪽 아래
+        //  `+ 운행 기록` 버튼과 겹쳤다. 버튼 폭 + 오른쪽 여백을 재서 안내 칸이 그만큼 비우게 한다.
+        binding.fabAddRide.doOnLayout { fab ->
+            val clearance = fab.width + activity.dp(18f) + activity.dp(12f)
+            binding.recyclerToday.post { adapter.fabClearance = clearance }
+        }
     }
 
     /** 스티커 칩의 글자·색 — 켜져 있으면 노란 알약, 꺼져 있으면 회색 알약 */

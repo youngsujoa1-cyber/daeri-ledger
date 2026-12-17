@@ -86,8 +86,13 @@ android {
         //  · 접근성: 화면 꺼짐 즉시 무시 · 트리 탐색 전 내용 갱신 스로틀(250ms) · 디바운스 0.12초/상한 0.45초
         //    · notificationTimeout 30→100ms · 노드마다 만들던 정규식을 순수 공백 정규화로
         //  · 콜밭 지도: 융합(fused) 있으면 그것만 · 갱신 5초·15m · 워치독 30초/35초
-        versionCode = 64
-        versionName = "1.1.23"
+        // 대리장부 v1.1.24 — 폴드7 커버 화면 실사용 제보 (2026-12-17)
+        //  · `새 판 준비됐어요 · 지금 재시작` 안내 막대를 하단 탭 바(bottomNav) 위에 앉혀
+        //    탭 글자(`지갑·달력·동선·통계·설정`)와 광고 배너를 덮지 않게
+        //  · 오늘 탭 빈 상태 안내 글자가 오른쪽 아래 `+ 운행 기록` 버튼에 가리지 않게
+        //    왼쪽 정렬 + 버튼 폭만큼 오른쪽 여백 확보
+        versionCode = 65
+        versionName = "1.1.24"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

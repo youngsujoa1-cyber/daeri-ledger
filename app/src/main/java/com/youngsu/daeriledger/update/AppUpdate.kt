@@ -34,11 +34,13 @@ object AppUpdate {
      * 화면이 처음 열릴 때 한 번 부른다 — 새 판이 있으면 Play 업데이트 창을 띄운다.
      *
      * @param root 안내 문구를 붙일 화면의 맨 위 뷰 (스낵바)
+     * @param anchor 안내 문구를 **그 위에** 띄울 뷰 — 하단 탭 바를 주면 탭 글자·광고 배너를
+     *   가리지 않고 탭 바 바로 위에 뜬다 (v1.1.24, 폴드7 커버 화면 제보)
      */
-    fun check(activity: Activity, root: View) {
+    fun check(activity: Activity, root: View, anchor: View? = null) {
         runCatching {
             val manager = AppUpdateManagerFactory.create(activity)
-            manager.registerListener(listener(manager, activity, root))
+            manager.registerListener(listener(manager, activity, root, anchor))
             manager.appUpdateInfo.addOnCompleteListener { task ->
                 runCatching {
                     if (!task.isSuccessful) {
@@ -52,7 +54,7 @@ object AppUpdate {
                     )
                     // 이미 내려받아 둔 새 판이 있으면 재시작만 권한다
                     if (info.installStatus() == InstallStatus.DOWNLOADED) {
-                        askRestart(manager, root)
+                        askRestart(manager, root, anchor)
                         return@addOnCompleteListener
                     }
                     if (info.updateAvailability() != UpdateAvailability.UPDATE_AVAILABLE) {
@@ -79,7 +81,7 @@ object AppUpdate {
      * 화면이 다시 보일 때 부른다 — 지난번에 받아 둔 새 판이 있으면 `지금 재시작` 단추를 다시 보여 준다.
      * (사용자가 업데이트 창을 그냥 닫았거나, 앱이 백그라운드에서 다시 열린 경우)
      */
-    fun resume(activity: Activity, root: View) {
+    fun resume(activity: Activity, root: View, anchor: View? = null) {
         runCatching {
             val manager = AppUpdateManagerFactory.create(activity)
             manager.appUpdateInfo.addOnCompleteListener { task ->
@@ -90,39 +92,58 @@ object AppUpdate {
                     if (info.installStatus() == InstallStatus.DOWNLOADED ||
                         (inProgress && info.installStatus() == InstallStatus.DOWNLOADED)
                     ) {
-                        askRestart(manager, root)
+                        askRestart(manager, root, anchor)
                     }
                 }.onFailure { Log.d(TAG, "업데이트 상태 확인 실패: ${it.message}") }
             }
         }.onFailure { Log.d(TAG, "인앱 업데이트를 쓸 수 없습니다: ${it.message}") }
     }
 
+    /** 안내 막대 문구 — 화면 아래 탭 바 위에 한 줄로 뜬다 */
+    const val RESTART_MESSAGE = "새 판 준비됐어요 · 지금 재시작하면 적용됩니다"
+
+    /**
+     * `지금 재시작` 안내 막대를 만든다.
+     *
+     * [anchor] 를 주면 `Snackbar` 가 그 뷰의 **위쪽**에 뜬다 — Material 은 앵커의 화면상 top 과
+     * 부모(CoordinatorLayout)의 바닥 사이만큼 아래 여백을 주므로, 하단 탭 바를 앵커로 주면
+     * 탭 바 글자와 그 아래 광고 배너를 절대 가리지 않는다 (v1.1.24).
+     */
+    internal fun restartBar(root: View, anchor: View?, onRestart: () -> Unit): Snackbar {
+        val bar = Snackbar.make(root, RESTART_MESSAGE, Snackbar.LENGTH_INDEFINITE)
+            .setAction("지금 재시작") { onRestart() }
+        if (anchor != null) bar.setAnchorView(anchor)
+        return bar
+    }
+
     /** 내려받은 새 판을 설치하도록 `지금 재시작` 안내를 띄운다 */
-    private fun askRestart(manager: AppUpdateManager, root: View) {
+    private fun askRestart(manager: AppUpdateManager, root: View, anchor: View?) {
         if (promptShown) return
         promptShown = true
         runCatching {
-            Snackbar.make(root, "새 판 준비됐어요 · 지금 재시작하면 적용됩니다", Snackbar.LENGTH_INDEFINITE)
-                .setAction("지금 재시작") {
-                    runCatching { manager.completeUpdate() }
-                    promptShown = false
-                }
-                .show()
+            restartBar(root, anchor) {
+                runCatching { manager.completeUpdate() }
+                promptShown = false
+            }.show()
         }.onFailure { Log.d(TAG, "재시작 안내를 띄우지 못했어요: ${it.message}") }
     }
 
     /** 내려받기가 끝나면 바로 재시작을 권한다 (FLEXIBLE 업데이트) */
-    private fun listener(manager: AppUpdateManager, activity: Activity, root: View) =
-        InstallStateUpdatedListener { state ->
-            runCatching {
-                if (state.installStatus() == InstallStatus.DOWNLOADED) {
-                    promptShown = false
-                    askRestart(manager, root)
-                } else if (state.installStatus() == InstallStatus.FAILED) {
-                    Log.d(TAG, "업데이트 내려받기 실패: ${state.installErrorCode()}")
-                } else if (state.installStatus() == InstallStatus.CANCELED) {
-                    Log.d(TAG, "업데이트 내려받기를 취소했어요")
-                }
-            }.onFailure { Log.d(TAG, "업데이트 상태 처리 실패: ${it.message}") }
-        }
+    private fun listener(
+        manager: AppUpdateManager,
+        activity: Activity,
+        root: View,
+        anchor: View?
+    ) = InstallStateUpdatedListener { state ->
+        runCatching {
+            if (state.installStatus() == InstallStatus.DOWNLOADED) {
+                promptShown = false
+                askRestart(manager, root, anchor)
+            } else if (state.installStatus() == InstallStatus.FAILED) {
+                Log.d(TAG, "업데이트 내려받기 실패: ${state.installErrorCode()}")
+            } else if (state.installStatus() == InstallStatus.CANCELED) {
+                Log.d(TAG, "업데이트 내려받기를 취소했어요")
+            }
+        }.onFailure { Log.d(TAG, "업데이트 상태 처리 실패: ${it.message}") }
+    }
 }

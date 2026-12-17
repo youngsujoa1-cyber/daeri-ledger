@@ -1,5 +1,6 @@
 package com.youngsu.daeriledger.ui.today
 
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -20,6 +21,7 @@ import com.youngsu.daeriledger.databinding.ItemUnpaidBannerBinding
 import com.youngsu.daeriledger.ui.widget.RideCardBinder
 import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.Money
+import com.youngsu.daeriledger.util.dp
 import java.time.LocalDate
 
 class TodayAdapter(
@@ -57,6 +59,17 @@ class TodayAdapter(
     private var goal: Int = 150_000
     private var cutoffHour: Int = 12
     private var offDay: Boolean = false
+
+    /**
+     * 오른쪽 아래 `+ 운행 기록`(FAB)이 차지하는 폭 — 빈 상태 안내 글자를 이만큼 오른쪽에서 비운다.
+     * 화면을 그린 뒤 `TodayScreen` 이 FAB 폭을 재서 넣어 준다 (v1.1.24). 0 이면 예전처럼 가운데 정렬.
+     */
+    var fabClearance: Int = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            notifyDataSetChanged()
+        }
 
     fun submit(
         day: LocalDate,
@@ -296,6 +309,17 @@ class TodayAdapter(
             (b.root as ViewGroup).getChildAt(0)?.let { icon ->
                 (icon as? android.widget.ImageView)?.setImageResource(row.icon)
             }
+            // v1.1.24 — 폴드7 커버처럼 화면이 짧으면 이 안내 칸이 오른쪽 아래 `+ 운행 기록` 버튼과
+            //  같은 높이에 놓여 글자 끝이 버튼에 가렸다. 안내 글자를 왼쪽부터 쓰고,
+            //  버튼이 앉은 오른쪽 폭만큼을 비워 어떤 화면 높이에서도 글자가 겹치지 않게 한다.
+            val pad = b.root.context.dp(32f)
+            val clearance = if (fabClearance > 0) fabClearance else pad
+            if (fabClearance > 0) {
+                b.root.gravity = Gravity.START
+                b.emptyTitle.gravity = Gravity.START
+                b.emptyMessage.gravity = Gravity.START
+            }
+            b.root.setPadding(pad, b.root.paddingTop, clearance, b.root.paddingBottom)
         }
     }
 
