@@ -299,7 +299,14 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         }
         primaryButton(text = if (stickerOn) "어플 스티커 끄기" else "어플 스티커 시작") {
             // 홈(`오늘`) 화면의 스티커 칩과 **같은 규칙**을 쓴다 (v1.0.45)
-            StickerToggle.toggle(activity, settings, stickerCount)
+            // v1.1.25 — `퇴근 (정지)` 인데 스티커를 직접 켜면 정지도 함께 풀어 어색하지 않게
+            val wasPaused = settings.workPaused
+            val nowOn = StickerToggle.toggle(activity, settings, stickerCount)
+            if (nowOn && wasPaused) {
+                settings.workPaused = false
+                settings.stickerWasOnBeforePause = false
+                activity.toast("어플 스티커를 켜서 운행 중으로 바꿨어요")
+            }
             refresh()
         }
 

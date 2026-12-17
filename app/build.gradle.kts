@@ -91,8 +91,13 @@ android {
         //    탭 글자(`지갑·달력·동선·통계·설정`)와 광고 배너를 덮지 않게
         //  · 오늘 탭 빈 상태 안내 글자가 오른쪽 아래 `+ 운행 기록` 버튼에 가리지 않게
         //    왼쪽 정렬 + 버튼 폭만큼 오른쪽 여백 확보
-        versionCode = 65
-        versionName = "1.1.24"
+        // 대리장부 v1.1.25 — 새벽 로지분할 중복 입력 실사용 제보 (2026-12-18 02:20)
+        //  · `SeenCallStore.hasDifferentDetailDriven`: 한쪽이 동 이름뿐(`대치동`)이거나 빈 칸이면
+        //    "서로 다른 건물"로 단정하지 않고 장부 중복 검사를 타게 (`정자동 젤존빌딩` ↔ `정자동 백궁빌딩` 은 그대로 분리)
+        //  · `SeenCallStore.findDrivenTwin`: 2시간 초과·중간 다른 콜 이후 24시간 fallback 에서도
+        //    한쪽이 동 이름뿐이고 같은 동네면 같은 콜로 매칭
+        versionCode = 66
+        versionName = "1.1.25"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

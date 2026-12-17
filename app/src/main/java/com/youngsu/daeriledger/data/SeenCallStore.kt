@@ -733,8 +733,10 @@ class SeenCallStore(context: Context) {
                 }
                 // 2시간이 지났거나 그 사이 다른 콜을 탔다 — 상세 주소(건물명·지번)까지 같아야 같은 콜이다.
                 // `정자동 젤존빌딩` ↔ `정자동 백궁빌딩` 은 다른 콜, `논현.서울황태본점` 재인식은 같은 콜 (v1.0.58)
-                if (PlaceNormalizer.sameDetailPlace(call.fromPlace, fromPlace) &&
-                    PlaceNormalizer.sameDetailPlace(call.toPlace, toPlace)
+                // v1.1.25 — 한쪽이 동 이름뿐(`대치동`)이면 상세 주소를 견줄 수 없다. 같은 동네로 확인되면
+                //  같은 콜이다 — 동 이름만으로는 "다른 건물"이라는 단정이 서지 않기 때문이다
+                if (sameDetailOrBareArea(call.fromPlace, fromPlace) &&
+                    sameDetailOrBareArea(call.toPlace, toPlace)
                 ) return call
             }
         }
@@ -777,13 +779,47 @@ class SeenCallStore(context: Context) {
                 if (nearChange) continue
                 if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
                 if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
-                if (PlaceNormalizer.sameDetailPlace(call.fromPlace, fromPlace) &&
-                    PlaceNormalizer.sameDetailPlace(call.toPlace, toPlace)
-                ) continue
-                return true
+                // **v1.1.25** — 한쪽이 동 이름뿐(`대치동`)이거나 빈 칸인 칸은 상세 주소 차이로 단정하지 않는다.
+                //  실기기 제보(2026-12-18 02:20 로지분할): 20:46 `대치동 → 언남동 55,000원` 을 탄 뒤 다른 콜들을
+                //  거쳐 2시간 넘게 지난 02:20 에 같은 콜을 다시 읽었는데, 한쪽은 `대치동`, 다른 쪽은
+                //  `대치동 은마아파트` 로 상세 주소가 붙어 있어 [PlaceNormalizer.sameDetailPlace] 가 `false` 가 됐고,
+                //  그 바람에 "같은 동·다른 건물의 새 운행"으로 판정돼 장부 중복 검사([LedgerRepository.findDuplicateRide])
+                //  를 건너뛰어 한 건이 더 들어갔다. 동 이름만 적힌 칸은 그 동네 전체를 가리키므로
+                //  ([PlaceNormalizer.isBareAreaName]) 어느 건물인지 알 수 없다 — 그런 칸은 서로 다른 건물이라고 단정하지 않는다.
+                //  판정은 **칸마다 따로** 한다: `정자동 젤존빌딩 → 수내동` ↔ `정자동 백궁빌딩 → 수내동` 처럼
+                //  출발지만 건물까지 적혔고 도착지가 동 이름뿐이면, 출발지 칸의 차이만으로 새 운행이다.
+                if (hasConcreteDetail(call.fromPlace, fromPlace) &&
+                    !PlaceNormalizer.sameDetailPlace(call.fromPlace, fromPlace)
+                ) return true
+                if (hasConcreteDetail(call.toPlace, toPlace) &&
+                    !PlaceNormalizer.sameDetailPlace(call.toPlace, toPlace)
+                ) return true
             }
         }
         return false
+    }
+
+    /**
+     * **동·읍·면 이름만 적힌 칸인지** — 어느 건물인지 알 수 없는 글자 (v1.1.25).
+     *
+     * `대치동` · `언남동` 처럼 동네 전체를 가리키는 이름은 [PlaceNormalizer.isBareAreaName] 가 알아본다.
+     * 빈 칸(`지사명` 을 읽지 못한 화면)도 같은 뜻이다 — 두 콜이 **다른 건물**인지 견줄 근거가 없다.
+     */
+    private fun hasConcreteDetail(stored: String, incoming: String): Boolean =
+        stored.isNotBlank() && incoming.isNotBlank() &&
+            !PlaceNormalizer.isBareAreaName(stored) && !PlaceNormalizer.isBareAreaName(incoming)
+
+    /**
+     * **상세 주소가 같은 곳이거나, 한쪽이 동 이름뿐이라 견줄 수 없는 경우** (v1.1.25).
+     *
+     * [findDrivenTwin] 의 24시간 fallback(2시간이 지났거나 그 사이 다른 콜을 탄 뒤)에서 쓴다.
+     * 양쪽 다 구체적인 상세 주소면 [PlaceNormalizer.sameDetailPlace] 로 견주고(`정자동 젤존빌딩` ≠ `정자동 백궁빌딩`),
+     * 한쪽이 동 이름뿐이면 [PlaceNormalizer.samePlace] 로 같은 동네인지만 본다
+     * (`대치동 은마아파트` ↔ `대치동` = 같은 콜 — 실기기 2026-12-18 02:20).
+     */
+    private fun sameDetailOrBareArea(stored: String, incoming: String): Boolean {
+        if (!hasConcreteDetail(stored, incoming)) return PlaceNormalizer.samePlace(stored, incoming)
+        return PlaceNormalizer.sameDetailPlace(stored, incoming)
     }
 
     /**

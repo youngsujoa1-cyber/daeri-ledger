@@ -2432,4 +2432,44 @@ class CallIntakeTest {
         // 티맵은 화면 금액이 **실수익**이라 장부에는 총매출로 역산해 들어간다 (65,000 ÷ 0.8)
         assertEquals(81_250, ride.gross)
     }
+
+    // ============================================================ v1.1.25
+    // 실기기 제보(2026-12-18 02:20 로지분할) — 20:46 `대치동 → 언남동 55,000원` 을 탄 뒤 다른 콜들을 거쳐
+    // 2시간 넘게 지난 02:20 에 같은 콜이 다시 읽혔는데, 한쪽은 `대치동`, 다른 쪽은 `대치동 은마아파트` 로
+    // 읽혀 장부에 한 건이 더 들어갔다.
+
+    @Test
+    fun `v1_1_25 - 다른 콜 뒤 동 이름과 상세 주소가 섞인 같은 콜은 장부에 두 번 안 들어간다`() {
+        settings.autoEntryEnabled = true
+        val base = 50_000_000L
+        val first = intake.handleScreen(
+            roji,
+            listOf("로지D1", "출발", "대치동", "도착", "언남동", "예상요금 55,000원", "배차완료"),
+            now = base,
+            appLabel = "로지분할"
+        )!!
+        assertTrue(first.storedNew)
+        assertNotNull("첫 콜이 장부에 안 들어갔어요", first.ride)
+        assertEquals(1, repo.counts().first)
+
+        // 그 사이 다른 콜을 한 건 잡았다 (07:00 쯔음)
+        intake.handleScreen(
+            roji,
+            listOf("로지D1", "출발", "삼성동", "도착", "역삼동", "예상요금 45,000원", "배차완료"),
+            now = base + 20 * 60_000L,
+            appLabel = "로지분할"
+        )
+        assertEquals(2, repo.counts().first)
+
+        // 5시간 34분 뒤 같은 콜이 상세 주소와 함께 다시 읽혔다 — 새 콜이 아니다
+        val again = intake.handleScreen(
+            roji,
+            listOf("로지D1", "출발", "대치동 은마아파트", "도착", "언남동", "예상요금 55,000원", "배차완료"),
+            now = base + 334 * 60_000L,
+            appLabel = "로지분할"
+        )!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", again.storedNew)
+        assertNull("같은 콜이 장부에 두 번 들어갔어요", again.ride)
+        assertEquals("같은 콜이 장부에 두 번 들어갔어요", 2, repo.counts().first)
+    }
 }

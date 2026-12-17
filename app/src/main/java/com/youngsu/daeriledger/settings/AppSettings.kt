@@ -62,6 +62,10 @@ class AppSettings private constructor(context: Context) {
 
         /** 어플 스티커를 처음 켜는 안내(앱 고르기)를 마쳤는지 — v1.1.1 */
         private const val KEY_STICKER_ONBOARDED = "sticker_onboarding_done"
+
+        // ---- 운행 중 / 퇴근 정지 (v1.1.25)
+        private const val KEY_WORK_PAUSED = "work_paused"
+        private const val KEY_STICKER_WAS_ON = "sticker_was_on_before_pause"
         private const val KEY_FLOAT_SIZE = "float_icon_size_dp"
         private const val KEY_FLOAT_ALPHA = "float_icon_alpha"
         private const val KEY_FLOAT_X = "float_icon_x"
@@ -440,6 +444,29 @@ class AppSettings private constructor(context: Context) {
     var seenCallsSeenAt: Long
         get() = prefs.getLong(KEY_SEEN_AT, 0L)
         set(value) = prefs.edit().putLong(KEY_SEEN_AT, value).apply()
+
+    // ============================================ 운행 중 / 퇴근 정지 (v1.1.25)
+
+    /**
+     * **`퇴근 (정지)` 상태인지** (v1.1.25) — true 면 접근성 서비스가 창 트리를 **전혀 읽지 않는다**.
+     *
+     * 사용자 요청(2026-12-18): 홈 상단 `운행 중 / 퇴근 (정지)` 스위치로 퇴근할 때 자동 콜 감지와
+     * 어플 스티커를 한 번에 멈춘다. 앱을 켜 둔 채 다른 앱에 잠깐 갔다 오는 것(`onResume`)으로는
+     * 풀리지 않고, **앱을 새로 실행**했을 때만 `운행 중` 으로 돌아간다 ([com.youngsu.daeriledger.ui.WorkPause]).
+     */
+    var workPaused: Boolean
+        get() = prefs.getBoolean(KEY_WORK_PAUSED, false)
+        set(value) = prefs.edit().putBoolean(KEY_WORK_PAUSED, value).apply()
+
+    /**
+     * **퇴근으로 멈출 때 어플 스티커가 켜져 있었는지** (v1.1.25).
+     *
+     * `운행 중` 으로 돌아올 때 이 값이 true 인 사람만 스티커를 다시 켠다 —
+     * 원래 스티커를 안 쓰던 사람은 `운행 중` 을 눌러도 스티커가 켜지지 않는다.
+     */
+    var stickerWasOnBeforePause: Boolean
+        get() = prefs.getBoolean(KEY_STICKER_WAS_ON, false)
+        set(value) = prefs.edit().putBoolean(KEY_STICKER_WAS_ON, value).apply()
 
     // ============================================ 미니 플로팅 아이콘 (다른 앱 위에 표시)
 

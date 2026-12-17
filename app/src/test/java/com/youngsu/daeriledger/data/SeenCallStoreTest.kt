@@ -1191,6 +1191,79 @@ class SeenCallStoreTest {
         assertEquals(0, store.byId(id)!!.distanceM)
     }
 
+    // ============================================================ v1.1.25
+    // 실기기 제보(2026-12-18 02:20 로지분할) — 20:46 `대치동 → 언남동 55,000원` 을 탄 뒤 다른 콜들을 거쳐
+    // 2시간 넘게 지난 뒤 같은 콜을 다시 읽었는데, 한쪽은 `대치동`(동 이름뿐), 다른 쪽은 `대치동 은마아파트`
+    // (상세 주소)로 읽혀 `sameDetailPlace` 가 false 가 되었고, 그 때문에 "같은 동·다른 건물의 새 운행"으로
+    // 판정돼 장부 중복 검사가 건너뛰어져 한 건이 더 들어갔다.
+
+    @Test
+    fun `v1_1_25 - 중간에 다른 콜을 탔고 2시간이 지나도 동 이름뿐인 같은 콜은 중복으로 막는다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(t, from = "대치동", to = "언남동", amount = 55_000, status = CallStatus.ASSIGNED, program = "roji")
+        )
+        // 그 사이 다른 콜을 한 건 잡았다 — 그래도 같은 콜의 차단은 풀리지 않는다 (v1.0.57)
+        store.insert(
+            call(
+                t + 20 * 60_000L, from = "삼성동", to = "역삼동", amount = 45_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
+        val later = t + 154 * 60_000L // 20:46 → 02:20
+        // 동 이름뿐인 칸은 어느 건물인지 알 수 없다 — "다른 건물"로 단정하지 않고 장부 중복 검사를 타게 한다
+        assertFalse(
+            "동 이름뿐인 상대를 다른 건물로 단정해 장부 중복 검사를 건너뛰었어요",
+            store.hasDifferentDetailDriven("roji", "대치동 은마아파트", "언남동", 55_000, later)
+        )
+        val twin = store.findRecentDuplicate(
+            "roji", "대치동 은마아파트", "언남동", 55_000, later, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜인데 새 줄이 생겼어요", twin)
+        assertEquals(id, twin!!.id)
+        assertEquals("같은 콜이 여러 건으로 쌓겼어요", 2, store.count())
+    }
+
+    @Test
+    fun `v1_1_25 - 동 이름뿐인 쪽이 나중에 읽혀도 상세 주소가 같으면 같은 콜이다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            call(
+                t, from = "대치동 은마아파트", to = "언남동", amount = 55_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
+        val later = t + 154 * 60_000L
+        assertFalse(
+            store.hasDifferentDetailDriven("roji", "대치동", "언남동", 55_000, later)
+        )
+        val twin = store.findRecentDuplicate(
+            "roji", "대치동", "언남동", 55_000, later, newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("동 이름만 적힌 옛 화면을 새 콜로 읽었어요", twin)
+        assertEquals(id, twin!!.id)
+    }
+
+    @Test
+    fun `v1_1_25 - 양쪽 다 건물까지 적힌 콜은 지금처럼 따로 세운다`() {
+        val t = 1_622_000_000_000L
+        store.insert(
+            call(t, from = "정자동 젤존빌딩", to = "수내동", amount = 15_000, status = CallStatus.ASSIGNED, program = "colmaner")
+        )
+        val later = t + 121 * 60_000L
+        // 건물이 다르면 새 운행이다 (v1.0.58 그대로)
+        assertTrue(
+            "건물까지 다른 새 콜인데 장부 중복 검사를 건너뛰지 않았어요",
+            store.hasDifferentDetailDriven("colmaner", "정자동 백궁빌딩", "수내동", 15_000, later)
+        )
+        assertNull(
+            "건물이 다른 새 콜을 중복으로 막았어요",
+            store.findRecentDuplicate(
+                "colmaner", "정자동 백궁빌딩", "수내동", 15_000, later, newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
     @Test
     fun `v1_1_19 - 거리를 아직 못 채운 줄만 골라낸다`() {
         val pending = store.insert(call(3_000L, from = "구갈동").copy(atLat = 37.30, atLng = 127.10))

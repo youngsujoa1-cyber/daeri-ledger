@@ -9,6 +9,7 @@ import com.youngsu.daeriledger.databinding.ScreenTodayBinding
 import com.youngsu.daeriledger.ui.MainActivity
 import com.youngsu.daeriledger.ui.Screen
 import com.youngsu.daeriledger.ui.StickerToggle
+import com.youngsu.daeriledger.ui.WorkPause
 import com.youngsu.daeriledger.ui.dialog.ExpenseDialog
 import com.youngsu.daeriledger.ui.seen.SeenCallsActivity
 import com.youngsu.daeriledger.util.BizTime
@@ -49,10 +50,20 @@ class TodayScreen(private val activity: MainActivity) : Screen {
         }
         // 홈 맨 위 스티커 칩 — 설정 화면과 같은 규칙으로 켜고 끈다 (v1.0.45)
         binding.stickerToggle.setOnClickListener {
-            StickerToggle.toggle(activity, activity.settings, stickerCount())
-            refreshStickerChip()
+            // v1.1.25 — `퇴근 (정지)` 인데 스티커를 직접 켜면 정지도 함께 풀어
+            //  "켜졌는데 스티커가 안 뜨는" 어색함을 없앤다
+            val wasPaused = activity.settings.workPaused
+            val nowOn = StickerToggle.toggle(activity, activity.settings, stickerCount())
+            if (nowOn && wasPaused) {
+                activity.settings.workPaused = false
+                activity.settings.stickerWasOnBeforePause = false
+                activity.toast("어플 스티커를 켜서 운행 중으로 바꿨어요")
+            }
+            refreshTopChips()
         }
-        refreshStickerChip()
+        // v1.1.25 — 운행 중 ↔ 퇴근 (정지): 자동 콜 감지와 어플 스티커를 한 번에 멈춘다·켠다
+        binding.workToggle.setOnClickListener { toggleWorkPause() }
+        refreshTopChips()
         // v1.1.24 — 폴드7 커버처럼 화면이 짧으면 `오늘 운행 0건` 아래 안내 글자가 오른쪽 아래
         //  `+ 운행 기록` 버튼과 겹쳤다. 버튼 폭 + 오른쪽 여백을 재서 안내 칸이 그만큼 비우게 한다.
         binding.fabAddRide.doOnLayout { fab ->
@@ -61,12 +72,42 @@ class TodayScreen(private val activity: MainActivity) : Screen {
         }
     }
 
-    /** 스티커 칩의 글자·색 — 켜져 있으면 노란 알약, 꺼져 있으면 회색 알약 */
-    private fun refreshStickerChip() {
+    /** 위쪽 칩들의 글자·색 — 스티커 칩(노란/회색)과 `운행 중 / 퇴근 (정지)` 칩 (v1.1.25) */
+    private fun refreshTopChips() {
         val on = StickerToggle.isOn(activity, activity.settings)
         binding.stickerToggle.text = if (on) "어플 스티커 켜짐" else "어플 스티커 꺼짐"
         binding.stickerToggle.setTextColor(activity.color(if (on) R.color.accent else R.color.text_secondary))
         binding.stickerToggle.setBackgroundResource(if (on) R.drawable.bg_pill_accent else R.drawable.bg_pill)
+
+        // 왼쪽 `● 운행 중 / ● 퇴근 (정지)` — 정지일 때는 안내 바를 함께 보여 주고 목록을 그만큼 내린다
+        val paused = activity.settings.workPaused
+        binding.workToggle.text = if (paused) "● 퇴근 (정지)" else "● 운행 중"
+        binding.workToggle.setTextColor(activity.color(if (paused) R.color.text_secondary else R.color.accent))
+        binding.workToggle.setBackgroundResource(if (paused) R.drawable.bg_pill else R.drawable.bg_pill_accent)
+        binding.pausedBar.visibility = if (paused) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * `운행 중` ↔ `퇴근 (정지)` 를 돌린다 (v1.1.25).
+     *
+     * 퇴근을 누르면 스티커가 떠 있던 경우만 끄고([WorkPause]), 다시 나가면 **원래 스티커를 쓰던
+     * 사람만** 스티커를 같이 켠다 — 스티커를 안 쓰던 사람은 `운행 중` 만 된다.
+     */
+    private fun toggleWorkPause() {
+        val settings = activity.settings
+        if (settings.workPaused) {
+            WorkPause.resumeWork(activity, settings)
+            val sticker = StickerToggle.isOn(activity, settings)
+            activity.toast(
+                if (sticker) "운행 중 · 자동 콜 감지와 어플 스티커를 다시 켰어요"
+                else "운행 중 · 자동 콜 감지를 다시 켰어요"
+            )
+        } else {
+            val stickerOn = StickerToggle.isOn(activity, settings)
+            WorkPause.pauseWork(activity, settings, stickerOn)
+            activity.toast("퇴근 (정지) · 자동 콜 감지와 어플 스티커를 멈췄어요")
+        }
+        refreshTopChips()
     }
 
     /** 스티커로 뜰 앱 수 — 새 목록으로 옮겼으면 저장값만 세고, 아니면 설치 앱을 한 번 흘어본다 */
@@ -115,7 +156,7 @@ class TodayScreen(private val activity: MainActivity) : Screen {
             seenCallDroppedNewest = newestDropped,
             seenCallDrivenNewest = newestDriven
         )
-        refreshStickerChip()
+        refreshTopChips()
     }
 
     /** 오늘(영업일)을 휴무로 표시하거나 해제한다 */

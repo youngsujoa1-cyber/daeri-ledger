@@ -117,6 +117,17 @@ class CallCaptureService : AccessibilityService() {
     private lateinit var settings: AppSettings
     private lateinit var intake: CallIntake
 
+    /**
+     * 설정을 아직 안 읽었으면 지금 읽어 온다 (v1.1.25).
+     *
+     * `퇴근 (정지)` 판단은 화면이 꺼졌는지·이벤트 종류보다 **먼저** 해야 해서 함수로 둔다 —
+     * `::settings` 초기화 검사를 여기저기 반복하지 않게.
+     */
+    private fun settingsOrNow(): AppSettings {
+        if (!::settings.isInitialized) settings = AppSettings.get(this)
+        return settings
+    }
+
     private val labelCache = HashMap<String, String>()
 
     /** 창(패키지+창 id)마다 따로 — 세 앱을 번갈아 봐도 서로의 갱신을 막지 않는다 (v1.0.45) */
@@ -140,8 +151,9 @@ class CallCaptureService : AccessibilityService() {
         contentThrottle.clear()
         CallNotifier.ensureChannels(this)
         // 스티커는 이제 접근성 오버레이 창으로 떠 **통화 중에도 보인다** — 떠 있던 스티커를 그 창으로 옮긴다
+        // v1.1.25 — `퇴근 (정지)` 상태에서는 스티커를 다시 띄우지 않는다 (정지 전에 켜 둔 설정이 남아 있어도)
         active = this
-        if (settings.floatIconEnabled) {
+        if (settings.floatIconEnabled && !settings.workPaused) {
             FloatingIconService.start(this)
             FloatingIconService.rebuildAfterHostChange(this)
         }
@@ -169,6 +181,9 @@ class CallCaptureService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // v1.1.25 — 홈 상단 `퇴근 (정지)` 상태면 **아무것도 읽지 않는다.** 창 목록·트리 탐색을
+        //  통째로 하지 않으므로 배터리·CPU 를 쓰지 않는다 (window IPC 도 부르지 않는다)
+        if (settingsOrNow().workPaused) return
         // 화면이 꺼져 있으면 아무것도 읽지 않는다 (v1.1.23) — 주머니 속에서 시계·목록 갱신을 훑던 배터리 소모
         if (!isScreenOn()) return
         if (!::settings.isInitialized) {

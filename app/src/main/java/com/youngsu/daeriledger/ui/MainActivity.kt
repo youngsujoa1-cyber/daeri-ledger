@@ -123,6 +123,15 @@ class MainActivity : AppCompatActivity() {
         InterstitialHelper.attach(this)
 
         maybeShowAccessibilityGuide()
+        // v1.1.25 — `퇴근 (정지)` 로 둔 채 **앱을 새로 실행**하면 `운행 중` 으로 돌아간다.
+        //  앱을 켜 둔 채 다른 앱에 잠깐 갔다 오는 onResume 에서는 풀리지 않는다 —
+        //  savedInstanceState == null 은 `새로 실행`(프로세스 재시작 포함)일 때만 참이다.
+        if (WorkPause.resumeOnLaunch(savedInstanceState == null, this, settings)) {
+            toast(
+                if (StickerToggle.isOn(this, settings)) "앱을 켜서 운행 중 · 자동 콜 감지와 어플 스티커를 다시 켰어요"
+                else "앱을 켜서 운행 중 · 자동 콜 감지를 다시 켰어요"
+            )
+        }
         // 새 판이 올려져 있으면 Play 업데이트 창을 띄운다 (v1.1.21) — 스토어가 없는 기기에서는 조용히 지나간다
         //  `새 판 준비됐어요` 안내 막대는 하단 탭 바(bottomNav) **위에** 띄워 탭 글자·광고 배너를 가리지 않는다 (v1.1.24)
         binding.root.post {
