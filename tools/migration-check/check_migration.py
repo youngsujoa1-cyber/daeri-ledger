@@ -235,11 +235,15 @@ def source_alignment():
         src))
     guard = "if (!hasColumn(db, T_SPOTS, C_SERVICE))" in src and \
             "if (!hasColumn(db, T_SPOTS, C_AREA))" in src
-    expect("소스 DB_VERSION", version, 8)
+    expect("소스 DB_VERSION", version, 9)
     expect("onUpgrade 에 떴던 콜 테이블(v5)", "if (oldVersion < 5) createSeenCalls(db)" in src, True)
     expect("onUpgrade 에 결제 칸(v6)", "if (oldVersion < 6) addSeenCallPaymentColumn(db)" in src, True)
     expect("onUpgrade 에 경유 배지 칸(v7)", "if (oldVersion < 7) addSeenCallViaBadgeColumn(db)" in src, True)
     expect("onUpgrade 에 운행 시간·GPS 칸(v8)", "if (oldVersion < 8) addDurationColumns(db)" in src, True)
+    expect("onUpgrade 에 떴던 콜 거리 칸(v9)",
+           "if (oldVersion < 9) addSeenCallDistanceColumns(db)" in src, True)
+    expect("v9 는 hasColumn 으로 확인",
+           "if (!hasColumn(db, T_SEEN_CALLS, C_AT_LAT))" in src, True)
     expect("운행 시간 칸 이름",
            re.search(r'const val C_DURATION = "([^"]+)"', src).group(1), "duration_minutes")
     for column, const in (("from_lat", "C_FROM_LAT"), ("from_lng", "C_FROM_LNG"),
@@ -331,6 +335,18 @@ def migrate_to_v8(db):
     db.commit()
 
 
+def migrate_to_v9(db):
+    """앱 onUpgrade 의 `< 9` 부분 그대로 — 떴던 콜의 내 위치·출발지까지 거리 (v1.1.19)"""
+    if "at_lat" not in column_names(db, "seen_calls"):
+        db.execute("ALTER TABLE seen_calls ADD COLUMN at_lat REAL")
+    if "at_lng" not in column_names(db, "seen_calls"):
+        db.execute("ALTER TABLE seen_calls ADD COLUMN at_lng REAL")
+    if "distance_m" not in column_names(db, "seen_calls"):
+        db.execute("ALTER TABLE seen_calls ADD COLUMN distance_m INTEGER")
+    db.execute("PRAGMA user_version = 9")
+    db.commit()
+
+
 V1_SCHEMA_BEFORE = T_RIDES_V2  # v1 에도 운행 테이블은 같은 모양이었다
 
 
@@ -348,6 +364,7 @@ def check_v2_to_v4(tmp: Path):
     migrate_v2_to_v3(db)
     migrate_v3_to_v7(db)
     migrate_to_v8(db)
+    migrate_to_v9(db)
     after_cols = column_names(db, "rides")
     expect("기존 운행 건수 유지", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], before_count)
     expect("기존 건수 = 11,876", before_count, RIDES)
@@ -365,7 +382,7 @@ def check_v2_to_v4(tmp: Path):
            .fetchone()[0], RIDES)
     expect("지출 건수 유지", db.execute("SELECT COUNT(*) FROM expenses").fetchone()[0], EXPENSES)
     expect("휴무일 유지", db.execute("SELECT COUNT(*) FROM off_days").fetchone()[0], OFF_DAYS)
-    expect("user_version", db.execute("PRAGMA user_version").fetchone()[0], 8)
+    expect("user_version", db.execute("PRAGMA user_version").fetchone()[0], 9)
 
     # v1.1.0 — Pro 병합으로 v5(떴던 콜)·v6(결제 칸)·v7(경유 배지)까지 한 번에 올라온다
     seen_cols = column_names(db, "seen_calls")
@@ -376,6 +393,8 @@ def check_v2_to_v4(tmp: Path):
     expect("떴던 콜 배차·완료 시각(v8)", "assigned_at" in seen_cols and "completed_at" in seen_cols, True)
     expect("떴던 콜 GPS 칸(v8)", all(c in seen_cols for c in
                                   ("from_lat", "from_lng", "to_lat", "to_lng")), True)
+    expect("떴던 콜 내 위치·거리 칸(v9)", all(c in seen_cols for c in
+                                         ("at_lat", "at_lng", "distance_m")), True)
     db.execute(
         "INSERT INTO seen_calls (captured_at, program_id, program_label, from_place, to_place,"
         " amount, status, package_name, payment, via_badge)"
@@ -482,6 +501,7 @@ def check_v1_to_v4(tmp: Path):
         db.execute("ALTER TABLE rides ADD COLUMN via_place TEXT NOT NULL DEFAULT ''")
     migrate_v3_to_v7(db)                                          # if (oldVersion < 4)
     migrate_to_v8(db)                                             # if (oldVersion < 8)
+    migrate_to_v9(db)                                             # if (oldVersion < 9)
     expect("v1 운행 건수 유지", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], before)
     expect("v1 기존 값 지문 동일", fingerprint(db), fp)
     expect("v1 → 경유 칸 생김", column_names(db, "rides")[17], "via_place")
