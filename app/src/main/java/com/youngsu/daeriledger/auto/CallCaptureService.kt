@@ -189,7 +189,8 @@ class CallCaptureService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             // v1.1.1 — 0.1~0.2초 만에 떴다 사라지는 콜 팝업도 놓치지 않게 창 변화까지 받는다.
-            //  같은 화면은 ScreenDebounce(250ms)가 막아 주므로 바뀐 새 콜만 더 빨리 읽힌다
+            //  같은 화면은 ScreenDebounce(0.12초)가, 같은 앱의 내용 갱신은 ScreenScanThrottle(0.25초)이
+            //  막아 주므로 바뀐 새 콜만 더 빨리 읽힌다
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> Unit
             else -> return
         }
