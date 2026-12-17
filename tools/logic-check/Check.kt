@@ -18,6 +18,8 @@ import com.youngsu.daeriledger.data.ServiceType
 import com.youngsu.daeriledger.data.SpotAggregator
 import com.youngsu.daeriledger.data.SpotReport
 import com.youngsu.daeriledger.data.SpotTimeBands
+import com.youngsu.daeriledger.auto.ScreenScanThrottle
+import com.youngsu.daeriledger.auto.normalizeWhitespace
 import com.youngsu.daeriledger.location.LocationPolicy
 import com.youngsu.daeriledger.ui.widget.CalendarGrid
 import com.youngsu.daeriledger.ui.widget.PressTracker
@@ -1349,11 +1351,17 @@ fun main() {
     expect("기기 시계보다 5분 앞선 좌표 = 안 씀", LocationPolicy.isFresh(now + 300_000L, now, LocationPolicy.DEFAULT_MAX_CACHE_AGE_MS), false)
     expect("좌표 나이(미래도 0)", LocationPolicy.ageMs(now + 5_000L, now), 0L)
 
-    // ② 제공자 하나만 고르지 않는다 — GPS·네트워크·융합을 함께
+    // ② 제공자 — 융합이 있으면 그것 **하나만** (v1.1.23 배터리), 없으면 GPS·네트워크 둘 다
     expect("제공자: GPS+네트워크", LocationPolicy.providers(gps = true, network = true), listOf("gps", "network"))
-    expect("제공자: 융합+GPS+네트워크", LocationPolicy.providers(gps = true, network = true, fused = true), listOf("fused", "gps", "network"))
+    expect("제공자: 융합이 있으면 융합만", LocationPolicy.providers(gps = true, network = true, fused = true), listOf("fused"))
     expect("제공자: 네트워크만 켜짐", LocationPolicy.providers(gps = false, network = true), listOf("network"))
     expect("제공자: 위치 서비스 꺼짐", LocationPolicy.providers(gps = false, network = false), emptyList<String>())
+    // ②-1 갱신 주기는 5초·15m, 워치독은 30초마다 점검해 35초 조용하면 다시 (v1.1.23)
+    expect("갱신 간격 5초", LocationPolicy.UPDATE_INTERVAL_MS, 5_000L)
+    expect("갱신 거리 15m", LocationPolicy.UPDATE_DISTANCE_M, 15f)
+    expect("워치독 점검 30초", LocationPolicy.WATCHDOG_INTERVAL_MS, 30_000L)
+    expect("워치독 침묵 35초", LocationPolicy.WATCHDOG_SILENCE_MS, 35_000L)
+    expect("워치독은 점검 주기보다 길어야 한다", LocationPolicy.WATCHDOG_SILENCE_MS > LocationPolicy.WATCHDOG_INTERVAL_MS, true)
 
     // ③ 새 측정 받기 — 늦게 온 옛 측정은 버리고, 부정확한 네트워크 좌표가 GPS 를 덮지 않게
     expect("새 측정: 기존 없음 → 받는다", LocationPolicy.acceptFix(now, 20f, 0L, 0f), true)
@@ -1379,11 +1387,26 @@ fun main() {
     expect("정자동→동탄 = 따라간다",
         LocationPolicy.shouldFollowMap(37.366, 127.108, 37.200, 127.095), true)
 
-    // ⑤ 감시자 재등록 기준 — 20초 조용하면 다시
+    // ⑤ 감시자 재등록 기준 — 35초 조용하면 다시 (v1.1.23: 20초 → 35초)
     expect("감시자: 등록 실패 → 다시 건다", LocationPolicy.shouldRestartWatchdog(0, now, now), true)
     expect("감시자: 측정 10초 전 → 그대로", LocationPolicy.shouldRestartWatchdog(2, now - 10_000, now), false)
-    expect("감시자: 측정 25초 전 → 다시 잰다", LocationPolicy.shouldRestartWatchdog(2, now - 25_000, now), true)
+    expect("감시자: 측정 30초 전 → 그대로", LocationPolicy.shouldRestartWatchdog(2, now - 30_000, now), false)
+    expect("감시자: 측정 36초 전 → 다시 잰다", LocationPolicy.shouldRestartWatchdog(2, now - 36_000, now), true)
     expect("감시자: 한 번도 측정 없음 → 다시 잰다", LocationPolicy.shouldRestartWatchdog(2, 0L, now), true)
+
+    // ⑤-1 v1.1.23 배터리 — 내용 갱신 스로틀(같은 앱 250ms에 한 번)과 글자 공백 정규화
+    run {
+        val throttle = ScreenScanThrottle(minIntervalMs = 250L)
+        expect("스로틀: 처음엔 훑는다", throttle.allow("logi.d1", now), true)
+        expect("스로틀: 50ms 뒤 내용 갱신 → 안 훑는다", throttle.allow("logi.d1", now + 50), false)
+        expect("스로틀: 249ms 뒤 → 안 훑는다", throttle.allow("logi.d1", now + 249), false)
+        expect("스로틀: 250ms 뒤 → 훑는다", throttle.allow("logi.d1", now + 250), true)
+        expect("스로틀: 다른 앱은 따로 센다", throttle.allow("logi.d2", now + 260), true)
+        expect("스로틀: 시계가 뒤로 가도 막지 않는다", throttle.allow("logi.d1", now), true)
+        expect("공백 정규화: 줄바꿈·탭을 한 칸으로", normalizeWhitespace(" 줄\n바꿈\t탭 "), "줄 바꿈 탭")
+        expect("공백 정규화: 공백 없는 글자는 그대로", normalizeWhitespace("1.4K"), "1.4K")
+        expect("공백 정규화: 빈 글자", normalizeWhitespace(""), "")
+    }
 
     // ⑥ 오래된 좌표 표시
     expect("좌표 30초 전 = 최신", LocationPolicy.staleLabel(30_000), null)

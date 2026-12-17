@@ -2,6 +2,7 @@ package com.youngsu.daeriledger.auto
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.os.PowerManager
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -37,6 +38,20 @@ import com.youngsu.daeriledger.settings.AppSettings
  * **v1.1.19 — `떴던 콜` 거리용 내 위치.** 콜을 저장할 때 그 순간의 마지막 알려진 위치를
  * [com.youngsu.daeriledger.auto.CallIntake] 가 함께 남겨, `떴던 콜` 카드에 `내 위치 450m` 처럼 보여 준다.
  *
+ * **v1.1.23 — 배터리 소모 제보(`"배터리가 너무 빨리 단다"`) 수정.** 대리 앱을 띄워 두고 대기하면
+ * 시계·오더 목록이 몇 초에 한 번 다시 그려지고, 그때마다 [onAccessibilityEvent] 가 왔다. 예전에는
+ * 디바운스로 버릴 화면도 **먼저 `windows` IPC 와 전체 트리 탐색을 다 돌린 뒤에야** 버려서, 화면이
+ * 그대로여도 CPU 가 1초에 수십 번 깼다. 지금은
+ *
+ * 1. 화면이 꺼져 있으면([PowerManager.isInteractive] `false`) 이벤트 초입에서 바로 돌아간다 —
+ *    주머니 속에서 시계·목록 갱신을 훑지 않는다.
+ * 2. **트리 탐색 전 스로틀**([ScreenScanThrottle]) — 같은 앱의 `content-changed`·`scrolled` 는
+ *    250ms([CONTENT_THROTTLE_MS])에 한 번만 훑는다. 창이 뜨고 사라지는 순간
+ *    (`window-state-changed`·`windows-changed`)은 스로틀 없이 **바로** 읽는다 — 0.1~0.2초 콜 팝업을
+ *    놓치지 않기 위해서다.
+ * 3. 같은 창 서명의 재파싱 간격을 0.12초([SCREEN_DEBOUNCE_MS])·상한 0.45초([SCREEN_MAX_WAIT_MS])로
+ *    조정하고, 글자 정규화는 [normalizeWhitespace] 로 바꿔 노드마다 생기던 정규식 할당을 없앴다.
+ *
  * 이 서비스는 화면 글자를 **읽기만** 한다 — 누르거나 입력하지 않는다.
  */
 class CallCaptureService : AccessibilityService() {
@@ -44,19 +59,32 @@ class CallCaptureService : AccessibilityService() {
     companion object {
         /**
          * 같은 창을 다시 읽는 최소 간격 — 화면이 조용해지면 이만큼 뒤에 읽는다.
-         * v1.0.61: 1.2초 → 0.5초 · v1.0.71: 0.5초 → 0.25초 · **v1.1.19: 0.25초 → 0.08초** (사용자: `"들어오다사라지는것들못읽더라고"`)
+         * v1.0.61: 1.2초 → 0.5초 · v1.0.71: 0.5초 → 0.25초 · v1.1.19: 0.25초 → 0.08초 ·
+         * **v1.1.23: 0.12초** — 배터리 제보를 잡으면서 트리 탐색 전 스로틀([CONTENT_THROTTLE_MS])이
+         * 내용 갱신을 먼저 거르게 됐다. 서명이 **바뀐** 새 콜은 서명 비교에서 바로 통과하므로
+         * 콜 인식 지연은 없다(같은 글자를 다시 파싱하는 간격만 조금 넓혔다).
          */
-        internal const val SCREEN_DEBOUNCE_MS = 80L
+        internal const val SCREEN_DEBOUNCE_MS = 120L
 
         /**
          * 화면이 계속 바뀌어도(시계·오더 목록 갱신) 이만큼 지나면 무조건 한 번 읽는다.
-         * v1.0.61: 1초 · v1.0.71: 0.5초 · **v1.1.19: 0.5초 → 0.2초** — 디바운스와 같은 2.5배 비율이다.
+         * v1.0.61: 1초 · v1.0.71: 0.5초 · v1.1.19: 0.2초 · **v1.1.23: 0.45초**.
          *
          * 배차가 걸리면 콜 팝업이 0.1~0.2초 만에 사라지는 앱이 있어, 예전 간격으로는 읽기 전에
          * 화면이 없어졌다. 같은 화면은 [ScreenDebounce] 가 서명으로 막아 주므로, 간격을 좁혀도
-         * 같은 글자를 다시 파싱하지는 않는다.
+         * 같은 글자를 다시 파싱하지는 않는다. 창이 뜨고 사라지는 순간(`windows-changed`)은
+         * 이 값과 상관없이 바로 읽는다.
          */
-        internal const val SCREEN_MAX_WAIT_MS = 200L
+        internal const val SCREEN_MAX_WAIT_MS = 450L
+
+        /**
+         * 같은 앱의 **내용 갱신**(`content-changed`·`scrolled`)을 훑는 최소 간격 (v1.1.23).
+         *
+         * 이 시간 안에 들어온 내용 갱신 이벤트는 `windows` IPC·트리 탐색을 **시작조차 하지 않고** 돌아간다.
+         * 새 콜은 창이 새로 뜨는 순간(`window-state-changed`·`windows-changed`)에 바로 읽히고,
+         * 이미 떠 있는 창의 글자만 바뀌는 경우에도 0.25초면 읽히므로 인식 지연은 사실상 없다.
+         */
+        internal const val CONTENT_THROTTLE_MS = 250L
 
         /** 한 창에서 읽는 글자 최대 개수 — 큰 화면에서도 부담 없게 */
         private const val MAX_TEXTS = 240
@@ -94,6 +122,12 @@ class CallCaptureService : AccessibilityService() {
     /** 창(패키지+창 id)마다 따로 — 세 앱을 번갈아 봐도 서로의 갱신을 막지 않는다 (v1.0.45) */
     private val debounce = ScreenDebounce(SCREEN_DEBOUNCE_MS, SCREEN_MAX_WAIT_MS)
 
+    /** 앱마다 내용 갱신 스캔 간격 — 트리 탐색 전에 거른다 (v1.1.23) */
+    private val contentThrottle = ScreenScanThrottle(CONTENT_THROTTLE_MS)
+
+    /** 화면 꺼짐 판단용 — 처음 이벤트에서 한 번만 받아 둔다 (v1.1.23) */
+    private var power: PowerManager? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         settings = AppSettings.get(this)
@@ -103,6 +137,7 @@ class CallCaptureService : AccessibilityService() {
         settings.turnOffAutoEntryOnce()
         intake = CallIntake(this)
         debounce.clear()
+        contentThrottle.clear()
         CallNotifier.ensureChannels(this)
         // 스티커는 이제 접근성 오버레이 창으로 떠 **통화 중에도 보인다** — 떠 있던 스티커를 그 창으로 옮긴다
         active = this
@@ -134,6 +169,8 @@ class CallCaptureService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // 화면이 꺼져 있으면 아무것도 읽지 않는다 (v1.1.23) — 주머니 속에서 시계·목록 갱신을 훑던 배터리 소모
+        if (!isScreenOn()) return
         if (!::settings.isInitialized) {
             settings = AppSettings.get(this)
             intake = CallIntake(this)
@@ -167,6 +204,13 @@ class CallCaptureService : AccessibilityService() {
         }
 
         val now = System.currentTimeMillis()
+        // 같은 앱의 내용 갱신은 0.25초에 한 번만 훑는다 (v1.1.23).
+        // 창이 새로 뜨거나 사라지는 순간(state·windows changed)은 여기서 막지 않는다 — 바로 읽는다.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
+            if (!contentThrottle.allow(eventPackage, now)) return
+        }
         // 대리 앱 창을 **앱별로 묶어** 모두 읽는다 — 로지 D1·D2·D3 를 함께 띄워도 셋 다 본다 (v1.0.45)
         val groups = readWindowGroups()
         if (groups.isEmpty()) return
@@ -194,6 +238,20 @@ class CallCaptureService : AccessibilityService() {
         }
     }
 
+    /**
+     * 화면이 켜져 있는가 (v1.1.23).
+     *
+     * 꺼져 있으면 접근성 이벤트가 와도 읽지 않는다 — 대리 앱이 화면 밖에서 시계·목록을 갱신하는 동안
+     * `windows` IPC 와 트리 탐색으로 CPU 를 깨우지 않게. 판단할 수 없으면 `true` 로 두어(예전처럼 읽는다)
+     * 콜을 놓치는 쪽으로 기울지 않게 한다.
+     */
+    private fun isScreenOn(): Boolean {
+        val manager = power ?: runCatching {
+            getSystemService(Context.POWER_SERVICE) as? PowerManager
+        }.getOrNull()?.also { power = it }
+        return manager?.isInteractive ?: true
+    }
+
     /** 앱 표시 이름 — `로지분할`·`콜마너분할`·`TMAP 대리 기사님` 같은 분할 앱을 이름으로 알아보려고 */
     private fun appLabelOf(packageName: String): String {
         labelCache[packageName]?.let { return it }
@@ -211,6 +269,7 @@ class CallCaptureService : AccessibilityService() {
 
     override fun onDestroy() {
         debounce.clear()
+        contentThrottle.clear()
         if (active === this) {
             active = null
             // 이 창에 기대어 떠 있던 스티커는 함께 사라진다 — 앱 오버레이로 다시 띄우게 한다
@@ -269,24 +328,36 @@ class CallCaptureService : AccessibilityService() {
         return out
     }
 
-    /** 화면 트리 하나의 글자를 위에서 아래로 모은다 */
+    /**
+     * 화면 트리 하나의 글자를 위에서 아래로 모은다.
+     *
+     * v1.1.23 — 노드마다 `Regex("\\s+")` 를 새로 만들던 것을 [normalizeWhitespace] 로 바꾸고,
+     * (노드·깊이) `Pair` 를 노드 수만큼 만들던 것도 큐 두 개로 바꿨다. 한 창을 훑을 때 최대 240개
+     * 노드를 지나므로 이 할당이 그대로 GC·CPU 부담이었다. 다 쓴 [AccessibilityNodeInfo] 는
+     * API 33 에서 `recycle()` 이 무효가 됐고, 남은 참조는 큐가 비면 함께 사라지므로 따로 붙들지 않는다.
+     */
     private fun collectFrom(root: AccessibilityNodeInfo, out: MutableList<String>) {
-        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-        queue.add(root to 0)
-        while (queue.isNotEmpty() && out.size < MAX_TEXTS) {
-            val (node, depth) = queue.removeFirst()
+        val nodes = ArrayDeque<AccessibilityNodeInfo>()
+        val depths = ArrayDeque<Int>()
+        nodes.add(root)
+        depths.add(0)
+        while (nodes.isNotEmpty() && out.size < MAX_TEXTS) {
+            val node = nodes.removeFirst()
+            val depth = depths.removeFirst()
             if (depth > MAX_DEPTH) continue
             node.text?.toString()?.let { raw ->
-                val text = raw.replace(Regex("\\s+"), " ").trim()
+                val text = normalizeWhitespace(raw)
                 // `TextView`·`android.widget.ImageView` 처럼 위젯 클래스 이름만 적힌 줄은 콜 화면 글자가 아니다 (v1.0.68)
                 if (text.isNotEmpty() && !CallPrograms.isViewClassName(text)) out.add(text)
             }
             node.contentDescription?.toString()?.let { raw ->
-                val text = raw.replace(Regex("\\s+"), " ").trim()
+                val text = normalizeWhitespace(raw)
                 if (text.isNotEmpty() && text.length <= 60 && !CallPrograms.isViewClassName(text)) out.add(text)
             }
             for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it to depth + 1) }
+                val child = node.getChild(i) ?: continue
+                nodes.add(child)
+                depths.add(depth + 1)
             }
         }
     }

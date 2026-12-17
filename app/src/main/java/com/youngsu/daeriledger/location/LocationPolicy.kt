@@ -30,15 +30,23 @@ object LocationPolicy {
     /** 한 번 측정에 기다리는 최대 시간 */
     const val FIX_TIMEOUT_MS = 8_000L
 
-    /** 이만큼 새 측정이 없으면 강제로 다시 잰다 (실내·차 안에서 제공자 등록만으로는 안 올 때) */
-    const val WATCHDOG_SILENCE_MS = 20_000L
+    /**
+     * 이만큼 새 측정이 없으면 강제로 다시 잰다 (실내·차 안에서 제공자 등록만으로는 안 올 때)
+     * v1.1.23: 20초 → 35초 · 점검 주기 15초 → 30초 — 콜밭 화면을 켜 둔 채 가만히 있어도
+     * 20초마다 강제 측정(`getCurrentLocation`)을 걸어 GPS 를 깨우던 것이 배터리 소모의 큰 몫이었다.
+     */
+    const val WATCHDOG_SILENCE_MS = 35_000L
 
-    /** 강제 재측정 점검 주기 */
-    const val WATCHDOG_INTERVAL_MS = 15_000L
+    /** 강제 재측정 점검 주기 (v1.1.23: 15초 → 30초) */
+    const val WATCHDOG_INTERVAL_MS = 30_000L
 
-    /** 연속 갱신 최소 간격·최소 이동 — 배터리를 아끼면서 파란 점은 따라오게 */
-    const val UPDATE_INTERVAL_MS = 2_000L
-    const val UPDATE_DISTANCE_M = 5f
+    /**
+     * 연속 갱신 최소 간격·최소 이동 — 배터리를 아끼면서 파란 점은 따라오게.
+     * v1.1.23: 2초·5m → 5초·15m — 대리운전은 차로 움직이므로 15m 면 점이 끊겨 보이지 않고,
+     * 정지해 있을 때 GPS 를 2초마다 깨우지 않아도 된다.
+     */
+    const val UPDATE_INTERVAL_MS = 5_000L
+    const val UPDATE_DISTANCE_M = 15f
 
     /** 목록(거리 정렬)을 다시 그릴 만큼 움직였는가 */
     const val RERENDER_DISTANCE_M = 30.0
@@ -79,13 +87,19 @@ object LocationPolicy {
     }
 
     /**
-     * 함께 물어볼 제공자 — **하나만 고르지 않는다.**
-     * GPS 칩이 측정을 안 주는 실내·차 안·터널에서도 네트워크(융합) 좌표가 오도록 켜진 것을 모두 쓴다.
-     * 융합(안드로이드 12+)이 있으면 맨 앞에 둔다.
+     * 함께 물어볼 제공자.
+     *
+     * **v1.1.23 — 융합이 있으면 융합 하나만 쓴다.** 예전에는 `FUSED + GPS + NETWORK` 를 동시에 돌려
+     * 같은 자리를 세 번 재고 기기를 세 배로 깨웠다(실사용자 제보 `"배터리가 너무 빨리 단다"`).
+     * 안드로이드 12+ 의 융합 제공자는 GPS·네트워크를 안에서 함께 쓰면서 저전력으로 동작하므로,
+     * 융합이 켜져 있으면 GPS 칩을 따로 깨울 이유가 없다.
+     *
+     * 융합이 없거나 꺼져 있는 기기(안드로이드 11 이하 포함)에서는 예전처럼 GPS·네트워크를 **모두** 쓴다 —
+     * 하나가 측정을 안 주는 실내·차 안·터널에서도 좌표가 오게 하기 위해서다.
      */
     fun providers(gps: Boolean, network: Boolean, fused: Boolean = false): List<String> {
-        val list = ArrayList<String>(3)
-        if (fused) list.add(FUSED)
+        if (fused) return listOf(FUSED)
+        val list = ArrayList<String>(2)
         if (gps) list.add(GPS)
         if (network) list.add(NETWORK)
         return list

@@ -23,9 +23,15 @@ import java.util.concurrent.Executor
  *
  * 지금은
  *  - 캐시는 [LocationPolicy.DEFAULT_MAX_CACHE_AGE_MS](20초) 안일 때만 바로 쓰고, 아니면 **실제 측정**을 한다.
- *  - 측정은 켜져 있는 제공자(GPS·네트워크·융합)에 **모두** 건다 — 하나가 안 오면 다른 하나가 온다.
- *  - [Watcher] 는 화면이 켜져 있는 동안 연속 갱신을 받고, [LocationPolicy.WATCHDOG_SILENCE_MS](20초) 넘게
- *    새 측정이 없으면 [LocationPolicy.WATCHDOG_INTERVAL_MS](15초)마다 `getCurrentLocation` 으로 강제로 다시 잰다.
+ *  - 측정은 켜져 있는 제공자 중 **가장 아끼는 하나**에 건다 — 안드로이드 12+ 는 융합(`fused`) 하나,
+ *    융합이 없는 기기는 GPS·네트워크 둘 (v1.1.23). 하나가 안 오면 다른 하나가 온다.
+ *  - [Watcher] 는 화면이 켜져 있는 동안 연속 갱신(5초·15m)을 받고, [LocationPolicy.WATCHDOG_SILENCE_MS](35초)
+ *    넘게 새 측정이 없으면 [LocationPolicy.WATCHDOG_INTERVAL_MS](30초)마다 `getCurrentLocation` 으로
+ *    강제로 다시 잰다.
+ *
+ * **v1.1.23 — 배터리.** 예전에는 융합·GPS·네트워크를 동시에 2초·5m 로 돌리고 15초마다 강제 측정을 걸어,
+ * 콜밭 화면을 켜 두는 것만으로 배터리가 빨리 줄었다(실사용자 제보 `"배터리가 너무 빨리 단다"`).
+ * 이제 끊는 주기와 강제 측정을 [LocationPolicy] 의 완화된 값으로 줄였고, 융합이 있으면 GPS 칩을 따로 깨우지 않는다.
  *
  * **백그라운드 위치 권한·포그라운드 서비스는 쓰지 않는다** (`ACCESS_BACKGROUND_LOCATION`,
  * `FOREGROUND_SERVICE_LOCATION` 없음 — Play 스토어 배경 위치 심사 대상이 아니다). 화면이 꺼지면 갱신을 멈추고,
@@ -108,7 +114,10 @@ object LocationHelper {
         return Watcher(manager, onFix).also { it.start() }
     }
 
-    /** 켜져 있는 제공자 — GPS·네트워크·융합(12+)을 **모두** 돌려준다 */
+    /**
+     * 켜져 있는 제공자 — **융합이 있으면 융합 하나만**, 없으면 GPS·네트워크 (v1.1.23).
+     * 셋을 동시에 돌리면 같은 자리를 세 번 재느라 GPS 칩과 기기를 세 배로 깨웠다.
+     */
     internal fun enabledProviders(manager: LocationManager): List<String> {
         fun on(name: String): Boolean = runCatching { manager.isProviderEnabled(name) }.getOrDefault(false)
         val fusedAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -214,9 +223,11 @@ object LocationHelper {
     /**
      * 화면이 보이는 동안의 **연속 위치 감시자** (v1.0.31).
      *
-     *  - 켜져 있는 제공자(GPS·네트워크·융합)에 모두 등록한다 — 하나가 측정을 안 줘도 나머지가 준다.
-     *  - [LocationPolicy.WATCHDOG_INTERVAL_MS] 마다 점검해 [LocationPolicy.WATCHDOG_SILENCE_MS] 넘게
-     *    새 측정이 없으면 다시 등록하고 `getCurrentLocation` 으로 강제 측정한다(터널·실내·차 안).
+     *  - 켜져 있는 제공자(융합이 있으면 그것 하나)에 등록한다 — v1.1.23 에서 3중 동시 가동을 껐다.
+     *  - [LocationPolicy.WATCHDOG_INTERVAL_MS](30초) 마다 점검해 [LocationPolicy.WATCHDOG_SILENCE_MS](35초)
+     *    넘게 새 측정이 없으면 다시 등록하고 `getCurrentLocation` 으로 강제 측정한다(터널·실내·차 안).
+     *  - 갱신 주기는 [LocationPolicy.UPDATE_INTERVAL_MS](5초)·[LocationPolicy.UPDATE_DISTANCE_M](15m) —
+     *    차로 움직이는 대리운전에서는 점이 끊겨 보이지 않으면서 GPS 를 덜 깨운다.
      *  - 늦게 도착한 옛 측정은 흘려보내고, 더 새 좌표만 [onFix] 로 넘긴다.
      */
     class Watcher internal constructor(
