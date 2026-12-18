@@ -128,8 +128,19 @@ android {
         //  · 두 앱의 실제 런처 아이콘을 drawable-nodpi 에 넣고 40dp 둥근 네모(원래 색 그대로, 틴트 없음)로 보여 준다
         //  · 누르면 `market://details?id=<패키지>` → Play 스토어 앱이 없으면 `https://play.google.com/store/apps/details?id=<패키지>`
         //  · 매니페스트 <queries> 에 market 스킴을 넣어 Android 11+ 에서도 스토어 앱 존재를 볼 수 있다
-        versionCode = 70
-        versionName = "1.1.29"
+        // 대리장부 v1.1.30 — 투폰·쓰리폰 묶기 실사용 제보 두 가지 + 구글 로그아웃 (2026-12-18)
+        //  · 6자리 코드 만들기 실패: `createPairCode` 가 새 코드를 쓰기 전에 `GET pair_codes/{code}` 로
+        //    비었는지 봤는데, 규칙의 `allow get` 이 `resource.data.expiresAt` 을 보므로 **없는 문서는 404 가 아니라 403** 이 왔다.
+        //    그 403 을 "남의 코드"로 잘못 읽어 8번을 다 건너뛰고 "코드를 만들지 못했어요" 로 실패
+        //    → 사전 GET 을 빼고 바로 PATCH 로 만든다(없으면 create, 남의 코드면 403 이라 그때만 다음 코드로)
+        //  · 같은 구글 계정으로 로그인한 2번째 폰이 `아직 묶지 않았어요` 로 남던 문제:
+        //    2번 폰이 1번 폰보다 먼저 구글 로그인했거나 로그인 때 조회를 놓치면, 그 뒤 1번 폰이 일지를 만들어도 다시 찾지 않았다
+        //    → 묶기 화면에 들어오거나 상태를 새로고침할 때 `ledger_members/{googleUid}` 를 다시 확인해 빈 자리가 있으면 자동 합류
+        //    (직접 `이 폰 묶기 해제` 한 일지는 자동으로 다시 합류하지 않고, 같은 구글 계정의 일지 찾기 단추로만 들어간다)
+        //  · 구글 계정 로그아웃 추가: 구글 줄·`로그아웃` 단추 → 확인 뒤 구글 연결을 끊고 익명 세션으로 전환
+        //    (묶인 폰은 일지의 이 기기 칸·구성원을 새 익명 uid 로 먼저 바꿔 로그아웃 뒤에도 같은 일지와 계속 맞춰진다. 장부 DB 는 그대로)
+        versionCode = 71
+        versionName = "1.1.30"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

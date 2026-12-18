@@ -13,6 +13,57 @@ import java.nio.charset.StandardCharsets
 /** 뒤로 물러설 수 있는 서버 오류 — HTTP 코드와 서버가 준 글자 */
 class LedgerCloudException(val code: Int, message: String) : Exception(message)
 
+/** HTTP 한 번의 응답 — 규칙이 막은 403 등도 그대로 돌려준다 */
+class LedgerHttpResponse(val code: Int, val body: String)
+
+/**
+ * HTTP 요청 한 번을 보내는 길 — 기본은 HttpURLConnection 이고,
+ * 단위 테스트에서는 가짜 Firestore 서버를 끼워 실제 규칙 403 을 흉내 낸다.
+ */
+fun interface LedgerHttp {
+    fun call(method: String, url: String, token: String?, body: String?, contentType: String): LedgerHttpResponse
+}
+
+/** 기본 HTTP 길 — 매번 새 연결을 열고 끝낸다 */
+private object HttpUrlLedgerHttp : LedgerHttp {
+    private const val TIMEOUT_MS = 12_000
+
+    override fun call(
+        method: String,
+        url: String,
+        token: String?,
+        body: String?,
+        contentType: String
+    ): LedgerHttpResponse {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            setRequestProperty("Accept", "application/json")
+            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", contentType)
+            }
+        }
+        try {
+            if (body != null) {
+                val bytes = body.toByteArray(StandardCharsets.UTF_8)
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { os: OutputStream -> os.write(bytes) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let {
+                BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).use { r -> r.readText() }
+            }.orEmpty()
+            return LedgerHttpResponse(code, text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
 /**
  * **투폰·쓰리폰 묶기** 서버 통신 (v1.1.26) — Firebase REST 만 쓴다(외부 SDK 없음).
  *
@@ -23,7 +74,10 @@ class LedgerCloudException(val code: Int, message: String) : Exception(message)
  *
  * 이 클래스는 **워커 스레드에서만** 부른다 — 네트워크 호출이 그대로 들어 있다. 실패하면 [LedgerCloudException].
  */
-class LedgerCloud(private val store: LedgerSyncStore) {
+class LedgerCloud(
+    private val store: LedgerSyncStore,
+    private val http: LedgerHttp = HttpUrlLedgerHttp
+) {
 
     companion object {
         const val PROJECT_ID = "daeri-ledger-spots"
@@ -32,7 +86,6 @@ class LedgerCloud(private val store: LedgerSyncStore) {
         private const val DOC_ROOT = "projects/$PROJECT_ID/databases/(default)/documents"
         private const val IDT = "https://identitytoolkit.googleapis.com/v1"
         private const val TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
-        private const val TIMEOUT_MS = 12_000
 
         private val apiKey: String get() = BuildConfig.FIREBASE_API_KEY
 
@@ -64,6 +117,9 @@ class LedgerCloud(private val store: LedgerSyncStore) {
 
     data class GoogleIdentity(val uid: String, val email: String)
 
+    /** 새 익명 Firebase 사용자 — 아직 저장하지 않은 값 */
+    data class AnonymousIdentity(val uid: String, val idToken: String, val refreshToken: String, val expiresAt: Long)
+
     // ---------------------------------------------------------------- 로그인 (Identity Toolkit REST)
 
     /**
@@ -83,7 +139,11 @@ class LedgerCloud(private val store: LedgerSyncStore) {
         return signUpAnonymous()
     }
 
-    private fun signUpAnonymous(): String {
+    /**
+     * 새 익명 Firebase 사용자를 만든다 — **저장하지 않고** 값만 돌려준다.
+     * 구글 로그아웃처럼 "먼저 서버(일지)를 새 uid 로 고친 뒤에 세션을 바꾼다" 는 흐름에서 쓴다.
+     */
+    fun createAnonymousIdentity(): AnonymousIdentity {
         val body = JSONObject().apply { put("returnSecureToken", true) }
         val res = postJson("$IDT/accounts:signUp?key=$apiKey", body, token = null)
         val idToken = res.optString("idToken")
@@ -93,11 +153,16 @@ class LedgerCloud(private val store: LedgerSyncStore) {
         if (idToken.isBlank() || uid.isBlank()) {
             throw LedgerCloudException(0, res.optJSONObject("error")?.optString("message").orEmpty())
         }
-        store.saveSession(uid, idToken, refresh, System.currentTimeMillis() + expiresIn * 1000L)
+        return AnonymousIdentity(uid, idToken, refresh, System.currentTimeMillis() + expiresIn * 1000L)
+    }
+
+    private fun signUpAnonymous(): String {
+        val id = createAnonymousIdentity()
+        store.saveSession(id.uid, id.idToken, id.refreshToken, id.expiresAt)
         // 익명 세션으로 새로 시작하면 예전 구글 연결 표시는 뜻이 없다
         store.googleUid = ""
         store.googleEmail = ""
-        return idToken
+        return id.idToken
     }
 
     private fun refreshTokens(refreshToken: String): String {
@@ -310,6 +375,42 @@ class LedgerCloud(private val store: LedgerSyncStore) {
     }
 
     /**
+     * 구글 로그아웃(v1.1.30) — 일지 안에서 이 기기의 uid 를 새 익명 uid 로 바꾸고,
+     * `googleUid` 칸은 비운다. 다른 기기가 쓰지 않는 옛 구글 uid 는 구성원에서 뺀다.
+     *
+     * 옛 구글 세션(구성원) 권한으로 부른다 — 규칙의 구성원 갱신(devices.size ≤ 3, memberUids.size ≤ 6)을 그대로 탄다.
+     */
+    fun switchDeviceToAnonymous(
+        token: String,
+        groupId: String,
+        deviceId: String,
+        newUid: String,
+        oldGoogleUid: String,
+        removeOldGoogle: Boolean,
+        now: Long
+    ) {
+        val body = JSONObject().apply {
+            put("fields", JSONObject().apply {
+                put("devices", JSONObject().put("mapValue", JSONObject().put("fields",
+                    JSONObject().put(deviceId, JSONObject().put("mapValue", JSONObject().put("fields", JSONObject().apply {
+                        put("uid", str(newUid))
+                        put("googleUid", str(""))
+                    })))
+                )))
+                put("memberUids", JSONObject().put("mapValue", JSONObject().put("fields", JSONObject().put(newUid, bool(true)))))
+                put("updatedAt", integer(now))
+            })
+        }
+        val masks = ArrayList<String>()
+        masks.add("devices.${fieldSegment(deviceId)}.uid")
+        masks.add("devices.${fieldSegment(deviceId)}.googleUid")
+        masks.add("memberUids.${fieldSegment(newUid)}")
+        if (removeOldGoogle) masks.add("memberUids.${fieldSegment(oldGoogleUid)}")
+        masks.add("updatedAt")
+        patch("ledger_groups/$groupId", masks, token, body)
+    }
+
+    /**
      * 재설치한 폰이 예전 자리를 되찾는다 — 예전 기기 칸을 지우고 새 기기 칸을 같은 자리에 넣는다.
      * 구성원(같은 구글 uid)이므로 허용된다.
      */
@@ -372,6 +473,12 @@ class LedgerCloud(private val store: LedgerSyncStore) {
     /**
      * 6자리 코드를 만들어 `pair_codes/{code}` 에 적는다 — 다른 사람이 쓰는 코드면 다시 뽑는다.
      * 코드는 10분 뒤에 읽히지 않게 된다(규칙이 expiresAt 을 본다).
+     *
+     * v1.1.30 — 예전에는 쓰기 전에 `GET pair_codes/{code}` 로 비었는지 봤는데, 규칙의 `allow get` 이
+     * `resource.data.expiresAt` 을 보므로 **없는 문서는 404 가 아니라 403** 이 왔다. 그 403 을 "남이 쓰는 코드"로
+     * 잘못 읽어 8번을 다 건너뛰고 `"코드를 만들지 못했어요"` 로 실패했다.
+     * 이제는 사전 GET 없이 바로 PATCH 로 만든다 — 없는 코드면 규칙의 `allow create` 로 새로 만들어지고,
+     * 남이 쓰는 코드면 `allow update`(resource.data.uid == 내 uid)에 막혀 403 이 오므로 그때만 다음 코드로 넘어간다.
      */
     fun createPairCode(
         token: String,
@@ -384,14 +491,6 @@ class LedgerCloud(private val store: LedgerSyncStore) {
         var lastError: LedgerCloudException? = null
         repeat(8) {
             val code = LedgerSync.newPairCode(random)
-            // 이미 있는 코드면 GET 이 200(유효) 또는 403(만료·남의 것) 으로 알려 준다
-            val exists = try {
-                requestRaw("GET", "$BASE/pair_codes/$code?key=$apiKey", token, null)
-                true
-            } catch (e: LedgerCloudException) {
-                if (e.code == 404) false else if (e.code == 403) true else throw e
-            }
-            if (exists) return@repeat
             val body = JSONObject().apply {
                 put("fields", JSONObject().apply {
                     put("groupId", str(groupId))
@@ -534,38 +633,14 @@ class LedgerCloud(private val store: LedgerSyncStore) {
         body: String?,
         contentType: String = "application/json; charset=utf-8"
     ): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
-            setRequestProperty("Accept", "application/json")
-            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
-            if (body != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", contentType)
-            }
+        val res = http.call(method, url, token, body, contentType)
+        if (res.code !in 200..299) {
+            val msg = runCatching {
+                JSONObject(res.body).optJSONObject("error")?.optString("message")
+            }.getOrNull().orEmpty()
+            throw LedgerCloudException(res.code, msg.ifBlank { "HTTP ${res.code}" })
         }
-        try {
-            if (body != null) {
-                val bytes = body.toByteArray(StandardCharsets.UTF_8)
-                conn.setFixedLengthStreamingMode(bytes.size)
-                conn.outputStream.use { os: OutputStream -> os.write(bytes) }
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.let {
-                BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).use { r -> r.readText() }
-            }.orEmpty()
-            if (code !in 200..299) {
-                val msg = runCatching {
-                    JSONObject(text).optJSONObject("error")?.optString("message")
-                }.getOrNull().orEmpty()
-                throw LedgerCloudException(code, msg.ifBlank { "HTTP $code" })
-            }
-            return text
-        } finally {
-            conn.disconnect()
-        }
+        return res.body
     }
 
     private fun str(v: String) = JSONObject().put("stringValue", v)

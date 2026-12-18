@@ -30,6 +30,7 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.youngsu.daeriledger.R
+import com.youngsu.daeriledger.data.AutoJoinOutcome
 import com.youngsu.daeriledger.data.LedgerCloud
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.data.LedgerSync
@@ -65,6 +66,12 @@ class LedgerLinkActivity : AppCompatActivity() {
 
     private val main = Handler(Looper.getMainLooper())
     private var busy = false
+
+    /** 같은 구글 계정 자동 합류 결과 안내 — 화면을 다시 그려도 남는 한 줄 (v1.1.30) */
+    private var googleAutoJoinNote = ""
+
+    /** 자동 합류 확인이 이미 도는 중인지 — onResume 이 여러 번 와도 한 번만 보낸다 */
+    private var autoJoining = false
 
     /** 화면에 떠 있는 동안 열려 있는 6자리 코드 창의 남은 시간 갱신 */
     private var countdownRunnable: Runnable? = null
@@ -134,6 +141,9 @@ class LedgerLinkActivity : AppCompatActivity() {
         if (store.isLinked) {
             // 화면을 열면 기기 목록·상태를 서버에서 한 번 새로 읽는다 (가볍게)
             LedgerSyncManager.refreshDevicesNow(this) { refresh() }
+        } else {
+            // v1.1.30 — 같은 구글 계정으로 이미 다른 폰에서 일지를 쓰고 있으면 자동으로 합류한다
+            tryAutoJoinWithGoogle(force = false)
         }
         refresh()
     }
@@ -321,6 +331,12 @@ class LedgerLinkActivity : AppCompatActivity() {
                     12f, R.color.text_secondary
                 ).apply { setPadding(0, dp(4f), 0, 0) }
             )
+            if (googleAutoJoinNote.isNotBlank()) {
+                statusCard.addView(
+                    textView(googleAutoJoinNote, 12f, R.color.loss, bold = true)
+                        .apply { setPadding(0, dp(6f), 0, 0) }
+                )
+            }
         }
         column.addView(statusCard, columnLp(bottom = 10f))
 
@@ -354,6 +370,13 @@ class LedgerLinkActivity : AppCompatActivity() {
                     setPadding(dp(8f), 0, dp(2f), 0)
                 }
             )
+            // v1.1.30 — 구글 로그인은 로그아웃할 곳이 없어 한 번 연결하면 되돌릴 수 없었다.
+            // 줄을 누르거나 옆의 `로그아웃` 을 누르면 확인 뒤 구글 연결을 끊는다(장부는 그대로)
+            val logout = smallButton("로그아웃", filled = false, danger = true) { confirmGoogleSignOut() }
+            googleRow.addView(logout, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40f)).apply {
+                marginStart = dp(4f)
+            })
+            googleRow.setOnClickListener { confirmGoogleSignOut() }
         } else {
             val gbtn = smallButton("연결하기", filled = false) { startGoogleSignIn() }
             googleRow.addView(gbtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40f)).apply {
@@ -361,6 +384,14 @@ class LedgerLinkActivity : AppCompatActivity() {
             })
         }
         googleCard.addView(googleRow)
+        if (!linked && store.googleUid.isNotBlank()) {
+            // 자동 합류가 건너뛰기(묶기 해제 직후)·꽉 참으로 안 됐거나, 로그인을 막 마친 뒤 직접 다시 찾을 때
+            googleCard.addView(divider().apply { setPadding(0, dp(8f), 0, dp(4f)) })
+            googleCard.addView(
+                smallButton("같은 구글 계정의 일지 찾기", filled = false) { tryAutoJoinWithGoogle(force = true) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40f)).apply { topMargin = dp(8f) }
+            )
+        }
         if (!LedgerCloud.canGoogleSignIn) {
             googleCard.addView(
                 textView("이 빌드에는 구글 로그인 설정이 없어 6자리 코드로만 묶을 수 있어요.", 11f, R.color.text_tertiary)
@@ -449,6 +480,72 @@ class LedgerLinkActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 같은 구글 계정으로 이미 다른 폰에서 일지를 쓰고 있으면 조용히 합류한다 (v1.1.30).
+     * 2번 폰이 1번 폰보다 먼저 구글 로그인해 있었거나, 로그인할 때 조회를 횟쳤어도
+     * 이 화면에 들어오면 일지를 한 번 더 찾아본다. [force] 는 `묶기 해제` 뒤 건너뛰기를 무시하는 직접 찾기.
+     */
+    private fun tryAutoJoinWithGoogle(force: Boolean) {
+        if (store.isLinked || store.googleUid.isBlank()) return
+        if (!LedgerCloud.isAvailable || !LedgerCloud.canGoogleSignIn) return
+        if (autoJoining) return
+        autoJoining = true
+        if (force) toast("같은 구글 계정의 일지를 찾는 중…")
+        LedgerSyncManager.autoJoinWithGoogleNow(this, force = force) { outcome, msg ->
+            autoJoining = false
+            when (outcome) {
+                AutoJoinOutcome.JOINED -> {
+                    googleAutoJoinNote = ""
+                    toast(msg)
+                }
+                AutoJoinOutcome.FULL -> {
+                    googleAutoJoinNote = msg
+                    if (force) toast(msg)
+                }
+                AutoJoinOutcome.ERROR -> {
+                    if (force) toast(msg.ifBlank { "일지를 찾지 못했어요 · 잠시 뒤 다시 시도해 주세요" })
+                }
+                AutoJoinOutcome.SKIPPED -> {
+                    if (force) toast(msg)
+                }
+                AutoJoinOutcome.NONE -> {
+                    if (force) toast("같은 구글 계정의 일지를 찾지 못했어요")
+                }
+            }
+            refresh()
+        }
+    }
+
+    /** 구글 계정 연결 끊기(로그아웃) — 장부·일지 기록은 지우지 않고 구글 연결만 정리한다 (v1.1.30) */
+    private fun confirmGoogleSignOut() {
+        if (store.googleUid.isBlank()) return
+        val account = store.googleEmail.ifBlank { "구글 계정" }
+        val linkedNote = if (store.isLinked) {
+            "일지와 묶여 있어서, 로그아웃하면 이 폰은 익명 로그인으로 바뀌어 같은 일지와 계속 맞춰져요. " +
+                "다른 폰에서 이 폰이 빠지지는 않아요.\n"
+        } else {
+            ""
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("구글 계정 로그아웃")
+            .setMessage(
+                "$account 연결을 끊을까요?\n$linkedNote" +
+                    "장부와 일지 기록은 지워지지 않아요. 로그아웃한 뒤 다른 구글 계정으로 다시 로그인하거나 구글 없이 쓸 수 있어요."
+            )
+            .setNegativeButton("취소", null)
+            .setPositiveButton("로그아웃") { _, _ ->
+                runBusy("구글 계정 연결을 끊는 중…") { done ->
+                    LedgerSyncManager.signOutGoogleNow(this) { ok, msg ->
+                        done()
+                        if (msg.isNotBlank()) toast(msg)
+                        refresh()
+                        if (!ok) showNotice("로그아웃하지 못했어요", msg)
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun confirmCreateGroup() {
         MaterialAlertDialogBuilder(this)
             .setTitle("이 폰의 일지 만들기")
@@ -472,9 +569,10 @@ class LedgerLinkActivity : AppCompatActivity() {
 
     private fun createAndShowPairCode() {
         runBusy("6자리 코드를 만드는 중…") { done ->
-            LedgerSyncManager.createPairCodeNow(this) { ok, code, expiresAt ->
+            LedgerSyncManager.createPairCodeNow(this) { ok, code, expiresAt, msg ->
                 done()
-                if (ok) showPairCodeDialog(code, expiresAt) else toast(if (code.isBlank()) "코드를 만들지 못했어요" else "잠시 뒤 다시 시도해 주세요")
+                if (ok) showPairCodeDialog(code, expiresAt)
+                else toast(if (msg.isNotBlank()) msg else "6자리 코드를 만들지 못했어요")
                 refresh()
             }
         }

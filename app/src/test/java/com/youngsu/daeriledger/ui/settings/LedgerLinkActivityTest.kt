@@ -115,6 +115,27 @@ class LedgerLinkActivityTest {
     }
 
     @Test
+    fun `구글 계정이 연결돼 있으면 로그아웃 단추와 같은 구글 일지 찾기 단추가 보인다`() {
+        val store = LedgerSyncStore(context())
+        store.clearAllForTest()
+        store.googleUid = "g-uid"
+        store.googleEmail = "youngsu@gmail.com"
+        // uid 는 비워 둠 — 자동 합류 확인이 네트워크를 타지 않고 바로 할 일 없음으로 끝난다
+
+        val activity = open()
+        val all = texts(activity.findViewById(android.R.id.content))
+
+        // v1.1.30 — 한 번 구글 로그인하면 로그아웃할 곳이 없었다 → 로그아웃 단추 추가
+        assertTrue(all.any { it == "로그아웃" })
+        assertTrue(all.any { it.contains("youngsu@gmail.com 연결돼 있어요") })
+        assertTrue(all.any { it == "사용 중" })
+        // 아직 안 묶인 폰이라면 직접 같은 구글 계정의 일지를 다시 찾아볼 수 있다
+        assertTrue(all.any { it.contains("같은 구글 계정의 일지 찾기") })
+        // 연결 전에는 `연결하기` 단추가 보이지 않는다
+        assertTrue(all.none { it == "연결하기" })
+    }
+
+    @Test
     fun `두 폰이 묶인 상태에서는 카드 두 장에 이 폰만 앰버 테두리다`() {
         val store = LedgerSyncStore(context())
         val now = 1_766_000_000_000L

@@ -34,6 +34,7 @@ class LedgerSyncStore(context: Context) {
         private const val KEY_LAST_PING_AT = "last_device_ping_at"
         private const val KEY_LAST_RESULT = "last_result"
         private const val KEY_OLD_DIRTY_PURGED = "old_dirty_purged_v1128"
+        private const val KEY_AUTO_JOIN_SKIP_GROUP = "auto_join_skip_group"
     }
 
     /**
@@ -113,6 +114,15 @@ class LedgerSyncStore(context: Context) {
         get() = prefs.getBoolean(KEY_OLD_DIRTY_PURGED, false)
         set(value) = prefs.edit().putBoolean(KEY_OLD_DIRTY_PURGED, value).apply()
 
+    /**
+     * 같은 구글 계정 자동 합류를 건너뛸 일지 id (v1.1.30).
+     * `이 폰 묶기 해제`를 눌렀거나 다른 폰에서 이 폰을 뺀 직후에는, 구글 계정이 그대로 남아 있어도
+     * 묶기 화면에 들어올 때마다 그 일지로 다시 합류하지 않는다. `saveLinked` 로 새로 묶으면 지워진다.
+     */
+    var autoJoinSkipGroupId: String
+        get() = prefs.getString(KEY_AUTO_JOIN_SKIP_GROUP, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_AUTO_JOIN_SKIP_GROUP, value).apply()
+
     // ---------------------------------------------------------------- 기기 목록 캐시
 
     data class DeviceInfo(
@@ -191,6 +201,7 @@ class LedgerSyncStore(context: Context) {
             .putString(KEY_LAST_ERROR, "")
             .putString(KEY_LAST_RESULT, "")
             .putLong(KEY_LAST_PING_AT, 0L)
+            .putString(KEY_AUTO_JOIN_SKIP_GROUP, "")
             .apply()
     }
 

@@ -122,6 +122,45 @@ object LedgerSync {
         return if (BizTime.parseDay(key) != null) key else null
     }
 
+    // ---------------------------------------------------------------- 같은 구글 계정 자동 합류 (v1.1.30)
+
+    /**
+     * 같은 구글 계정으로 다시 들어온 **아직 안 묶인 폰**을 어떻게 할지 (v1.1.30).
+     * 2번 폰이 1번 폰보다 먼저 구글 로그인해 있었거나 로그인 때 조회를 놓쳤어도
+     * 묶기 화면에 들어오면 기존 일지를 찾아 합류할 수 있게 한다.
+     */
+    enum class AutoJoinPlan {
+        /** 할 일 없음 — 묶여 있거나, 구글 연결이 없거나, 세션이 구글 계정이 아니거나, 일지가 없다 */
+        NONE,
+        /** `이 폰 묶기 해제`(또는 다른 폰에서 뺌)로 끊은 일지 — 자동으로 다시 합류하지 않는다 */
+        SKIP,
+        /** 이 기기 자리가 아직 일지에 남아 있다 — 묶기만 되살린다 */
+        RESTORE_SELF,
+        /** 빈 자리가 있다 — 새 기기로 합류한다 */
+        JOIN,
+        /** 폰 3대가 다 차서 자동으로는 합류하지 않는다 (다른 폰을 밀어내지 않는다) */
+        FULL
+    }
+
+    fun planAutoJoin(
+        linked: Boolean,
+        googleUid: String,
+        sessionUid: String,
+        memberGroupId: String?,
+        skippedGroupId: String,
+        deviceCount: Int,
+        deviceInGroup: Boolean,
+        force: Boolean = false
+    ): AutoJoinPlan {
+        if (linked) return AutoJoinPlan.NONE
+        if (googleUid.isBlank() || googleUid != sessionUid) return AutoJoinPlan.NONE
+        val gid = memberGroupId?.takeIf { it.isNotBlank() } ?: return AutoJoinPlan.NONE
+        if (!force && gid == skippedGroupId) return AutoJoinPlan.SKIP
+        if (deviceInGroup) return AutoJoinPlan.RESTORE_SELF
+        if (!canAddDevice(deviceCount)) return AutoJoinPlan.FULL
+        return AutoJoinPlan.JOIN
+    }
+
     // ---------------------------------------------------------------- 표시 글자
 
     /** 폰 자리 이름 — 만든 순서대로 메인폰 · 보조폰 · 3번 폰 */

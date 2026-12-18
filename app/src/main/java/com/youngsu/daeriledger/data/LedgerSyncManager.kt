@@ -10,6 +10,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** 같은 구글 계정 자동 합류 결과 (v1.1.30) */
+enum class AutoJoinOutcome { NONE, JOINED, FULL, SKIPPED, ERROR }
+
 /**
  * **투폰·쓰리폰 묶기** 동기화 관리자 (v1.1.26) — 일지와 이 폰 장부를 맞추는 한 곳.
  *
@@ -205,6 +208,8 @@ object LedgerSyncManager {
             // 4) 일지 기기 목록을 새로 읽는다 — 다른 폰이 나를 뺐으면 묶기를 푼다
             val group = cloud.readGroup(token, groupId)
             if (group.devices.none { it.deviceId == deviceId }) {
+                // 다른 폰에서 이 폰을 뺐다 — 자동 합류로 다시 들어가지 않게 그 일지를 건너뛰기로 남긴다 (v1.1.30)
+                store.autoJoinSkipGroupId = groupId
                 store.clearLink()
                 store.lastError = "다른 폰에서 이 폰의 묶기를 풀었어요"
                 dbChanged = true
@@ -550,8 +555,8 @@ object LedgerSyncManager {
         exec.execute {
             var ok = false
             var msg = ""
+            val store = LedgerSyncStore(app)
             try {
-                val store = LedgerSyncStore(app)
                 val cloud = LedgerCloud(store)
                 if (!LedgerCloud.isAvailable || !LedgerCloud.canGoogleSignIn) {
                     throw LedgerCloudException(0, "이 빌드에는 구글 로그인 설정이 없어요")
@@ -637,6 +642,8 @@ object LedgerSyncManager {
             } catch (e: Exception) {
                 msg = friendlyActionError(e)
             }
+            // 명시적으로 구글에 연결했으니 자동 합류 건너뛰기는 풀린다
+            if (ok) store.autoJoinSkipGroupId = ""
             main.post {
                 onDone(ok, msg)
                 if (ok) afterLinked(app, "google") else notifyUi()
@@ -644,8 +651,182 @@ object LedgerSyncManager {
         }
     }
 
-    /** 6자리 묶기 코드를 만든다 — 돌려주는 expiresAt 까지 유효(10분) */
-    fun createPairCodeNow(context: Context, onDone: (Boolean, String, Long) -> Unit) {
+    /**
+     * 같은 구글 계정으로 로그인된 **아직 안 묶인 폰**을 기존 일지에 자동으로 합류시킨다 (v1.1.30).
+     *
+     * 2번 폰이 1번 폰보다 먼저 구글 로그인해 있었거나, 로그인할 때 조회가 429 등으로 실패했다면
+     * 그 뒤 1번 폰이 일지를 만들어도 2번 폰은 `아직 묶지 않았어요` 로 남았다.
+     * 이제 묶기 화면에 들어오거나 상태를 새로고침할 때마다 같은 구글 계정의 일지(`ledger_members/{googleUid}`)를
+     * 한 번 더 확인해, 빈 자리가 있으면 조용히 합류한다.
+     *
+     * - `이 폰 묶기 해제`(또는 다른 폰에서 뺌)로 끊은 일지는 자동으로 다시 합류하지 않는다([LedgerSync.planAutoJoin]).
+     *   사용자가 직접 `같은 구글 계정의 일지 찾기` 를 누르면 [force] 로 그 건너뛰기만 무시한다.
+     * - 폰이 3대 꽉 찼으면 다른 폰을 밀어내지 않고 [AutoJoinOutcome.FULL] 로 알려만 준다.
+     */
+    fun autoJoinWithGoogleNow(
+        context: Context,
+        force: Boolean = false,
+        onDone: (AutoJoinOutcome, String) -> Unit = { _, _ -> }
+    ) {
+        val app = ctx(context)
+        exec.execute {
+            var outcome = AutoJoinOutcome.NONE
+            var msg = ""
+            try {
+                val store = LedgerSyncStore(app)
+                // 네트워크(토큰 갱신·새 익명 가입)를 타기 전에 싼 조건부터 본다
+                if (!store.isLinked && LedgerCloud.isAvailable && LedgerCloud.canGoogleSignIn &&
+                    store.googleUid.isNotBlank() && store.uid == store.googleUid
+                ) {
+                    val cloud = LedgerCloud(store)
+                    val token = cloud.ensureAuth()
+                    val googleUid = store.googleUid
+                    val sessionUid = store.uid
+                    if (!store.isLinked && googleUid.isNotBlank() && googleUid == sessionUid) {
+                        val memberGroupId = cloud.readMemberGroupId(googleUid, token)
+                        if (!memberGroupId.isNullOrBlank()) {
+                            // 일지가 아직 있고 내가 아직 구성원일 때만 본다 (아니면 읽을 수 없어 null)
+                            val group = runCatching { cloud.readGroup(token, memberGroupId) }.getOrNull()
+                            if (group != null) {
+                                val plan = LedgerSync.planAutoJoin(
+                                    linked = store.isLinked,
+                                    googleUid = googleUid,
+                                    sessionUid = sessionUid,
+                                    memberGroupId = memberGroupId,
+                                    skippedGroupId = store.autoJoinSkipGroupId,
+                                    deviceCount = group.devices.size,
+                                    deviceInGroup = group.devices.any { it.deviceId == store.deviceId },
+                                    force = force
+                                )
+                                val now = System.currentTimeMillis()
+                                val deviceId = store.deviceId
+                                val model = deviceModel(app, store)
+                                when (plan) {
+                                    LedgerSync.AutoJoinPlan.RESTORE_SELF -> {
+                                        store.saveLinked(memberGroupId, group.devices, lastSyncAt = 0L)
+                                        outcome = AutoJoinOutcome.JOINED
+                                        msg = "같은 구글 계정의 일지를 찾았어요 · 폰 ${group.devices.size}대가 함께 쓰는 일지예요"
+                                        afterLinked(app, "google-auto-restore")
+                                    }
+                                    LedgerSync.AutoJoinPlan.JOIN -> {
+                                        cloud.joinGroup(token, googleUid, memberGroupId, deviceId, model, now, googleUid)
+                                        val updated = runCatching { cloud.readGroup(token, memberGroupId) }.getOrNull()?.devices
+                                            ?: (group.devices + LedgerSyncStore.DeviceInfo(deviceId, googleUid, model, now, now, googleUid))
+                                        store.saveLinked(memberGroupId, updated, lastSyncAt = 0L)
+                                        LedgerRepository(app).markAllDirty(now)
+                                        outcome = AutoJoinOutcome.JOINED
+                                        msg = "같은 구글 계정의 일지를 찾아서 바로 합류했어요 · 폰 ${updated.size}대가 함께 쓰는 일지예요"
+                                        afterLinked(app, "google-auto-join")
+                                    }
+                                    LedgerSync.AutoJoinPlan.FULL -> {
+                                        outcome = AutoJoinOutcome.FULL
+                                        msg = "같은 구글 계정의 일지가 있지만 폰 3대가 모두 묶여 있어요 · 다른 폰에서 한 대를 묶기 해제한 뒤 다시 해 보세요"
+                                    }
+                                    LedgerSync.AutoJoinPlan.SKIP -> {
+                                        outcome = AutoJoinOutcome.SKIPPED
+                                        msg = "이 폰은 일지와 묶기를 해제한 상태예요 · 다시 묶으려면 `같은 구글 계정의 일지 찾기` 를 누르거나 6자리 코드를 입력하세요"
+                                    }
+                                    LedgerSync.AutoJoinPlan.NONE -> {}
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                outcome = AutoJoinOutcome.ERROR
+                msg = friendlyActionError(e)
+            }
+            main.post { onDone(outcome, msg); if (outcome == AutoJoinOutcome.JOINED) notifyUi() }
+        }
+    }
+
+    /**
+     * 구글 계정 연결을 끊는다(로그아웃, v1.1.30) — 다른 구글 계정으로 다시 로그인하거나 구글 없이(익명) 쓸 수 있다.
+     *
+     * 장부 DB 와 일지 기록은 절대 지우지 않는다.
+     * - 안 묶인 폰: 새 익명 Firebase 세션으로 바꾸고 저장된 구글 uid·이메일만 지운다.
+     * - 묶인 폰: 새 익명 uid 를 먼저 만들어 두고, 옛 구글 세션 권한으로 일지의 이 기기 칸(uid·googleUid)과
+     *   구성원을 익명 uid 로 바꾼 뒤에 세션을 바꾼다. 그래서 로그아웃 뒤에도 같은 일지와 계속 맞춰진다.
+     *   다른 기기가 쓰지 않는 옛 구글 uid 는 구성원에서 뺀다.
+     *   서버 고치기가 실패하면 아무것도 바꾸지 않고 실패를 알린다(세션·구글 연결 그대로).
+     */
+    fun signOutGoogleNow(context: Context, onDone: (Boolean, String) -> Unit) {
+        val app = ctx(context)
+        exec.execute {
+            var ok = false
+            var msg = ""
+            try {
+                val store = LedgerSyncStore(app)
+                val cloud = LedgerCloud(store)
+                if (store.googleUid.isBlank()) {
+                    ok = true
+                    msg = "구글 계정에 연결돼 있지 않아요"
+                } else if (!LedgerCloud.isAvailable) {
+                    store.googleUid = ""
+                    store.googleEmail = ""
+                    ok = true
+                    msg = "구글 계정 연결을 정리했어요"
+                } else {
+                    val googleUid = store.googleUid
+                    // 지금 구글 세션을 신선하게 (만료됐으면 refreshToken 으로 갱신)
+                    val oldToken = cloud.ensureAuth()
+                    if (store.googleUid.isBlank()) {
+                        // 토큰 갱신이 끝내 안 돼 익명 세션으로 새로 시작된 경우 — 이미 구글 연결은 정리됨
+                        ok = true
+                        msg = "구글 계정 연결을 끊었어요"
+                    } else {
+                        val groupId = store.groupId
+                        val now = System.currentTimeMillis()
+                        if (groupId.isBlank()) {
+                            val anon = cloud.createAnonymousIdentity()
+                            store.saveSession(anon.uid, anon.idToken, anon.refreshToken, anon.expiresAt)
+                            store.googleUid = ""
+                            store.googleEmail = ""
+                            ok = true
+                            msg = "구글 계정 연결을 끊었어요 · 이제 다른 구글 계정으로 다시 로그인할 수 있어요"
+                        } else {
+                            val group = cloud.readGroup(oldToken, groupId)
+                            val anon = cloud.createAnonymousIdentity()
+                            if (group.devices.none { it.deviceId == store.deviceId }) {
+                                // 다른 폰에서 이미 뺀 기기 — 세션만 익명으로 바꾸고 묶기를 정리한다 (장부는 그대로)
+                                store.saveSession(anon.uid, anon.idToken, anon.refreshToken, anon.expiresAt)
+                                store.googleUid = ""
+                                store.googleEmail = ""
+                                store.autoJoinSkipGroupId = groupId
+                                store.clearLink()
+                                ok = true
+                                msg = "구글 계정 연결을 끊었어요 · 이 폰은 이미 일지와 묶여 있지 않았어요 (장부는 그대로예요)"
+                            } else {
+                                val usedElsewhere = group.devices
+                                    .filter { it.deviceId != store.deviceId }
+                                    .any { it.uid == googleUid || it.googleUid == googleUid }
+                                cloud.switchDeviceToAnonymous(
+                                    oldToken, groupId, store.deviceId, anon.uid, googleUid,
+                                    removeOldGoogle = !usedElsewhere, now = now
+                                )
+                                store.saveSession(anon.uid, anon.idToken, anon.refreshToken, anon.expiresAt)
+                                store.googleUid = ""
+                                store.googleEmail = ""
+                                store.autoJoinSkipGroupId = ""
+                                store.devices = group.devices.map {
+                                    if (it.deviceId == store.deviceId) it.copy(uid = anon.uid, googleUid = "") else it
+                                }
+                                runCatching { cloud.writeMemberGroupId(anon.uid, anon.idToken, groupId, now) }
+                                ok = true
+                                msg = "구글 계정 연결을 끊었어요 · 장부와 일지 기록은 그대로이고, 이 폰은 익명으로 같은 일지와 계속 맞춰져요"
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                msg = friendlyActionError(e)
+            }
+            main.post { onDone(ok, msg); notifyUi() }
+        }
+    }
+
+    /** 6자리 묶기 코드를 만든다 — 돌려주는 expiresAt 까지 유효(10분). v1.1.30: 실패 맨트(msg)도 같이 돌려준다 */
+    fun createPairCodeNow(context: Context, onDone: (Boolean, String, Long, String) -> Unit) {
         val app = ctx(context)
         exec.execute {
             var ok = false
@@ -664,7 +845,7 @@ object LedgerSyncManager {
             } catch (e: Exception) {
                 msg = friendlyActionError(e)
             }
-            main.post { onDone(ok, code, expiresAt); if (!ok) notifyUi() }
+            main.post { onDone(ok, code, expiresAt, msg); if (!ok) notifyUi() }
         }
     }
 
@@ -678,6 +859,8 @@ object LedgerSyncManager {
                 val store = LedgerSyncStore(app)
                 val cloud = LedgerCloud(store)
                 val groupId = store.groupId
+                // 명시적으로 묶기를 풀었으니 같은 구글 계정 자동 합류로 다시 들어가지 않게 그 일지를 건너뛰기로 남긴다 (v1.1.30)
+                if (groupId.isNotBlank()) store.autoJoinSkipGroupId = groupId
                 if (groupId.isNotBlank() && LedgerCloud.isAvailable) {
                     val removed = runCatching {
                         val token = cloud.ensureAuth()
@@ -750,6 +933,8 @@ object LedgerSyncManager {
                     val token = cloud.ensureAuth()
                     val group = cloud.readGroup(token, store.groupId)
                     if (group.devices.none { it.deviceId == store.deviceId }) {
+                        // 다른 폰에서 뺐다 — 자동 합류로 다시 들어가지 않게 그 일지를 건너뛰기로 남긴다 (v1.1.30)
+                        store.autoJoinSkipGroupId = store.groupId
                         store.clearLink()
                         store.lastError = "다른 폰에서 이 폰의 묶기를 풀었어요"
                     } else {

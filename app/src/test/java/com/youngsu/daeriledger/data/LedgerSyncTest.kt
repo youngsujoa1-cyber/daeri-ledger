@@ -371,4 +371,64 @@ class LedgerSyncTest {
         assertEquals("2026-12-18", LedgerSync.todayBizDayKey(noon30, 12))
         assertEquals("2026-12-17", LedgerSync.todayBizDayKey(morning, 12))
     }
+
+    // ------------------------------------------------------------ v1.1.30 같은 구글 계정 자동 합류
+
+    private fun autoJoin(
+        linked: Boolean = false,
+        googleUid: String = "g-uid",
+        sessionUid: String = "g-uid",
+        memberGroupId: String? = "g-group1",
+        skippedGroupId: String = "",
+        deviceCount: Int = 1,
+        deviceInGroup: Boolean = false,
+        force: Boolean = false
+    ) = LedgerSync.planAutoJoin(
+        linked, googleUid, sessionUid, memberGroupId, skippedGroupId, deviceCount, deviceInGroup, force
+    )
+
+    @Test
+    fun `같은 구글 계정 일지가 있고 빈 자리가 있으면 자동으로 합류한다`() {
+        assertEquals(LedgerSync.AutoJoinPlan.JOIN, autoJoin())
+        assertEquals(LedgerSync.AutoJoinPlan.JOIN, autoJoin(deviceCount = 2))
+        // 이 기기가 이미 그 일지의 자리에 있으면 새 기기를 늘리지 않고 묶기만 되살린다
+        assertEquals(LedgerSync.AutoJoinPlan.RESTORE_SELF, autoJoin(deviceCount = 3, deviceInGroup = true))
+    }
+
+    @Test
+    fun `묶여 있거나 구글 연결이 없거나 세션이 구글 계정이 아니면 할 일이 없다`() {
+        assertEquals(LedgerSync.AutoJoinPlan.NONE, autoJoin(linked = true))
+        assertEquals(LedgerSync.AutoJoinPlan.NONE, autoJoin(googleUid = ""))
+        // 익명 세션(uid != googleUid)은 남의 ledger_members 를 읽을 수 없다
+        assertEquals(LedgerSync.AutoJoinPlan.NONE, autoJoin(googleUid = "g-uid", sessionUid = "anon-uid"))
+        // 이 구글 계정이 속한 일지가 없다
+        assertEquals(LedgerSync.AutoJoinPlan.NONE, autoJoin(memberGroupId = null))
+        assertEquals(LedgerSync.AutoJoinPlan.NONE, autoJoin(memberGroupId = ""))
+    }
+
+    @Test
+    fun `묶기를 해제한 일지는 자동으로 다시 합류하지 않고 직접 찾을 때만 들어간다`() {
+        assertEquals(
+            LedgerSync.AutoJoinPlan.SKIP,
+            autoJoin(skippedGroupId = "g-group1")
+        )
+        // 다른 일지(새 일지)로 바뀌었으면 건너뛰기와 상관없이 합류한다
+        assertEquals(
+            LedgerSync.AutoJoinPlan.JOIN,
+            autoJoin(memberGroupId = "g-group2", skippedGroupId = "g-group1")
+        )
+        // `같은 구글 계정의 일지 찾기` 로 직접 요청하면 건너뛰기를 무시한다
+        assertEquals(
+            LedgerSync.AutoJoinPlan.JOIN,
+            autoJoin(skippedGroupId = "g-group1", force = true)
+        )
+    }
+
+    @Test
+    fun `폰 3대가 다 찬 일지는 다른 폰을 밀어내지 않고 FULL 로 알려만 준다`() {
+        assertEquals(LedgerSync.AutoJoinPlan.FULL, autoJoin(deviceCount = 3))
+        assertEquals(LedgerSync.AutoJoinPlan.FULL, autoJoin(deviceCount = 4))
+        // 자리를 빼면 다시 JOIN
+        assertEquals(LedgerSync.AutoJoinPlan.JOIN, autoJoin(deviceCount = 2))
+    }
 }
