@@ -408,6 +408,12 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         ) { activity.restoreAnyBackup() }
         note("기록은 이 기기 안에만 저장돼요 — `투폰·쓰리폰 묶기` 를 켜면 연결한 폰끼리 같은 일지로 맞춰져요. 기기를 바꾸기 전에는 JSON 백업을 꼭 해두세요.")
 
+        // ------------------------------------------- 함께 쓰면 좋은 앱 (v1.1.29)
+        // `정보` 바로 위 — 운행 중에 함께 쓰면 좋은 자매 앱(PinLink · 구름 날씨 레이더)을
+        // 앱 아이콘 원래 색 그대로 보여 주고, 누르면 Play 스토어로 간다
+        section("함께 쓰면 좋은 앱")
+        SisterApps.ALL.forEach { app -> sisterRow(app) }
+
         // -------------------------------------------------------------- 정보
         section("정보")
         row(
@@ -550,6 +556,35 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
         } else {
             b.rowRoot.setOnClickListener { onClick?.invoke() }
         }
+        binding.settingsColumn.addView(b.root)
+    }
+
+    /**
+     * 자매 앱 줄 (v1.1.29) — 기본 설정 줄과 달리 **앱 아이콘을 원래 색 그대로** 40dp 둥근 네모에 보여 주고,
+     * 누르면 그 앱의 Play 스토어 글로 간다 (`market://` → 없으면 `https://`).
+     */
+    private fun sisterRow(app: SisterApps.SisterApp) {
+        val b = ItemSettingRowBinding.inflate(LayoutInflater.from(activity), binding.settingsColumn, false)
+        // 기본 줄은 38dp 동그라미 위 19dp 회색 틴트 아이콘 — 자매 앱 줄만 40dp 원색 아이콘으로 바꾼다
+        val size = activity.dp(40f)
+        b.rowIconFrame.layoutParams = b.rowIconFrame.layoutParams.apply {
+            width = size
+            height = size
+        }
+        b.rowIconFrame.background = null
+        b.rowIcon.layoutParams = (b.rowIcon.layoutParams as FrameLayout.LayoutParams).apply {
+            width = size
+            height = size
+            gravity = android.view.Gravity.CENTER
+        }
+        b.rowIcon.setImageResource(app.iconRes)
+        b.rowIcon.imageTintList = null
+        b.rowIcon.scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        b.rowTitle.text = app.title
+        b.rowSubtitle.text = app.subtitle
+        b.rowValue.visibility = View.GONE
+        b.rowChevron.visibility = View.VISIBLE
+        b.rowRoot.setOnClickListener { SisterApps.openStore(activity, app.packageName) }
         binding.settingsColumn.addView(b.root)
     }
 

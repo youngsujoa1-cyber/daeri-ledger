@@ -76,6 +76,11 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <!-- 설정 → 함께 쓰면 좋은 앱(v1.1.29): Play 스토어 앱(market://)이 있는지 보고 열 수 있게 -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="market" />
+        </intent>
     </queries>
 
     <application

@@ -123,8 +123,13 @@ android {
         //  · :commit 배치 사이 450ms 쉬고 한 번에 운행 5배치(1,000건)까지만 — 남으면 "과거 기록 나눠 올리는 중 (N건 남음)"
         //  · 429 를 만나면 60초 → 3분 → 10분 쉬며 "서버 무료 한도 대기 · 잠시 뒤 이어서 올려요" 를 보여 주고, 내려받기는 계속 돈다
         //  · 묶기 화면에 "오늘 탄 콜·지출과 앞으로 새로 적는 기록만 실시간으로 맞춰져요" 안내 추가
-        versionCode = 69
-        versionName = "1.1.28"
+        // 대리장부 v1.1.29 — 설정 맨 아래 `정보` 위에 `함께 쓰면 좋은 앱` 구역 추가 (2026-12-18)
+        //  · PinLink — 실시간 위치 공유(com.youngsu.pinlink) · 구름 날씨 레이더(com.youngsu.rainradar)
+        //  · 두 앱의 실제 런처 아이콘을 drawable-nodpi 에 넣고 40dp 둥근 네모(원래 색 그대로, 틴트 없음)로 보여 준다
+        //  · 누르면 `market://details?id=<패키지>` → Play 스토어 앱이 없으면 `https://play.google.com/store/apps/details?id=<패키지>`
+        //  · 매니페스트 <queries> 에 market 스킴을 넣어 Android 11+ 에서도 스토어 앱 존재를 볼 수 있다
+        versionCode = 70
+        versionName = "1.1.29"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
