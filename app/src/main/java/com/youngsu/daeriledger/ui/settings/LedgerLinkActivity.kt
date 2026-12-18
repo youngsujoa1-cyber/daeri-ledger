@@ -237,6 +237,48 @@ class LedgerLinkActivity : AppCompatActivity() {
         )
         column.addView(topCard, columnLp(bottom = 10f))
 
+        // ---------- 1.5) 사용법 — 처음 보는 기사님도 10초 안에 따라할 수 있게 아주 쉽게 (v1.1.26)
+        val guideCard = vertical(this).apply {
+            background = getDrawable(R.drawable.bg_card_soft)
+            setPadding(dp(16f), dp(12f), dp(16f), dp(10f))
+        }
+        guideCard.addView(
+            textView("이렇게 하면 10초면 끝나요", 14f, R.color.text_primary, bold = true)
+                .apply { setPadding(0, 0, 0, dp(2f)) }
+        )
+        guideCard.addView(
+            guideStep(
+                "1",
+                "이 폰(메인폰)에서 '이 폰의 일지 만들기'를 누르세요.\n" +
+                    "이미 다른 폰으로 장부를 쓰고 있다면, 그 폰이 메인폰이에요."
+            )
+        )
+        guideCard.addView(
+            guideStep(
+                "2",
+                "메인폰에서 '폰 한 대 더 묶기'를 누르면 6자리 숫자가 나와요.\n" +
+                    "보조폰에서 '6자리 코드로 묶기'를 누르고 그 숫자를 그대로 적으세요.\n" +
+                    "두 폰 모두 '구글 → 연결하기'를 누르면 더 쉬워요 (한 번에 묶여요)."
+            )
+        )
+        guideCard.addView(
+            guideStep(
+                "3",
+                "끝! 이제 어느 폰에서 콜을 적어도 다른 폰에 몇 초 만에 나타나요.\n" +
+                    "달력·통계·지출도 저절로 같아져요."
+            )
+        )
+        guideCard.addView(divider().apply { setPadding(0, dp(4f), 0, dp(4f)) })
+        guideCard.addView(
+            guideStep(
+                "★",
+                "두 폰에 같은 콜이 동시에 떠도 장부에는 딱 한 번만 기록돼요.\n" +
+                    "안심하고 두 폰 모두 켜 두세요!",
+                emphasize = true
+            )
+        )
+        column.addView(guideCard, columnLp(bottom = 10f))
+
         // ---------- 2) 상태 카드
         val statusCard = vertical(this).apply {
             background = getDrawable(R.drawable.bg_card_soft)
@@ -680,6 +722,29 @@ class LedgerLinkActivity : AppCompatActivity() {
             setLineSpacing(dp(2f).toFloat(), 1f)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
     }
+
+    /** 사용법 카드의 한 줄 — 번호 배지 + 쉬운 설명 (v1.1.26) */
+    private fun guideStep(badge: String, text: String, emphasize: Boolean = false): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(0, dp(5f), 0, dp(5f))
+            addView(TextView(this@LedgerLinkActivity).apply {
+                this.text = badge
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(color(if (emphasize) R.color.profit else R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_chip_soft)
+                setPadding(0, 0, 0, 0)
+            }, LinearLayout.LayoutParams(dp(24f), dp(24f)).apply { topMargin = dp(1f) })
+            addView(TextView(this@LedgerLinkActivity).apply {
+                this.text = text
+                textSize = 13f
+                setTextColor(color(R.color.text_primary))
+                setLineSpacing(dp(2f).toFloat(), 1f)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8f) })
+        }
 
     private fun divider(): View = View(this).apply {
         setBackgroundColor(color(R.color.divider))
