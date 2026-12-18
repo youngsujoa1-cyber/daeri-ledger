@@ -228,10 +228,11 @@ class LedgerDbMigrationV8Test {
     }
 
     @Test
-    fun `DB 버전은 9 이고 운행·떴던 콜 칸이 문서와 같다`() {
+    fun `DB 버전은 10 이고 운행·떴던 콜 칸이 문서와 같다`() {
         val db = LedgerDb(context)
         val opened = db.writableDatabase
-        assertEquals(9, opened.version)
+        // v1.1.26 — 투폰·쓰리폰 묶기(DB v10)로 9 → 10
+        assertEquals(10, opened.version)
         val columns = ArrayList<String>()
         opened.rawQuery("PRAGMA table_info(rides)", null).use { c ->
             while (c.moveToNext()) columns.add(c.getString(c.getColumnIndexOrThrow("name")))

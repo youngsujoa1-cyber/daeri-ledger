@@ -16,6 +16,7 @@ import com.youngsu.daeriledger.ads.AdManager
 import com.youngsu.daeriledger.ads.InterstitialHelper
 import com.youngsu.daeriledger.data.BackupManager
 import com.youngsu.daeriledger.data.LedgerRepository
+import com.youngsu.daeriledger.data.LedgerSyncManager
 import com.youngsu.daeriledger.databinding.ActivityMainBinding
 import com.youngsu.daeriledger.location.LocationHelper
 import com.youngsu.daeriledger.settings.AppSettings
@@ -146,13 +147,22 @@ class MainActivity : AppCompatActivity() {
         screens[currentTab]?.refresh()
         // 내려받아 둔 새 판이 있으면 `지금 재시작` 단추를 다시 보여 준다 (v1.1.21)
         com.youngsu.daeriledger.update.AppUpdate.resume(this, binding.root, binding.bottomNav)
+        // v1.1.26 — 투폰·쓰리폰 묶기: 화면이 떠 있는 동안 일지와 가볍게 맞추고, 다른 폰의 기록이 오면 다시 그린다
+        LedgerSyncManager.addListener(syncRefresh)
+        LedgerSyncManager.onAppForeground(this)
     }
 
     override fun onPause() {
         // 화면이 가려지면 화면이 켜 둔 GPS 감시를 멈춘다 — 백그라운드로 위치를 계속 받지 않는다
         screens[currentTab]?.onPause()
+        // v1.1.26 — 묶기 간격 맞추기도 멈춘다 (워커가 하던 동기화 한 번은 마친다)
+        LedgerSyncManager.removeListener(syncRefresh)
+        LedgerSyncManager.onAppBackground()
         super.onPause()
     }
+
+    /** 다른 폰에서 받은 기록이 장부에 들어오거나 묶기 상태가 바뀌면 지금 탭을 다시 그린다 (v1.1.26) */
+    private val syncRefresh: () -> Unit = { refreshAll() }
 
     override fun onDestroy() {
         InterstitialHelper.detach(this)

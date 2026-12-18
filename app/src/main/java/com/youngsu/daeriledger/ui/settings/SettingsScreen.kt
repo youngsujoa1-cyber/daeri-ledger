@@ -18,6 +18,8 @@ import com.youngsu.daeriledger.ads.AdConfig
 import com.youngsu.daeriledger.R
 import com.youngsu.daeriledger.auto.AutoPermissions
 import com.youngsu.daeriledger.auto.CallScreenLog
+import com.youngsu.daeriledger.data.LedgerSyncManager
+import com.youngsu.daeriledger.data.LedgerSyncStore
 import com.youngsu.daeriledger.data.Payout
 import com.youngsu.daeriledger.data.PlatformDef
 import com.youngsu.daeriledger.data.Platforms
@@ -369,6 +371,20 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
                 "서로 다른 기기 3명 이상이 모이고 지금 시간대에 입력이 있으면 빨간 핫스팟 핀으로 보여요."
         )
 
+        // ------------------------------------------- 투폰·쓰리폰 묶기 (v1.1.26)
+        section("투폰·쓰리폰 묶기")
+        val linkStatus = LedgerSyncManager.status(activity)
+        val linkCount = LedgerSyncStore(activity).devices.size.coerceAtLeast(1)
+        row(
+            icon = R.drawable.ic_share,
+            title = "투폰·쓰리폰 묶기",
+            subtitle = if (linkStatus.linked)
+                "폰 ${linkCount}대가 한 일지를 함께 써요 · 탄 콜·지출·달력·통계가 같아져요"
+            else
+                "구글 로그인 + 6자리 코드로 폰 2~3대가 한 일지를 함께 써요",
+            value = if (linkStatus.linked) "묶임 · ${linkCount}대" else "안 묶임"
+        ) { activity.startActivity(LedgerLinkActivity.intent(activity)) }
+
         // -------------------------------------------------------------- 데이터
         section("데이터")
         val (rideCount, expenseCount) = activity.repo.counts()
@@ -390,7 +406,7 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
             subtitle = "JSON 백업 · 대리 가계부(dcb_teras) .zip · .db — 고른 파일을 알아서 가려요",
             value = ""
         ) { activity.restoreAnyBackup() }
-        note("기록은 이 기기 안에만 저장되고 서버로 보내지 않아요. 기기를 바꾸기 전에는 JSON 백업을 꼭 해두세요.")
+        note("기록은 이 기기 안에만 저장돼요 — `투폰·쓰리폰 묶기` 를 켜면 연결한 폰끼리 같은 일지로 맞춰져요. 기기를 바꾸기 전에는 JSON 백업을 꼭 해두세요.")
 
         // -------------------------------------------------------------- 정보
         section("정보")

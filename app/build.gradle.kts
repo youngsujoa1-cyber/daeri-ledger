@@ -47,6 +47,14 @@ val adminPass: String =
         ?: System.getenv("ADMIN_PASS")
         ?: ""
 
+// 구글 로그인 웹 클라이언트 ID — v1.1.26 `투폰·쓰리폰 묶기` (Firebase Auth > Google 제공업체 > 웹 SDK 구성).
+// 비밀값은 아니지만 다른 키들과 같이 local.properties(저장소 제외)의 `GOOGLE_WEB_CLIENT_ID` 에서만 읽는다.
+// 비어 있는 오픈소스 빌드에서는 구글 로그인 버튼을 건너뛰고 6자리 코드로만 묶는다.
+val googleWebClientId: String =
+    localProperties.getProperty("GOOGLE_WEB_CLIENT_ID")
+        ?: System.getenv("GOOGLE_WEB_CLIENT_ID")
+        ?: ""
+
 // 업로드 키스토어(Play App Signing) — 저장소 밖(projects/keystores)에 두고 keystore.properties 로만 읽는다.
 // 파일이 없으면 release 빌드는 서명 없이 만들어지고(로컬 배포용 아님), 저장소에는 아무 키도 들어가지 않는다.
 val keystorePropertiesFile: File? = listOf(
@@ -96,8 +104,14 @@ android {
         //    "서로 다른 건물"로 단정하지 않고 장부 중복 검사를 타게 (`정자동 젤존빌딩` ↔ `정자동 백궁빌딩` 은 그대로 분리)
         //  · `SeenCallStore.findDrivenTwin`: 2시간 초과·중간 다른 콜 이후 24시간 fallback 에서도
         //    한쪽이 동 이름뿐이고 같은 동네면 같은 콜로 매칭
-        versionCode = 66
-        versionName = "1.1.25"
+        // 대리장부 v1.1.26 — 투폰·쓰리폰 묶기 (최대 3대 실시간 일지 동기화, 구글 로그인 + 6자리 코드) (2026-12-18)
+        //  · 탄 콜(운행)·지출·휴무 달력·통계·백업이 linked 폰들 사이에서 하나의 일지가 된다 (DB v10: sync_id·updated_at·dirty·origin)
+        //  · 삭제는 tombstone 으로 전파 · 마지막에 쓴 쪽이 이긴다(updated_at) · 연결이 끊기면 dirty 로 쌓아두고 다시 연결되면 올린다
+        //  · 두 폰이 같은 콜을 동시에 잡아도 교차 기기 중복을 걸러내 한 건만 남긴다
+        //  · 폰마다 따로: 운행 중/퇴근 정지 스위치, 떴던 콜 목록, 어플 스티커 설정
+        //  · Firebase `daeri-ledger-spots` Spark 무료 한도 안에서 동작 — Firestore REST + Identity Toolkit REST
+        versionCode = 67
+        versionName = "1.1.26"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
@@ -116,6 +130,9 @@ android {
 
         // 비어 있으면 카카오톡 공식 공유를 건너뛴다 (오픈소스 빌드 안전장치)
         buildConfigField("String", "KAKAO_NATIVE_KEY", "\"$kakaoNativeKey\"")
+
+        // 비어 있으면 구글 로그인 버튼을 건너뛴다 — 6자리 코드로만 묶는다 (v1.1.26)
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -225,6 +242,7 @@ dependencies {
     implementation(libs.play.review.ktx)
     // 플레이 스토어 인앱 업데이트 (v1.1.21)
     implementation(libs.play.app.update.ktx)
+    implementation(libs.play.services.auth)
     implementation(libs.kakao.share)
 
     testImplementation(libs.junit)

@@ -10,23 +10,60 @@ import java.time.LocalDate
 /** 운행·지출 저장과 집계를 담당하는 저장소 */
 class LedgerRepository(context: Context) {
 
-    private val helper = LedgerDb(context.applicationContext)
+    private val appContext: Context = context.applicationContext
+    private val helper = LedgerDb(appContext)
     private val db: SQLiteDatabase get() = helper.writableDatabase
+
+    /**
+     * 이 기기에서 기록을 바꿨다고 알린다 (v1.1.26) — `투폰·쓰리폰 묶기` 가 켜져 있으면
+     * [LedgerSyncManager] 가 잠시 뒤 바뀐 줄(dirty=1)을 일지에 올린다.
+     * 서버에서 받아 온 기록을 넣는 [applyRemoteRide]·[applyRemoteExpense]·[applyRemoteOffDay] 는 부르지 않는다.
+     */
+    private fun notifyLocalChange() {
+        LedgerSyncManager.onLocalChanged(appContext)
+    }
+
+    /** 이 기기가 적은 기록에 남기는 origin — 교차 기기 중복을 가릴 때 쓴다 */
+    private fun originDevice(): String = LedgerSyncStore(appContext).deviceId
 
     // ---------------------------------------------------------------- rides
 
+    /**
+     * 운행 기록을 저장하고 돌려주는 id (v1.1.26).
+     * 새로 넣으면 고정 `sync_id`(UUID)와 `updated_at`(지금)·`dirty=1`·`origin`(이 기기)을 함께 남기고,
+     * 고치면 기존 `sync_id` 는 그대로 둔 채 `updated_at`·`dirty=1` 만 새로 쓴다.
+     */
     fun saveRide(ride: Ride): Long {
+        val now = System.currentTimeMillis()
         val values = rideValues(ride)
-        return if (ride.id == 0L) {
-            db.insert(LedgerDb.T_RIDES, null, values)
-        } else {
-            db.update(LedgerDb.T_RIDES, values, "id = ?", arrayOf(ride.id.toString()))
-            ride.id
+        if (ride.id == 0L) {
+            values.put(LedgerDb.C_SYNC_ID, LedgerSync.newSyncId())
+            values.put(LedgerDb.C_UPDATED_AT, now)
+            values.put(LedgerDb.C_DIRTY, 1)
+            values.put(LedgerDb.C_ORIGIN, originDevice())
+            val id = db.insert(LedgerDb.T_RIDES, null, values)
+            notifyLocalChange()
+            return id
         }
+        val existing = syncMeta(LedgerDb.T_RIDES, ride.id)
+        values.put(LedgerDb.C_SYNC_ID, existing?.first?.takeIf { it.isNotBlank() } ?: LedgerSync.newSyncId())
+        values.put(LedgerDb.C_UPDATED_AT, now)
+        values.put(LedgerDb.C_DIRTY, 1)
+        values.put(LedgerDb.C_ORIGIN, existing?.second?.takeIf { it.isNotBlank() } ?: originDevice())
+        db.update(LedgerDb.T_RIDES, values, "id = ?", arrayOf(ride.id.toString()))
+        notifyLocalChange()
+        return ride.id
     }
 
     fun insertRideReturning(ride: Ride): Ride {
-        val id = db.insert(LedgerDb.T_RIDES, null, rideValues(ride))
+        val values = rideValues(ride).apply {
+            put(LedgerDb.C_SYNC_ID, LedgerSync.newSyncId())
+            put(LedgerDb.C_UPDATED_AT, System.currentTimeMillis())
+            put(LedgerDb.C_DIRTY, 1)
+            put(LedgerDb.C_ORIGIN, originDevice())
+        }
+        val id = db.insert(LedgerDb.T_RIDES, null, values)
+        notifyLocalChange()
         return ride.copy(id = id)
     }
 
@@ -43,8 +80,9 @@ class LedgerRepository(context: Context) {
                 ${LedgerDb.C_FEE_PERCENT}, ${LedgerDb.C_FEE_AMOUNT}, ${LedgerDb.C_TIP},
                 ${LedgerDb.C_INSURANCE}, ${LedgerDb.C_FROM}, ${LedgerDb.C_VIA}, ${LedgerDb.C_TO}, ${LedgerDb.C_MEMO},
                 ${LedgerDb.C_SPOT}, ${LedgerDb.C_SETTLED}, ${LedgerDb.C_CREATED}, ${LedgerDb.C_DURATION},
-                ${LedgerDb.C_FROM_LAT}, ${LedgerDb.C_FROM_LNG}, ${LedgerDb.C_TO_LAT}, ${LedgerDb.C_TO_LNG}
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ${LedgerDb.C_FROM_LAT}, ${LedgerDb.C_FROM_LNG}, ${LedgerDb.C_TO_LAT}, ${LedgerDb.C_TO_LNG},
+                ${LedgerDb.C_SYNC_ID}, ${LedgerDb.C_UPDATED_AT}, ${LedgerDb.C_DIRTY}, ${LedgerDb.C_ORIGIN}
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """.trimIndent()
         val database = db
         val now = System.currentTimeMillis()
@@ -76,6 +114,11 @@ class LedgerRepository(context: Context) {
                     bindOrNull(st, 20, ride.fromLng)
                     bindOrNull(st, 21, ride.toLat)
                     bindOrNull(st, 22, ride.toLng)
+                    // v1.1.26 — 묶기(일지)로 올라갈 새 기록: 고정 sync_id, 지금 시각(+i 로 겹침을 줄인다), dirty=1
+                    st.bindString(23, LedgerSync.newSyncId())
+                    st.bindLong(24, now + 1_000L + count)
+                    st.bindLong(25, 1L)
+                    st.bindString(26, originDevice())
                     st.executeInsert()
                     count++
                 }
@@ -84,6 +127,7 @@ class LedgerRepository(context: Context) {
         } finally {
             database.endTransaction()
         }
+        if (count > 0) notifyLocalChange()
         return count
     }
 
@@ -141,8 +185,17 @@ class LedgerRepository(context: Context) {
         insertRidesBulk(rides)
     }
 
+    /**
+     * 운행 기록 삭제 (v1.1.26) — 묶여 있으면 다른 폰에서도 지워지도록 tombstone 을 남긴다.
+     * tombstone 은 `sync_tombstones` 에 쌓였다가 다음 동기화에 `deleted=true` 로 올라간다.
+     */
     fun deleteRide(id: Long) {
+        val meta = syncMeta(LedgerDb.T_RIDES, id)
+        val now = System.currentTimeMillis()
         db.delete(LedgerDb.T_RIDES, "id = ?", arrayOf(id.toString()))
+        val syncId = meta?.first.orEmpty()
+        if (syncId.isNotBlank()) recordTombstone(syncId, LedgerSync.KIND_RIDE, now)
+        notifyLocalChange()
     }
 
     /**
@@ -177,17 +230,25 @@ class LedgerRepository(context: Context) {
                     put(LedgerDb.C_GROSS, newGross)
                     put(LedgerDb.C_FEE_AMOUNT, fee)
                     put(LedgerDb.C_FEE_PERCENT, rate)
+                    put(LedgerDb.C_UPDATED_AT, System.currentTimeMillis())
+                    put(LedgerDb.C_DIRTY, 1)
                 }
                 db.update(LedgerDb.T_RIDES, v, "id = ?", arrayOf(id.toString()))
                 changed++
             }
         }
+        if (changed > 0) notifyLocalChange()
         return changed
     }
 
     fun setRideSettled(id: Long, settled: Boolean) {
-        val v = ContentValues().apply { put(LedgerDb.C_SETTLED, if (settled) 1 else 0) }
+        val v = ContentValues().apply {
+            put(LedgerDb.C_SETTLED, if (settled) 1 else 0)
+            put(LedgerDb.C_UPDATED_AT, System.currentTimeMillis())
+            put(LedgerDb.C_DIRTY, 1)
+        }
         db.update(LedgerDb.T_RIDES, v, "id = ?", arrayOf(id.toString()))
+        notifyLocalChange()
     }
 
     fun rideById(id: Long): Ride? =
@@ -523,24 +584,40 @@ class LedgerRepository(context: Context) {
     // ------------------------------------------------------------- expenses
 
     fun saveExpense(expense: Expense): Long {
+        val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put(LedgerDb.C_BUSINESS_DAY, BizTime.dayKey(expense.businessDay))
             put(LedgerDb.C_TIME, expense.timeMillis)
             put(LedgerDb.C_CATEGORY, expense.category)
             put(LedgerDb.C_AMOUNT, expense.amount)
             put(LedgerDb.C_MEMO, expense.memo)
-            put(LedgerDb.C_CREATED, if (expense.createdAt == 0L) System.currentTimeMillis() else expense.createdAt)
+            put(LedgerDb.C_CREATED, if (expense.createdAt == 0L) now else expense.createdAt)
+            // v1.1.26 — 묶기(일지) 동기화 칸
+            put(LedgerDb.C_UPDATED_AT, now)
+            put(LedgerDb.C_DIRTY, 1)
         }
-        return if (expense.id == 0L) {
-            db.insert(LedgerDb.T_EXPENSES, null, values)
-        } else {
-            db.update(LedgerDb.T_EXPENSES, values, "id = ?", arrayOf(expense.id.toString()))
-            expense.id
+        if (expense.id == 0L) {
+            values.put(LedgerDb.C_SYNC_ID, LedgerSync.newSyncId())
+            values.put(LedgerDb.C_ORIGIN, originDevice())
+            val id = db.insert(LedgerDb.T_EXPENSES, null, values)
+            notifyLocalChange()
+            return id
         }
+        val existing = syncMeta(LedgerDb.T_EXPENSES, expense.id)
+        values.put(LedgerDb.C_SYNC_ID, existing?.first?.takeIf { it.isNotBlank() } ?: LedgerSync.newSyncId())
+        values.put(LedgerDb.C_ORIGIN, existing?.second?.takeIf { it.isNotBlank() } ?: originDevice())
+        db.update(LedgerDb.T_EXPENSES, values, "id = ?", arrayOf(expense.id.toString()))
+        notifyLocalChange()
+        return expense.id
     }
 
     fun deleteExpense(id: Long) {
+        val meta = syncMeta(LedgerDb.T_EXPENSES, id)
+        val now = System.currentTimeMillis()
         db.delete(LedgerDb.T_EXPENSES, "id = ?", arrayOf(id.toString()))
+        val syncId = meta?.first.orEmpty()
+        if (syncId.isNotBlank()) recordTombstone(syncId, LedgerSync.KIND_EXPENSE, now)
+        notifyLocalChange()
     }
 
     /** 지출도 백업 복원에서는 한 트랜잭션으로 몰아서 넣는다 */
@@ -549,8 +626,9 @@ class LedgerRepository(context: Context) {
         val sql = """
             INSERT INTO ${LedgerDb.T_EXPENSES} (
                 ${LedgerDb.C_BUSINESS_DAY}, ${LedgerDb.C_TIME}, ${LedgerDb.C_CATEGORY},
-                ${LedgerDb.C_AMOUNT}, ${LedgerDb.C_MEMO}, ${LedgerDb.C_CREATED}
-            ) VALUES (?,?,?,?,?,?)
+                ${LedgerDb.C_AMOUNT}, ${LedgerDb.C_MEMO}, ${LedgerDb.C_CREATED},
+                ${LedgerDb.C_SYNC_ID}, ${LedgerDb.C_UPDATED_AT}, ${LedgerDb.C_DIRTY}, ${LedgerDb.C_ORIGIN}
+            ) VALUES (?,?,?,?,?,?,?,?,?,?)
         """.trimIndent()
         val database = db
         val now = System.currentTimeMillis()
@@ -566,6 +644,10 @@ class LedgerRepository(context: Context) {
                     st.bindLong(4, expense.amount.toLong())
                     st.bindString(5, expense.memo)
                     st.bindLong(6, if (expense.createdAt == 0L) now else expense.createdAt)
+                    st.bindString(7, LedgerSync.newSyncId())
+                    st.bindLong(8, now + 1_000L + count)
+                    st.bindLong(9, 1L)
+                    st.bindString(10, originDevice())
                     st.executeInsert()
                     count++
                 }
@@ -574,6 +656,7 @@ class LedgerRepository(context: Context) {
         } finally {
             database.endTransaction()
         }
+        if (count > 0) notifyLocalChange()
         return count
     }
 
@@ -637,14 +720,433 @@ class LedgerRepository(context: Context) {
     }
 
     fun clearAll() {
+        val now = System.currentTimeMillis()
+        tombstoneAll(LedgerDb.T_RIDES, LedgerSync.KIND_RIDE, now)
+        tombstoneAll(LedgerDb.T_EXPENSES, LedgerSync.KIND_EXPENSE, now)
+        tombstoneAll(LedgerDb.T_OFF_DAYS, LedgerSync.KIND_OFF_DAY, now)
         db.delete(LedgerDb.T_RIDES, null, null)
         db.delete(LedgerDb.T_EXPENSES, null, null)
         db.delete(LedgerDb.T_OFF_DAYS, null, null)
+        notifyLocalChange()
     }
 
     /** 운행만 지운다 (다른 앱 백업을 '교체'로 가져올 때 — 이 앱에서 적은 지출은 남긴다) */
     fun clearRides() {
+        tombstoneAll(LedgerDb.T_RIDES, LedgerSync.KIND_RIDE, System.currentTimeMillis())
         db.delete(LedgerDb.T_RIDES, null, null)
+        notifyLocalChange()
+    }
+
+    /**
+     * 테이블의 모든 줄을 지운 것으로 알린다 (v1.1.26) — 백업을 '교체'로 복원할 때도
+     * 묶인 폰들이 같은 결과가 되도록 tombstone 을 남긴다. off_days 는 sync_id 칸이 없어
+     * 그 날짜에서 id(`off_yyyy-MM-dd`)를 만든다.
+     */
+    private fun tombstoneAll(table: String, kind: String, now: Long) {
+        if (table == LedgerDb.T_OFF_DAYS) {
+            db.query(LedgerDb.T_OFF_DAYS, arrayOf(LedgerDb.C_BUSINESS_DAY), null, null, null, null, null).use { c ->
+                while (c.moveToNext()) {
+                    recordTombstone(LedgerSync.offDaySyncId(c.getString(0)), kind, now)
+                }
+            }
+            return
+        }
+        db.execSQL(
+            "INSERT OR REPLACE INTO ${LedgerDb.T_TOMBSTONES} " +
+                "(${LedgerDb.C_SYNC_ID}, ${LedgerDb.C_KIND}, ${LedgerDb.C_DELETED_AT}, ${LedgerDb.C_DIRTY}) " +
+                "SELECT ${LedgerDb.C_SYNC_ID}, ?, ?, 1 FROM $table WHERE ${LedgerDb.C_SYNC_ID} != ''",
+            arrayOf(kind, now.toString())
+        )
+    }
+
+    // ------------------------------------------------------ 투폰·쓰리폰 묶기 (v1.1.26)
+
+    /** 이 줄의 sync_id·origin — 없으면 null */
+    private fun syncMeta(table: String, id: Long): Pair<String, String>? =
+        db.rawQuery(
+            "SELECT ${LedgerDb.C_SYNC_ID}, ${LedgerDb.C_ORIGIN} FROM $table WHERE ${LedgerDb.C_ID} = ?",
+            arrayOf(id.toString())
+        ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() to c.getString(1).orEmpty() else null }
+
+    /** 지운 기록 tombstone 한 줄 — 같은 sync_id 가 이미 있으면 덮어쓴다 */
+    fun recordTombstone(syncId: String, kind: String, deletedAt: Long, dirty: Boolean = true) {
+        val values = ContentValues().apply {
+            put(LedgerDb.C_SYNC_ID, syncId)
+            put(LedgerDb.C_KIND, kind)
+            put(LedgerDb.C_DELETED_AT, deletedAt)
+            put(LedgerDb.C_DIRTY, if (dirty) 1 else 0)
+        }
+        db.insertWithOnConflict(LedgerDb.T_TOMBSTONES, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun tombstoneFor(syncId: String): Tombstone? =
+        db.query(LedgerDb.T_TOMBSTONES, null, "${LedgerDb.C_SYNC_ID} = ?", arrayOf(syncId), null, null, null).use { c ->
+            if (c.moveToFirst()) Tombstone(
+                syncId = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_SYNC_ID)),
+                kind = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_KIND)),
+                deletedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_DELETED_AT)),
+                dirty = c.getInt(c.getColumnIndexOrThrow(LedgerDb.C_DIRTY)) == 1
+            ) else null
+        }
+
+    /** 일지로 올리지 못한 운행 — dirty=1 */
+    fun pendingRides(limit: Int = 200): List<PendingRide> =
+        db.query(
+            LedgerDb.T_RIDES, null, "${LedgerDb.C_DIRTY} = 1", null, null, null,
+            "${LedgerDb.C_UPDATED_AT} ASC, ${LedgerDb.C_ID} ASC", limit.toString()
+        ).use { c ->
+            val out = ArrayList<PendingRide>(c.count)
+            while (c.moveToNext()) {
+                val syncId = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_SYNC_ID)).orEmpty()
+                if (syncId.isBlank()) continue
+                out.add(
+                    PendingRide(
+                        syncId = syncId,
+                        ride = c.toRide(),
+                        updatedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_UPDATED_AT)),
+                        origin = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_ORIGIN)).orEmpty()
+                    )
+                )
+            }
+            out
+        }
+
+    fun pendingExpenses(limit: Int = 200): List<PendingExpense> =
+        db.query(
+            LedgerDb.T_EXPENSES, null, "${LedgerDb.C_DIRTY} = 1", null, null, null,
+            "${LedgerDb.C_UPDATED_AT} ASC, ${LedgerDb.C_ID} ASC", limit.toString()
+        ).use { c ->
+            val out = ArrayList<PendingExpense>(c.count)
+            while (c.moveToNext()) {
+                val syncId = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_SYNC_ID)).orEmpty()
+                if (syncId.isBlank()) continue
+                out.add(
+                    PendingExpense(
+                        syncId = syncId,
+                        expense = c.toExpense(),
+                        updatedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_UPDATED_AT)),
+                        origin = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_ORIGIN)).orEmpty()
+                    )
+                )
+            }
+            out
+        }
+
+    /** 일지로 올리지 못한 휴무일 — dirty=1 */
+    fun pendingOffDays(limit: Int = 200): List<PendingOffDay> =
+        db.query(
+            LedgerDb.T_OFF_DAYS, null, "${LedgerDb.C_DIRTY} = 1", null, null, null,
+            "${LedgerDb.C_UPDATED_AT} ASC, ${LedgerDb.C_BUSINESS_DAY} ASC", limit.toString()
+        ).use { c ->
+            val out = ArrayList<PendingOffDay>(c.count)
+            while (c.moveToNext()) {
+                val day = BizTime.parseDay(c.getString(c.getColumnIndexOrThrow(LedgerDb.C_BUSINESS_DAY))) ?: continue
+                out.add(
+                    PendingOffDay(
+                        day = day,
+                        createdAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_CREATED)),
+                        updatedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_UPDATED_AT))
+                    )
+                )
+            }
+            out
+        }
+
+    fun pendingTombstones(limit: Int = 200): List<Tombstone> =
+        db.query(
+            LedgerDb.T_TOMBSTONES, null, "${LedgerDb.C_DIRTY} = 1", null, null, null,
+            "${LedgerDb.C_DELETED_AT} ASC", limit.toString()
+        ).use { c ->
+            val out = ArrayList<Tombstone>(c.count)
+            while (c.moveToNext()) {
+                out.add(
+                    Tombstone(
+                        syncId = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_SYNC_ID)),
+                        kind = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_KIND)),
+                        deletedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_DELETED_AT))
+                    )
+                )
+            }
+            out
+        }
+
+    /** 올린 줄을 dirty=0 으로 — 그사이 또 고쳐 updated_at 이 달라졌으면 건드리지 않는다 */
+    fun markRideSynced(syncId: String, updatedAt: Long) {
+        val v = ContentValues().apply { put(LedgerDb.C_DIRTY, 0) }
+        db.update(
+            LedgerDb.T_RIDES, v,
+            "${LedgerDb.C_SYNC_ID} = ? AND ${LedgerDb.C_UPDATED_AT} = ?",
+            arrayOf(syncId, updatedAt.toString())
+        )
+    }
+
+    fun markExpenseSynced(syncId: String, updatedAt: Long) {
+        val v = ContentValues().apply { put(LedgerDb.C_DIRTY, 0) }
+        db.update(
+            LedgerDb.T_EXPENSES, v,
+            "${LedgerDb.C_SYNC_ID} = ? AND ${LedgerDb.C_UPDATED_AT} = ?",
+            arrayOf(syncId, updatedAt.toString())
+        )
+    }
+
+    fun markOffDaySynced(day: LocalDate, updatedAt: Long) {
+        val v = ContentValues().apply { put(LedgerDb.C_DIRTY, 0) }
+        db.update(
+            LedgerDb.T_OFF_DAYS, v,
+            "${LedgerDb.C_BUSINESS_DAY} = ? AND ${LedgerDb.C_UPDATED_AT} = ?",
+            arrayOf(BizTime.dayKey(day), updatedAt.toString())
+        )
+    }
+
+    fun markTombstoneSynced(syncId: String, deletedAt: Long) {
+        val v = ContentValues().apply { put(LedgerDb.C_DIRTY, 0) }
+        db.update(
+            LedgerDb.T_TOMBSTONES, v,
+            "${LedgerDb.C_SYNC_ID} = ? AND ${LedgerDb.C_DELETED_AT} = ?",
+            arrayOf(syncId, deletedAt.toString())
+        )
+    }
+
+    /**
+     * 처음 묶을 때 이 폰에 있던 기록 전부를 일지로 올린다 (안전한 합치기, v1.1.26).
+     * 아직 안 올라간(clean) 줄의 updated_at 을 지금(+id)으로 올려 다른 폰이 변화로 읽게 한다.
+     * 이미 dirty 인 줄은 손대지 않는다 — 그 줄의 시각 그대로 올라간다.
+     */
+    fun markAllDirty(now: Long = System.currentTimeMillis()) {
+        val origin = originDevice()
+        for (table in listOf(LedgerDb.T_RIDES, LedgerDb.T_EXPENSES)) {
+            db.execSQL(
+                "UPDATE $table SET ${LedgerDb.C_DIRTY} = 1, ${LedgerDb.C_UPDATED_AT} = ? + ${LedgerDb.C_ID} " +
+                    "WHERE ${LedgerDb.C_DIRTY} = 0",
+                arrayOf(now.toString())
+            )
+            db.execSQL(
+                "UPDATE $table SET ${LedgerDb.C_ORIGIN} = ? WHERE ${LedgerDb.C_ORIGIN} = ''",
+                arrayOf(origin)
+            )
+        }
+        db.execSQL(
+            "UPDATE ${LedgerDb.T_OFF_DAYS} SET ${LedgerDb.C_DIRTY} = 1, ${LedgerDb.C_UPDATED_AT} = ? " +
+                "WHERE ${LedgerDb.C_DIRTY} = 0",
+            arrayOf(now.toString())
+        )
+    }
+
+    fun rideSyncRowBySyncId(syncId: String): RideSyncRow? =
+        db.query(LedgerDb.T_RIDES, null, "${LedgerDb.C_SYNC_ID} = ?", arrayOf(syncId), null, null, null).use { c ->
+            if (c.moveToFirst()) RideSyncRow(
+                ride = c.toRide(),
+                syncId = syncId,
+                origin = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_ORIGIN)).orEmpty(),
+                updatedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_UPDATED_AT)),
+                dirty = c.getInt(c.getColumnIndexOrThrow(LedgerDb.C_DIRTY)) == 1
+            ) else null
+        }
+
+    fun expenseSyncRowBySyncId(syncId: String): ExpenseSyncRow? =
+        db.query(LedgerDb.T_EXPENSES, null, "${LedgerDb.C_SYNC_ID} = ?", arrayOf(syncId), null, null, null).use { c ->
+            if (c.moveToFirst()) ExpenseSyncRow(
+                expense = c.toExpense(),
+                syncId = syncId,
+                origin = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_ORIGIN)).orEmpty(),
+                updatedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_UPDATED_AT)),
+                dirty = c.getInt(c.getColumnIndexOrThrow(LedgerDb.C_DIRTY)) == 1
+            ) else null
+        }
+
+    /** 최근 운행 + sync 메타 — 교차 기기 중복(두 폰이 같은 콜을 동시에 잡은 것)을 걸러낼 때 쓴다 */
+    fun recentRideSyncRows(sinceTimeMs: Long): List<RideSyncRow> =
+        db.query(
+            LedgerDb.T_RIDES, null, "${LedgerDb.C_TIME} >= ?", arrayOf(sinceTimeMs.toString()),
+            null, null, "${LedgerDb.C_TIME} ASC, ${LedgerDb.C_ID} ASC"
+        ).use { c ->
+            val out = ArrayList<RideSyncRow>(c.count)
+            while (c.moveToNext()) {
+                out.add(
+                    RideSyncRow(
+                        ride = c.toRide(),
+                        syncId = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_SYNC_ID)).orEmpty(),
+                        origin = c.getString(c.getColumnIndexOrThrow(LedgerDb.C_ORIGIN)).orEmpty(),
+                        updatedAt = c.getLong(c.getColumnIndexOrThrow(LedgerDb.C_UPDATED_AT)),
+                        dirty = c.getInt(c.getColumnIndexOrThrow(LedgerDb.C_DIRTY)) == 1
+                    )
+                )
+            }
+            out
+        }
+
+    /**
+     * 다른 폰이 올린 기록 한 건을 이 폰 장부에 반영한다 (v1.1.26).
+     * 마지막에 쓴 쪽이 이긴다(updated_at) — 이 폰이 더 새로 고쳤으면(dirty 이고 updated_at 이 더 큼) 그대로 둔다.
+     * 이 폰에서 지운 tombstone 이 더 새롭거나 같으면 되살리지 않는다.
+     */
+    fun applyRemoteRide(syncId: String, origin: String, updatedAt: Long, ride: Ride): ApplyResult {
+        if (syncId.isBlank() || updatedAt <= 0) return ApplyResult.INVALID
+        val tomb = tombstoneFor(syncId)
+        if (tomb != null && tomb.deletedAt >= updatedAt) return ApplyResult.SKIPPED_TOMBSTONE
+        val existing = rideSyncRowBySyncId(syncId)
+        if (existing == null) {
+            val values = rideValues(ride).apply {
+                put(LedgerDb.C_SYNC_ID, syncId)
+                put(LedgerDb.C_UPDATED_AT, updatedAt)
+                put(LedgerDb.C_DIRTY, 0)
+                put(LedgerDb.C_ORIGIN, origin)
+            }
+            db.insert(LedgerDb.T_RIDES, null, values)
+            if (tomb != null) db.delete(LedgerDb.T_TOMBSTONES, "${LedgerDb.C_SYNC_ID} = ?", arrayOf(syncId))
+            return ApplyResult.APPLIED
+        }
+        if (!LedgerSync.shouldApplyRemote(existing.updatedAt, existing.dirty, updatedAt, tomb?.deletedAt)) {
+            return ApplyResult.SKIPPED_OLDER
+        }
+        val sameContent = existing.ride.copy(id = 0L) == ride.copy(id = 0L)
+        if (sameContent && existing.updatedAt == updatedAt && !existing.dirty && existing.origin == origin) {
+            return ApplyResult.SAME
+        }
+        val values = if (sameContent) ContentValues() else rideValues(ride)
+        values.put(LedgerDb.C_SYNC_ID, syncId)
+        values.put(LedgerDb.C_UPDATED_AT, updatedAt)
+        values.put(LedgerDb.C_DIRTY, 0)
+        values.put(LedgerDb.C_ORIGIN, origin)
+        db.update(LedgerDb.T_RIDES, values, "id = ?", arrayOf(existing.ride.id.toString()))
+        return if (sameContent) ApplyResult.SAME else ApplyResult.APPLIED
+    }
+
+    fun applyRemoteExpense(syncId: String, origin: String, updatedAt: Long, expense: Expense): ApplyResult {
+        if (syncId.isBlank() || updatedAt <= 0) return ApplyResult.INVALID
+        val tomb = tombstoneFor(syncId)
+        if (tomb != null && tomb.deletedAt >= updatedAt) return ApplyResult.SKIPPED_TOMBSTONE
+        val existing = expenseSyncRowBySyncId(syncId)
+        fun expenseValues(e: Expense) = ContentValues().apply {
+            put(LedgerDb.C_BUSINESS_DAY, BizTime.dayKey(e.businessDay))
+            put(LedgerDb.C_TIME, e.timeMillis)
+            put(LedgerDb.C_CATEGORY, e.category)
+            put(LedgerDb.C_AMOUNT, e.amount)
+            put(LedgerDb.C_MEMO, e.memo)
+            put(LedgerDb.C_CREATED, if (e.createdAt == 0L) updatedAt else e.createdAt)
+        }
+        if (existing == null) {
+            val values = expenseValues(expense).apply {
+                put(LedgerDb.C_SYNC_ID, syncId)
+                put(LedgerDb.C_UPDATED_AT, updatedAt)
+                put(LedgerDb.C_DIRTY, 0)
+                put(LedgerDb.C_ORIGIN, origin)
+            }
+            db.insert(LedgerDb.T_EXPENSES, null, values)
+            if (tomb != null) db.delete(LedgerDb.T_TOMBSTONES, "${LedgerDb.C_SYNC_ID} = ?", arrayOf(syncId))
+            return ApplyResult.APPLIED
+        }
+        if (!LedgerSync.shouldApplyRemote(existing.updatedAt, existing.dirty, updatedAt, tomb?.deletedAt)) {
+            return ApplyResult.SKIPPED_OLDER
+        }
+        val sameContent = existing.expense.copy(id = 0L) == expense.copy(id = 0L)
+        if (sameContent && existing.updatedAt == updatedAt && !existing.dirty && existing.origin == origin) {
+            return ApplyResult.SAME
+        }
+        val values = if (sameContent) ContentValues() else expenseValues(expense)
+        values.put(LedgerDb.C_SYNC_ID, syncId)
+        values.put(LedgerDb.C_UPDATED_AT, updatedAt)
+        values.put(LedgerDb.C_DIRTY, 0)
+        values.put(LedgerDb.C_ORIGIN, origin)
+        db.update(LedgerDb.T_EXPENSES, values, "id = ?", arrayOf(existing.expense.id.toString()))
+        return if (sameContent) ApplyResult.SAME else ApplyResult.APPLIED
+    }
+
+    private fun offDayRow(dayKey: String): Triple<Long, Long, Boolean>? =
+        db.rawQuery(
+            "SELECT ${LedgerDb.C_CREATED}, ${LedgerDb.C_UPDATED_AT}, ${LedgerDb.C_DIRTY} " +
+                "FROM ${LedgerDb.T_OFF_DAYS} WHERE ${LedgerDb.C_BUSINESS_DAY} = ?",
+            arrayOf(dayKey)
+        ).use { c ->
+            if (c.moveToFirst()) Triple(c.getLong(0), c.getLong(1), c.getInt(2) == 1) else null
+        }
+
+    /** 다른 폰의 휴무일 표시를 이 폰 달력에 반영한다 (v1.1.26) */
+    fun applyRemoteOffDay(day: LocalDate, createdAt: Long, updatedAt: Long): ApplyResult {
+        if (updatedAt <= 0) return ApplyResult.INVALID
+        val dayKey = BizTime.dayKey(day)
+        val syncId = LedgerSync.offDaySyncId(dayKey)
+        val tomb = tombstoneFor(syncId)
+        if (tomb != null && tomb.deletedAt >= updatedAt) return ApplyResult.SKIPPED_TOMBSTONE
+        val existing = offDayRow(dayKey)
+        if (existing != null) {
+            val (_, localUpdatedAt, dirty) = existing
+            if (!LedgerSync.shouldApplyRemote(localUpdatedAt, dirty, updatedAt, tomb?.deletedAt)) {
+                return ApplyResult.SKIPPED_OLDER
+            }
+            if (!dirty && localUpdatedAt == updatedAt) return ApplyResult.SAME
+            val v = ContentValues().apply {
+                put(LedgerDb.C_UPDATED_AT, updatedAt)
+                put(LedgerDb.C_DIRTY, 0)
+            }
+            db.update(LedgerDb.T_OFF_DAYS, v, "${LedgerDb.C_BUSINESS_DAY} = ?", arrayOf(dayKey))
+            return ApplyResult.SAME
+        }
+        val values = ContentValues().apply {
+            put(LedgerDb.C_BUSINESS_DAY, dayKey)
+            put(LedgerDb.C_CREATED, if (createdAt > 0) createdAt else updatedAt)
+            put(LedgerDb.C_UPDATED_AT, updatedAt)
+            put(LedgerDb.C_DIRTY, 0)
+        }
+        db.insertWithOnConflict(LedgerDb.T_OFF_DAYS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        if (tomb != null) db.delete(LedgerDb.T_TOMBSTONES, "${LedgerDb.C_SYNC_ID} = ?", arrayOf(syncId))
+        return ApplyResult.APPLIED
+    }
+
+    /** 다른 폰에서 지운 기록을 이 폰에서도 지운다 (v1.1.26) */
+    fun applyRemoteTombstone(syncId: String, kind: String, deletedAt: Long): ApplyResult {
+        if (syncId.isBlank() || deletedAt <= 0) return ApplyResult.INVALID
+        val localTomb = tombstoneFor(syncId)
+        if (localTomb != null && localTomb.deletedAt > deletedAt && localTomb.dirty) return ApplyResult.SKIPPED_OLDER
+        return when (kind) {
+            LedgerSync.KIND_RIDE -> {
+                val row = rideSyncRowBySyncId(syncId)
+                if (row != null && row.dirty && row.updatedAt > deletedAt) return ApplyResult.SKIPPED_OLDER
+                if (row != null) db.delete(LedgerDb.T_RIDES, "id = ?", arrayOf(row.ride.id.toString()))
+                recordTombstone(syncId, kind, deletedAt, dirty = false)
+                if (row != null) ApplyResult.APPLIED else ApplyResult.SAME
+            }
+            LedgerSync.KIND_EXPENSE -> {
+                val row = expenseSyncRowBySyncId(syncId)
+                if (row != null && row.dirty && row.updatedAt > deletedAt) return ApplyResult.SKIPPED_OLDER
+                if (row != null) db.delete(LedgerDb.T_EXPENSES, "id = ?", arrayOf(row.expense.id.toString()))
+                recordTombstone(syncId, kind, deletedAt, dirty = false)
+                if (row != null) ApplyResult.APPLIED else ApplyResult.SAME
+            }
+            LedgerSync.KIND_OFF_DAY -> {
+                val dayKey = LedgerSync.offDayOfSyncId(syncId) ?: return ApplyResult.INVALID
+                val existing = offDayRow(dayKey)
+                if (existing != null && existing.third && existing.second > deletedAt) return ApplyResult.SKIPPED_OLDER
+                if (existing != null) db.delete(LedgerDb.T_OFF_DAYS, "${LedgerDb.C_BUSINESS_DAY} = ?", arrayOf(dayKey))
+                recordTombstone(syncId, kind, deletedAt, dirty = false)
+                if (existing != null) ApplyResult.APPLIED else ApplyResult.SAME
+            }
+            else -> ApplyResult.INVALID
+        }
+    }
+
+    /**
+     * 교차 기기 중복의 진 쪽 한 건을 지운다 (v1.1.26) — tombstone(deleted_at)으로 다른 폰에도 알려
+     * 두 폰 모두 같은 결론(이긴 기록만 남김)에 수렴한다. 진 줄을 가리키던 떴던 콜은 이긴 기록으로 이어 준다.
+     */
+    fun dropDuplicateRide(loserSyncId: String, loserId: Long, tombstoneAt: Long, winnerId: Long) {
+        if (loserSyncId.isBlank()) return
+        db.delete(LedgerDb.T_RIDES, "id = ?", arrayOf(loserId.toString()))
+        recordTombstone(loserSyncId, LedgerSync.KIND_RIDE, tombstoneAt, dirty = true)
+        if (winnerId > 0L && winnerId != loserId) {
+            val v = ContentValues().apply { put(LedgerDb.C_RIDE_ID, winnerId) }
+            db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_RIDE_ID} = ?", arrayOf(loserId.toString()))
+        }
+        notifyLocalChange()
+    }
+
+    /** 오래된 tombstone(이미 올린 것) 정리 — 테이블이 끝없이 커지지 않게 */
+    fun purgeSyncedTombstones(before: Long) {
+        db.delete(
+            LedgerDb.T_TOMBSTONES,
+            "${LedgerDb.C_DIRTY} = 0 AND ${LedgerDb.C_DELETED_AT} < ?",
+            arrayOf(before.toString())
+        )
     }
 
     // -------------------------------------------------------------- off days
@@ -656,19 +1158,36 @@ class LedgerRepository(context: Context) {
             arrayOf(BizTime.dayKey(day))
         ).use { it.moveToFirst() }
 
-    /** 휴무 표시를 켜거나 끈다 — 끄면 그 줄을 지운다 */
+    /**
+     * 휴무 표시를 켜거나 끈다 — 끄면 그 줄을 지운다.
+     * v1.1.26 — 묶여 있으면 다른 폰의 달력에도 반영되도록 updated_at·dirty 를 남기고,
+     * 끌 때는 tombstone(off_yyyy-MM-dd)을 남긴다.
+     */
     fun setOffDay(day: LocalDate, isOff: Boolean) {
+        val dayKey = BizTime.dayKey(day)
+        val now = System.currentTimeMillis()
         if (isOff) {
-            val values = ContentValues().apply {
-                put(LedgerDb.C_BUSINESS_DAY, BizTime.dayKey(day))
-                put(LedgerDb.C_CREATED, System.currentTimeMillis())
+            val v = ContentValues().apply {
+                put(LedgerDb.C_UPDATED_AT, now)
+                put(LedgerDb.C_DIRTY, 1)
             }
-            db.insertWithOnConflict(LedgerDb.T_OFF_DAYS, null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            val updated = db.update(LedgerDb.T_OFF_DAYS, v, "${LedgerDb.C_BUSINESS_DAY} = ?", arrayOf(dayKey))
+            if (updated == 0) {
+                val values = ContentValues().apply {
+                    put(LedgerDb.C_BUSINESS_DAY, dayKey)
+                    put(LedgerDb.C_CREATED, now)
+                    put(LedgerDb.C_UPDATED_AT, now)
+                    put(LedgerDb.C_DIRTY, 1)
+                }
+                db.insertWithOnConflict(LedgerDb.T_OFF_DAYS, null, values, SQLiteDatabase.CONFLICT_IGNORE)
+            }
         } else {
             db.delete(
-                LedgerDb.T_OFF_DAYS, "${LedgerDb.C_BUSINESS_DAY} = ?", arrayOf(BizTime.dayKey(day))
+                LedgerDb.T_OFF_DAYS, "${LedgerDb.C_BUSINESS_DAY} = ?", arrayOf(dayKey)
             )
+            recordTombstone(LedgerSync.offDaySyncId(dayKey), LedgerSync.KIND_OFF_DAY, now)
         }
+        notifyLocalChange()
     }
 
     /** 켜져 있으면 끄고, 꺼져 있으면 켜다. 바뀐 뒤 상태(휴무 = true)를 돌려준다. */
@@ -707,7 +1226,7 @@ class LedgerRepository(context: Context) {
     fun insertOffDaysBulk(days: Collection<LocalDate>): Int {
         if (days.isEmpty()) return 0
         val sql = "INSERT OR IGNORE INTO ${LedgerDb.T_OFF_DAYS} " +
-            "(${LedgerDb.C_BUSINESS_DAY}, ${LedgerDb.C_CREATED}) VALUES (?, ?)"
+            "(${LedgerDb.C_BUSINESS_DAY}, ${LedgerDb.C_CREATED}, ${LedgerDb.C_UPDATED_AT}, ${LedgerDb.C_DIRTY}) VALUES (?, ?, ?, 1)"
         val database = db
         val now = System.currentTimeMillis()
         var count = 0
@@ -718,6 +1237,7 @@ class LedgerRepository(context: Context) {
                     st.clearBindings()
                     st.bindString(1, BizTime.dayKey(day))
                     st.bindLong(2, now)
+                    st.bindLong(3, now + 1_000L + count)
                     count += st.executeInsert().let { if (it == -1L) 0 else 1 }
                 }
             }
@@ -725,11 +1245,15 @@ class LedgerRepository(context: Context) {
         } finally {
             database.endTransaction()
         }
+        if (count > 0) notifyLocalChange()
         return count
     }
 
     fun clearOffDays() {
+        val now = System.currentTimeMillis()
+        tombstoneAll(LedgerDb.T_OFF_DAYS, LedgerSync.KIND_OFF_DAY, now)
         db.delete(LedgerDb.T_OFF_DAYS, null, null)
+        notifyLocalChange()
     }
 
     // ---------------------------------------------------------------- spots
@@ -886,4 +1410,53 @@ class LedgerRepository(context: Context) {
         memo = getString(getColumnIndexOrThrow(LedgerDb.C_MEMO)),
         createdAt = getLong(getColumnIndexOrThrow(LedgerDb.C_CREATED))
     )
+}
+
+/** 일지로 아직 안 올라간 운행 한 줄 (v1.1.26) */
+data class PendingRide(val syncId: String, val ride: Ride, val updatedAt: Long, val origin: String)
+
+/** 일지로 아직 안 올라간 지출 한 줄 (v1.1.26) */
+data class PendingExpense(val syncId: String, val expense: Expense, val updatedAt: Long, val origin: String)
+
+/** 일지로 아직 안 올라간 휴무일 한 줄 (v1.1.26) */
+data class PendingOffDay(val day: LocalDate, val createdAt: Long, val updatedAt: Long)
+
+/** 지운 기록 표시 한 줄 (v1.1.26) */
+data class Tombstone(
+    val syncId: String,
+    val kind: String,
+    val deletedAt: Long,
+    val dirty: Boolean = true
+)
+
+/** 이 폰 장부의 운행 한 줄 + 묶기 메타 (v1.1.26) */
+data class RideSyncRow(
+    val ride: Ride,
+    val syncId: String,
+    val origin: String,
+    val updatedAt: Long,
+    val dirty: Boolean
+)
+
+/** 이 폰 장부의 지출 한 줄 + 묶기 메타 (v1.1.26) */
+data class ExpenseSyncRow(
+    val expense: Expense,
+    val syncId: String,
+    val origin: String,
+    val updatedAt: Long,
+    val dirty: Boolean
+)
+
+/** 다른 폰의 기록을 이 폰 장부에 반영한 결과 (v1.1.26) */
+enum class ApplyResult {
+    /** 실제로 넣거나 고쳤다 */
+    APPLIED,
+    /** 내용이 이미 같다 */
+    SAME,
+    /** 이 폰 기록이 더 새로워 그대로 둔다 */
+    SKIPPED_OLDER,
+    /** 이 폰에서 지운 기록이라 되살리지 않는다 */
+    SKIPPED_TOMBSTONE,
+    /** 형식이 잘못됐다 */
+    INVALID
 }

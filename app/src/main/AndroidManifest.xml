@@ -121,6 +121,13 @@
             android:exported="false"
             android:parentActivityName=".ui.MainActivity" />
 
+        <!-- 투폰·쓰리폰 묶기 — 구글 로그인 + 6자리 코드로 폰 최대 3대가 한 일지 (v1.1.26) -->
+        <activity
+            android:name=".ui.settings.LedgerLinkActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
         <activity
             android:name=".ui.report.DayReportActivity"
             android:exported="false"

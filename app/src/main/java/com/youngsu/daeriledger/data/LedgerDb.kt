@@ -29,8 +29,12 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     떴던 콜에는 배차 시각(assigned_at)·운행 완료 시각(completed_at)을 남겨 자동 운행 시간 계산에 쓴다.
          * v9: 떴던 콜에 **콜이 떴던 순간의 내 위치(at_lat·at_lng)** 와 **출발지까지 거리(distance_m)** 칸 추가 (v1.1.19).
          *     예전에 모은 콜은 위치·거리가 NULL(모름)로 남고, 새로 잡히는 콜부터 채워진다.
+         * v10: **투폰·쓰리폰 묶기** — 운행(rides)·지출(expenses)에 sync_id(기기 사이에서 같은 기록을 알아보는 UUID)·
+         *     updated_at(마지막 수정 시각, 마지막에 쓴 쪽이 이긴다)·dirty(아직 서버에 안 올린 변경)·origin(적은 기기) 칸,
+         *     휴무일(off_days)에 updated_at·dirty 칸을 더하고, 지운 기록을 전파할 sync_tombstones 테이블을 만든다 (v1.1.26).
+         *     예전 기록은 값이 하나도 바뀌지 않고 sync_id 만 새로 만들어 채운다 — 묶기 전까지 dirty=0 이다.
          */
-        const val DB_VERSION = 9
+        const val DB_VERSION = 10
 
         const val T_RIDES = "rides"
         const val T_EXPENSES = "expenses"
@@ -93,6 +97,24 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         const val C_AT_LAT = "at_lat"
         const val C_AT_LNG = "at_lng"
         const val C_DISTANCE_M = "distance_m"
+
+        // ---- 투폰·쓰리폰 묶기 (v10 · v1.1.26)
+        /** 기기 사이에서 같은 기록을 알아보는 고정 UUID — 한 번 만들면 바뀌지 않는다 */
+        const val C_SYNC_ID = "sync_id"
+
+        /** 마지막으로 고친 시각(ms) — 기기마다 다른 시계를 넘어 마지막 수정이 이긴다 */
+        const val C_UPDATED_AT = "updated_at"
+
+        /** 아직 서버(일지)에 올리지 못한 변경인지 — 1 이면 다음 동기화에 올린다 */
+        const val C_DIRTY = "dirty"
+
+        /** 이 기록을 적은 기기 id — 다른 폰에서 온 기록인지 가르고, 교차 기기 중복을 걸러낼 때 쓴다 */
+        const val C_ORIGIN = "origin"
+
+        /** 지운 기록(삭제 전파용 tombstone) 테이블 — sync_id·kind·deleted_at·dirty */
+        const val T_TOMBSTONES = "sync_tombstones"
+        const val C_DELETED_AT = "deleted_at"
+        const val C_KIND = "kind"
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -126,12 +148,17 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 $C_FROM_LAT REAL,
                 $C_FROM_LNG REAL,
                 $C_TO_LAT REAL,
-                $C_TO_LNG REAL
+                $C_TO_LNG REAL,
+                $C_SYNC_ID TEXT NOT NULL DEFAULT '',
+                $C_UPDATED_AT INTEGER NOT NULL DEFAULT 0,
+                $C_DIRTY INTEGER NOT NULL DEFAULT 0,
+                $C_ORIGIN TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_rides_day ON $T_RIDES($C_BUSINESS_DAY)")
         db.execSQL("CREATE INDEX idx_rides_platform ON $T_RIDES($C_PLATFORM)")
+        db.execSQL("CREATE INDEX idx_rides_sync ON $T_RIDES($C_SYNC_ID)")
         db.execSQL(
             """
             CREATE TABLE $T_EXPENSES (
@@ -141,11 +168,17 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 $C_CATEGORY TEXT NOT NULL,
                 $C_AMOUNT INTEGER NOT NULL DEFAULT 0,
                 $C_MEMO TEXT NOT NULL DEFAULT '',
-                $C_CREATED INTEGER NOT NULL DEFAULT 0
+                $C_CREATED INTEGER NOT NULL DEFAULT 0,
+                $C_SYNC_ID TEXT NOT NULL DEFAULT '',
+                $C_UPDATED_AT INTEGER NOT NULL DEFAULT 0,
+                $C_DIRTY INTEGER NOT NULL DEFAULT 0,
+                $C_ORIGIN TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_expenses_day ON $T_EXPENSES($C_BUSINESS_DAY)")
+        db.execSQL("CREATE INDEX idx_expenses_sync ON $T_EXPENSES($C_SYNC_ID)")
+        createSyncTombstones(db)
         createOffDays(db)
         createSeenCalls(db)
         db.execSQL(
@@ -186,6 +219,86 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // v8 → v9: 떴던 콜에 콜이 떴던 순간의 내 위치·출발지까지 거리 칸만 더한다 (v1.1.19).
         //  예전에 모은 콜은 NULL(모름)로 남고, 목록·미니 팝업은 그 줄만 거리 없이 보여 준다.
         if (oldVersion < 9) addSeenCallDistanceColumns(db)
+        // v9 → v10: 투폰·쓰리폰 묶기 — 운행·지출·휴무일에 sync 칸을 더하고 지운 기록 테이블을 만든다 (v1.1.26).
+        //  값은 그대로, sync_id·updated_at 만 새로 채운다. dirty=0 이라 묶기 전에는 아무것도 올라가지 않는다.
+        if (oldVersion < 10) addSyncColumns(db)
+    }
+
+    /**
+     * v10 — **투폰·쓰리폰 묶기** 저장 칸 (v1.1.26).
+     *  - rides / expenses: sync_id·updated_at·dirty·origin
+     *  - off_days: updated_at·dirty
+     *  - 새 테이블 sync_tombstones (지운 기록을 다른 폰에 알려 주는 tombstone)
+     *
+     * 기존 11,876건은 금액·날짜 같은 값이 하나도 바뀌지 않는다 — sync_id 만 UUID 모양으로 새로 만들어 채운다.
+     * 이미 있는 칸은 건너뛰어, 같은 업그레이드를 두 번 올려도 안전하다.
+     */
+    private fun addSyncColumns(db: SQLiteDatabase) {
+        for (table in listOf(T_RIDES, T_EXPENSES)) {
+            if (!hasTable(db, table)) continue
+            if (!hasColumn(db, table, C_SYNC_ID)) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN $C_SYNC_ID TEXT NOT NULL DEFAULT ''")
+            }
+            if (!hasColumn(db, table, C_UPDATED_AT)) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN $C_UPDATED_AT INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!hasColumn(db, table, C_DIRTY)) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN $C_DIRTY INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!hasColumn(db, table, C_ORIGIN)) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN $C_ORIGIN TEXT NOT NULL DEFAULT ''")
+            }
+        }
+        if (hasTable(db, T_OFF_DAYS)) {
+            if (!hasColumn(db, T_OFF_DAYS, C_UPDATED_AT)) {
+                db.execSQL("ALTER TABLE $T_OFF_DAYS ADD COLUMN $C_UPDATED_AT INTEGER NOT NULL DEFAULT 0")
+            }
+            if (!hasColumn(db, T_OFF_DAYS, C_DIRTY)) {
+                db.execSQL("ALTER TABLE $T_OFF_DAYS ADD COLUMN $C_DIRTY INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+        createSyncTombstones(db)
+        if (hasTable(db, T_RIDES)) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_rides_sync ON $T_RIDES($C_SYNC_ID)")
+        }
+        if (hasTable(db, T_EXPENSES)) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_expenses_sync ON $T_EXPENSES($C_SYNC_ID)")
+        }
+        // 예전 기록에 고정 UUID(sync_id) 를 채운다 — 한 줄마다 randomblob 이 새로 뽑힌다
+        val uuidExpr = "lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || " +
+            "substr(lower(hex(randomblob(2))), 2) || '-a' || substr(lower(hex(randomblob(2))), 2) || '-' || " +
+            "lower(hex(randomblob(6)))"
+        if (hasTable(db, T_RIDES)) {
+            db.execSQL("UPDATE $T_RIDES SET $C_SYNC_ID = $uuidExpr WHERE $C_SYNC_ID = ''")
+            db.execSQL(
+                "UPDATE $T_RIDES SET $C_UPDATED_AT = CASE WHEN $C_CREATED > 0 THEN $C_CREATED ELSE $C_TIME END " +
+                    "WHERE $C_UPDATED_AT = 0"
+            )
+        }
+        if (hasTable(db, T_EXPENSES)) {
+            db.execSQL("UPDATE $T_EXPENSES SET $C_SYNC_ID = $uuidExpr WHERE $C_SYNC_ID = ''")
+            db.execSQL(
+                "UPDATE $T_EXPENSES SET $C_UPDATED_AT = CASE WHEN $C_CREATED > 0 THEN $C_CREATED ELSE $C_TIME END " +
+                    "WHERE $C_UPDATED_AT = 0"
+            )
+        }
+        if (hasTable(db, T_OFF_DAYS)) {
+            db.execSQL("UPDATE $T_OFF_DAYS SET $C_UPDATED_AT = $C_CREATED WHERE $C_UPDATED_AT = 0")
+        }
+    }
+
+    /** 지운 기록(삭제 전파용 tombstone) 테이블 — v10 */
+    private fun createSyncTombstones(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $T_TOMBSTONES (
+                $C_SYNC_ID TEXT PRIMARY KEY,
+                $C_KIND TEXT NOT NULL,
+                $C_DELETED_AT INTEGER NOT NULL,
+                $C_DIRTY INTEGER NOT NULL DEFAULT 1
+            )
+            """.trimIndent()
+        )
     }
 
     /**
@@ -306,6 +419,12 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         db.execSQL("ALTER TABLE $T_RIDES ADD COLUMN $C_VIA TEXT NOT NULL DEFAULT ''")
     }
 
+    private fun hasTable(db: SQLiteDatabase, table: String): Boolean =
+        db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            arrayOf(table)
+        ).use { it.moveToFirst() }
+
     private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
         db.rawQuery("PRAGMA table_info($table)", null).use { c ->
             val nameIndex = c.getColumnIndex("name")
@@ -321,7 +440,9 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
             """
             CREATE TABLE IF NOT EXISTS $T_OFF_DAYS (
                 $C_BUSINESS_DAY TEXT PRIMARY KEY,
-                $C_CREATED INTEGER NOT NULL DEFAULT 0
+                $C_CREATED INTEGER NOT NULL DEFAULT 0,
+                $C_UPDATED_AT INTEGER NOT NULL DEFAULT 0,
+                $C_DIRTY INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )

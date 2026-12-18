@@ -1,0 +1,126 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ============================================================ 공용 콜밭 (기존 그대로 — v1.1.26 에서 바꾸지 않는다)
+    function isValidReport(d) {
+      return d.keys().hasAll(['name','kind','lat','lng','address','note','deviceHash','createdAt'])
+        && d.keys().hasOnly(['name','kind','lat','lng','address','note','deviceHash','createdAt','app'])
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 60
+        && d.kind is string && d.kind.size() <= 20
+        && d.lat is number && d.lat >= 33.0 && d.lat <= 39.0
+        && d.lng is number && d.lng >= 124.0 && d.lng <= 132.0
+        && d.address is string && d.address.size() <= 200
+        && d.note is string && d.note.size() <= 300
+        && d.deviceHash is string && d.deviceHash.size() >= 8 && d.deviceHash.size() <= 64
+        && d.createdAt is timestamp;
+    }
+    match /spot_reports/{reportId} {
+      allow read: if true;
+      allow create: if isValidReport(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // ============================================================ 투폰·쓰리폰 묶기 (v1.1.26)
+    function signedIn() {
+      return request.auth != null;
+    }
+    function groupDoc(gid) {
+      return get(/databases/$(database)/documents/ledger_groups/$(gid));
+    }
+    function isMember(gid) {
+      return signedIn() && request.auth.uid in groupDoc(gid).data.memberUids;
+    }
+    function isDeviceEntry(d, uid) {
+      return d is map
+        && d.keys().hasAll(['uid','model','joinedAt'])
+        && d.uid == uid
+        && d.model is string && d.model.size() <= 60
+        && d.joinedAt is number;
+    }
+    function entryOk(e) {
+      return e.keys().hasAll(['kind','updatedAt','deleted','origin','payload'])
+        && e.kind in ['ride','expense','off_day']
+        && e.updatedAt is number && e.updatedAt > 0
+        && e.deleted is bool
+        && e.origin is string && e.origin.size() <= 40
+        && e.payload is string && e.payload.size() <= 8000;
+    }
+
+    // 로그인한 사람(uid)마다 어느 일지에 속했는지 한 줄 — 자기 것만 읽고 쓴다 (재설치 복구의 열쇠)
+    match /ledger_members/{uid} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasAll(['groupId','updatedAt'])
+        && request.resource.data.groupId is string && request.resource.data.groupId.size() <= 40
+        && request.resource.data.updatedAt is number;
+    }
+
+    // 6자리 묶기 코드 — 아는 사람만 그 한 건을 읽을 수 있고(get), 목록으로 훑지 못한다(list 금지). 10분 뒤 만료
+    match /pair_codes/{code} {
+      allow get: if signedIn() && code.matches('^[0-9]{6}$')
+        && resource.data.expiresAt is number
+        && resource.data.expiresAt > request.time.toMillis();
+      allow list: if false;
+      allow create: if signedIn() && code.matches('^[0-9]{6}$')
+        && request.resource.data.keys().hasAll(['groupId','uid','deviceId','createdAt','expiresAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.groupId is string && request.resource.data.groupId.size() <= 40
+        && request.resource.data.expiresAt is number
+        && request.resource.data.expiresAt > request.time.toMillis()
+        && request.resource.data.expiresAt <= request.time.toMillis() + 900000
+        && request.auth.uid in groupDoc(request.resource.data.groupId).data.memberUids;
+      allow update: if signedIn() && resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // 일지 하나와 그 안의 항목(운행·지출·휴무일)
+    match /ledger_groups/{gid} {
+      allow get, list: if signedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if signedIn()
+        && gid.matches('^[A-Za-z0-9_-]{16,40}$')
+        && request.resource.data.keys().hasAll(['ownerUid','createdAt','updatedAt','memberUids','devices'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.memberUids.keys().hasOnly([request.auth.uid])
+        && request.resource.data.memberUids[request.auth.uid] == true
+        && request.resource.data.devices.size() == 1
+        && isDeviceEntry(request.resource.data.devices.values()[0], request.auth.uid);
+      allow update: if signedIn() && (
+        // 구성원의 갱신 — 기기 추가·빼기·마지막 맞춤 시각. 최대 3대
+        (request.auth.uid in resource.data.memberUids
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.devices.size() <= 3
+          && request.resource.data.memberUids.size() <= 6)
+        ||
+        // 새 기기 합류 — 6자리 코드로 일지 id 를 받은 로그인 사용자 하나만, 빈 자리가 있을 때
+        (!(request.auth.uid in resource.data.memberUids)
+          && request.auth.uid in request.resource.data.memberUids
+          && request.resource.data.memberUids[request.auth.uid] == true
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && resource.data.devices.size() < 3
+          && request.resource.data.memberUids.diff(resource.data.memberUids).addedKeys().hasOnly([request.auth.uid])
+          && request.resource.data.memberUids.diff(resource.data.memberUids).addedKeys().size() == 1
+          && request.resource.data.memberUids.diff(resource.data.memberUids).removedKeys().size() == 0
+          && request.resource.data.memberUids.diff(resource.data.memberUids).changedKeys().size() == 0
+          && request.resource.data.devices.diff(resource.data.devices).addedKeys().size() == 1
+          && request.resource.data.devices.diff(resource.data.devices).removedKeys().size() == 0
+          && request.resource.data.devices.diff(resource.data.devices).changedKeys().size() == 0)
+      );
+      allow delete: if false;
+
+      match /entries/{entryId} {
+        allow get, list: if isMember(gid);
+        allow create, update: if isMember(gid) && entryOk(request.resource.data);
+        allow delete: if false;   // 삭제는 tombstone(deleted=true) 으로만 — 되살아나지 않게
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

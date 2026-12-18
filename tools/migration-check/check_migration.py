@@ -188,6 +188,17 @@ FINGERPRINT_SKIP = {
     ("rides", "from_lng"),
     ("rides", "to_lat"),
     ("rides", "to_lng"),
+    # v1.1.26 (DB v10) — 투폰·쓰리폰 묶기: sync_id·updated_at·dirty·origin 은 마이그레이션 뒤에 채워진다
+    ("rides", "sync_id"),
+    ("rides", "updated_at"),
+    ("rides", "dirty"),
+    ("rides", "origin"),
+    ("expenses", "sync_id"),
+    ("expenses", "updated_at"),
+    ("expenses", "dirty"),
+    ("expenses", "origin"),
+    ("off_days", "updated_at"),
+    ("off_days", "dirty"),
 }
 
 
@@ -235,7 +246,7 @@ def source_alignment():
         src))
     guard = "if (!hasColumn(db, T_SPOTS, C_SERVICE))" in src and \
             "if (!hasColumn(db, T_SPOTS, C_AREA))" in src
-    expect("소스 DB_VERSION", version, 9)
+    expect("소스 DB_VERSION", version, 10)
     expect("onUpgrade 에 떴던 콜 테이블(v5)", "if (oldVersion < 5) createSeenCalls(db)" in src, True)
     expect("onUpgrade 에 결제 칸(v6)", "if (oldVersion < 6) addSeenCallPaymentColumn(db)" in src, True)
     expect("onUpgrade 에 경유 배지 칸(v7)", "if (oldVersion < 7) addSeenCallViaBadgeColumn(db)" in src, True)
@@ -244,6 +255,19 @@ def source_alignment():
            "if (oldVersion < 9) addSeenCallDistanceColumns(db)" in src, True)
     expect("v9 는 hasColumn 으로 확인",
            "if (!hasColumn(db, T_SEEN_CALLS, C_AT_LAT))" in src, True)
+    expect("onUpgrade 에 묶기 sync 칸(v10)",
+           "if (oldVersion < 10) addSyncColumns(db)" in src, True)
+    expect("v10 은 hasColumn 으로 확인",
+           "if (!hasColumn(db, table, C_SYNC_ID))" in src, True)
+    expect("v10 tombstone 테이블", "T_TOMBSTONES = \"sync_tombstones\"" in src, True)
+    expect("v10 sync_id 칸 이름",
+           re.search(r'const val C_SYNC_ID = "([^"]+)"', src).group(1), "sync_id")
+    expect("v10 updated_at 칸 이름",
+           re.search(r'const val C_UPDATED_AT = "([^"]+)"', src).group(1), "updated_at")
+    expect("v10 dirty 칸 이름",
+           re.search(r'const val C_DIRTY = "([^"]+)"', src).group(1), "dirty")
+    expect("v10 origin 칸 이름",
+           re.search(r'const val C_ORIGIN = "([^"]+)"', src).group(1), "origin")
     expect("운행 시간 칸 이름",
            re.search(r'const val C_DURATION = "([^"]+)"', src).group(1), "duration_minutes")
     for column, const in (("from_lat", "C_FROM_LAT"), ("from_lng", "C_FROM_LNG"),
@@ -347,6 +371,38 @@ def migrate_to_v9(db):
     db.commit()
 
 
+def migrate_to_v10(db):
+    """앱 onUpgrade 의 `< 10` 부분 그대로 — 투폰·쓰리폰 묶기 sync 칸 + tombstone 테이블 (v1.1.26)"""
+    for table in ("rides", "expenses"):
+        for column, ddl in (("sync_id", "TEXT NOT NULL DEFAULT ''"),
+                            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
+                            ("dirty", "INTEGER NOT NULL DEFAULT 0"),
+                            ("origin", "TEXT NOT NULL DEFAULT ''")):
+            if column not in column_names(db, table):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    if "updated_at" not in column_names(db, "off_days"):
+        db.execute("ALTER TABLE off_days ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
+    if "dirty" not in column_names(db, "off_days"):
+        db.execute("ALTER TABLE off_days ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS sync_tombstones ("
+        "sync_id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+        "deleted_at INTEGER NOT NULL, dirty INTEGER NOT NULL DEFAULT 1)"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS idx_rides_sync ON rides(sync_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_expenses_sync ON expenses(sync_id)")
+    uuid_expr = ("lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || "
+                 "substr(lower(hex(randomblob(2))), 2) || '-a' || substr(lower(hex(randomblob(2))), 2) || '-' || "
+                 "lower(hex(randomblob(6)))")
+    db.execute(f"UPDATE rides SET sync_id = {uuid_expr} WHERE sync_id = ''")
+    db.execute(f"UPDATE expenses SET sync_id = {uuid_expr} WHERE sync_id = ''")
+    db.execute("UPDATE rides SET updated_at = CASE WHEN created_at > 0 THEN created_at ELSE time_ms END WHERE updated_at = 0")
+    db.execute("UPDATE expenses SET updated_at = CASE WHEN created_at > 0 THEN created_at ELSE time_ms END WHERE updated_at = 0")
+    db.execute("UPDATE off_days SET updated_at = created_at WHERE updated_at = 0")
+    db.execute("PRAGMA user_version = 10")
+    db.commit()
+
+
 V1_SCHEMA_BEFORE = T_RIDES_V2  # v1 에도 운행 테이블은 같은 모양이었다
 
 
@@ -365,13 +421,29 @@ def check_v2_to_v4(tmp: Path):
     migrate_v3_to_v7(db)
     migrate_to_v8(db)
     migrate_to_v9(db)
+    migrate_to_v10(db)
     after_cols = column_names(db, "rides")
     expect("기존 운행 건수 유지", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], before_count)
     expect("기존 건수 = 11,876", before_count, RIDES)
     expect("기존 칸 그대로", after_cols[:len(before_cols)], before_cols)
     expect("기존 칸 뒤에 경유 칸", after_cols[len(before_cols)], "via_place")
-    expect("v8 새 칸", after_cols[-5:],
+    expect("v8 새 칸", after_cols[18:23],
            ["duration_minutes", "from_lat", "from_lng", "to_lat", "to_lng"])
+    expect("v10 새 칸", after_cols[-4:], ["sync_id", "updated_at", "dirty", "origin"])
+    expect("v10 지출 새 칸", column_names(db, "expenses")[-4:],
+           ["sync_id", "updated_at", "dirty", "origin"])
+    expect("v10 휴무일 새 칸", column_names(db, "off_days"), ["business_day", "created_at", "updated_at", "dirty"])
+    expect("v10 tombstone 테이블",
+           "sync_tombstones" in [r[0] for r in db.execute(
+               "SELECT name FROM sqlite_master WHERE type='table'").fetchall()], True)
+    uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$")
+    ids = [r[0] for r in db.execute("SELECT sync_id FROM rides").fetchall()]
+    expect("v10 운행 sync_id 는 모두 UUID 모양", all(uuid_re.match(i) for i in ids), True)
+    expect("v10 운행 sync_id 는 줄마다 다르다", len(set(ids)), RIDES)
+    expect("v10 예전 기록은 dirty=0 (묶기 전에는 안 올라간다)",
+           db.execute("SELECT COUNT(*) FROM rides WHERE dirty = 0").fetchone()[0], RIDES)
+    expect("v10 updated_at 은 created_at 그대로",
+           db.execute("SELECT COUNT(*) FROM rides WHERE updated_at = created_at").fetchone()[0], RIDES)
     expect("기존 값 지문 동일", fingerprint(db), before_fp)
     expect("경유 칸은 전부 빈 문자열",
            db.execute("SELECT COUNT(*) FROM rides WHERE via_place = ''").fetchone()[0], RIDES)
@@ -382,7 +454,7 @@ def check_v2_to_v4(tmp: Path):
            .fetchone()[0], RIDES)
     expect("지출 건수 유지", db.execute("SELECT COUNT(*) FROM expenses").fetchone()[0], EXPENSES)
     expect("휴무일 유지", db.execute("SELECT COUNT(*) FROM off_days").fetchone()[0], OFF_DAYS)
-    expect("user_version", db.execute("PRAGMA user_version").fetchone()[0], 9)
+    expect("user_version", db.execute("PRAGMA user_version").fetchone()[0], 10)
 
     # v1.1.0 — Pro 병합으로 v5(떴던 콜)·v6(결제 칸)·v7(경유 배지)까지 한 번에 올라온다
     seen_cols = column_names(db, "seen_calls")
@@ -502,12 +574,16 @@ def check_v1_to_v4(tmp: Path):
     migrate_v3_to_v7(db)                                          # if (oldVersion < 4)
     migrate_to_v8(db)                                             # if (oldVersion < 8)
     migrate_to_v9(db)                                             # if (oldVersion < 9)
+    migrate_to_v10(db)                                            # if (oldVersion < 10)
     expect("v1 운행 건수 유지", db.execute("SELECT COUNT(*) FROM rides").fetchone()[0], before)
     expect("v1 기존 값 지문 동일", fingerprint(db), fp)
     expect("v1 → 경유 칸 생김", column_names(db, "rides")[17], "via_place")
-    expect("v1 → v8 새 칸", column_names(db, "rides")[-5:],
+    expect("v1 → v8 새 칸", column_names(db, "rides")[18:23],
            ["duration_minutes", "from_lat", "from_lng", "to_lat", "to_lng"])
-    expect("v1 → 휴무일 테이블", column_names(db, "off_days"), ["business_day", "created_at"])
+    expect("v1 → v10 새 칸", column_names(db, "rides")[-4:],
+           ["sync_id", "updated_at", "dirty", "origin"])
+    expect("v1 → 휴무일 테이블", column_names(db, "off_days"),
+           ["business_day", "created_at", "updated_at", "dirty"])
     expect("v1 → 내 콜밭 새 칸", column_names(db, "my_spots")[-2:], ["service", "area"])
     expect("v1 콜밭은 대리·지역 없음", db.execute(
         "SELECT name, service, area FROM my_spots").fetchone(), ("수지구청역", "daeri", ""))
@@ -623,6 +699,9 @@ def check_platform_db(tmp: Path):
             # v1.1.1 (DB v8)
             "duration_minutes": 0, "from_lat": None, "from_lng": None,
             "to_lat": None, "to_lng": None,
+            # v1.1.26 (DB v10)
+            "sync_id": f"22222222-2222-4222-a222-{i:012d}".replace("0", "a", 1) if False else f"22222222-2222-4222-a222-{i:012d}",
+            "updated_at": ms, "dirty": 0, "origin": "",
         }
         expect_cols = set(order)
         assert expect_cols <= set(values), sorted(expect_cols - set(values))
@@ -718,9 +797,10 @@ def check_fresh_v4(tmp: Path):
     expect("새 DB: 저장 칸 순서 = DB 칸 순서", order, cols[1:])
     expect("새 DB: 바인딩 수", binds, len(order))
     placeholders = ",".join("?" * len(order))
-    # v8 칸(duration_minutes·GPS)은 각각 0·NULL
+    # v8 칸(duration_minutes·GPS)은 각각 0·NULL, v10 sync 칸은 빈 값·0
     values = ["2026-11-24", 1_763_000_000_000, "kakao", "daeri", "card", 25_000, 20.0, 5_000,
-              0, 1_500, "정자동", "광교", "수지구청역", "", "", 1, 1, 0, None, None, None, None]
+              0, 1_500, "정자동", "광교", "수지구청역", "", "", 1, 1, 0, None, None, None, None,
+              "11111111-1111-4111-a111-111111111111", 0, 0, ""]
     db.execute(f"INSERT INTO rides ({','.join(order)}) VALUES ({placeholders})", values)
     db.commit()
     expect("새 DB 읽기(경유 포함)", db.execute(
