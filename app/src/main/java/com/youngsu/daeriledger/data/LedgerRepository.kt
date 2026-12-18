@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.util.BizTime
 import java.time.LocalDate
 
@@ -789,11 +790,14 @@ class LedgerRepository(context: Context) {
             ) else null
         }
 
-    /** 일지로 올리지 못한 운행 — dirty=1 */
+    /**
+     * 일지로 올리지 못한 운행 — dirty=1.
+     * v1.1.28 — **최신 먼저**(영업일 내림차순 · 시간 내림차순)라 오늘 탄 콜이 언제나 첫 배치에 올라간다.
+     */
     fun pendingRides(limit: Int = 200): List<PendingRide> =
         db.query(
             LedgerDb.T_RIDES, null, "${LedgerDb.C_DIRTY} = 1", null, null, null,
-            "${LedgerDb.C_UPDATED_AT} ASC, ${LedgerDb.C_ID} ASC", limit.toString()
+            "${LedgerDb.C_BUSINESS_DAY} DESC, ${LedgerDb.C_TIME} DESC, ${LedgerDb.C_ID} DESC", limit.toString()
         ).use { c ->
             val out = ArrayList<PendingRide>(c.count)
             while (c.moveToNext()) {
@@ -811,10 +815,11 @@ class LedgerRepository(context: Context) {
             out
         }
 
+    /** 일지로 올리지 못한 지출 — dirty=1 (v1.1.28: 최신 먼저) */
     fun pendingExpenses(limit: Int = 200): List<PendingExpense> =
         db.query(
             LedgerDb.T_EXPENSES, null, "${LedgerDb.C_DIRTY} = 1", null, null, null,
-            "${LedgerDb.C_UPDATED_AT} ASC, ${LedgerDb.C_ID} ASC", limit.toString()
+            "${LedgerDb.C_BUSINESS_DAY} DESC, ${LedgerDb.C_TIME} DESC, ${LedgerDb.C_ID} DESC", limit.toString()
         ).use { c ->
             val out = ArrayList<PendingExpense>(c.count)
             while (c.moveToNext()) {
@@ -832,11 +837,11 @@ class LedgerRepository(context: Context) {
             out
         }
 
-    /** 일지로 올리지 못한 휴무일 — dirty=1 */
+    /** 일지로 올리지 못한 휴무일 — dirty=1 (v1.1.28: 최신 영업일 먼저) */
     fun pendingOffDays(limit: Int = 200): List<PendingOffDay> =
         db.query(
             LedgerDb.T_OFF_DAYS, null, "${LedgerDb.C_DIRTY} = 1", null, null, null,
-            "${LedgerDb.C_UPDATED_AT} ASC, ${LedgerDb.C_BUSINESS_DAY} ASC", limit.toString()
+            "${LedgerDb.C_BUSINESS_DAY} DESC", limit.toString()
         ).use { c ->
             val out = ArrayList<PendingOffDay>(c.count)
             while (c.moveToNext()) {
@@ -908,17 +913,29 @@ class LedgerRepository(context: Context) {
     }
 
     /**
-     * 처음 묶을 때 이 폰에 있던 기록 전부를 일지로 올린다 (안전한 합치기, v1.1.26).
-     * 아직 안 올라간(clean) 줄의 updated_at 을 지금(+id)으로 올려 다른 폰이 변화로 읽게 한다.
+     * 처음 묶을 때 올릴 범위를 정한다 (v1.1.26 → v1.1.28).
+     *
+     * v1.1.28 부터는 **오늘 영업일 이후** 기록만 올린다 — 5년치(12,000건)를 한꺼번에 올리면
+     * Firestore 무료 한도(Spark 하루 20,000 쓰기)에 429 로 걸리기 때문이다.
+     * 옛날 기록은 dirty=0 으로 이 폰에만 남고, 폰을 바꿀 때는 JSON 백업/복원으로 옮긴다.
+     * 앞으로 새로 적거나 고치는 기록은 [saveRide]·[saveExpense]·[setOffDay] 가 각각 dirty=1 로 남긴다.
+     * 아직 안 올라간(clean) 오늘 기록의 updated_at 은 지금(+id)으로 올려 다른 폰이 변화로 읽게 하고,
      * 이미 dirty 인 줄은 손대지 않는다 — 그 줄의 시각 그대로 올라간다.
      */
     fun markAllDirty(now: Long = System.currentTimeMillis()) {
         val origin = originDevice()
+        val todayKey = LedgerSync.todayBizDayKey(now, AppSettings.get(appContext).cutoffHour)
         for (table in listOf(LedgerDb.T_RIDES, LedgerDb.T_EXPENSES)) {
             db.execSQL(
                 "UPDATE $table SET ${LedgerDb.C_DIRTY} = 1, ${LedgerDb.C_UPDATED_AT} = ? + ${LedgerDb.C_ID} " +
-                    "WHERE ${LedgerDb.C_DIRTY} = 0",
-                arrayOf(now.toString())
+                    "WHERE ${LedgerDb.C_DIRTY} = 0 AND ${LedgerDb.C_BUSINESS_DAY} >= ?",
+                arrayOf(now.toString(), todayKey)
+            )
+            // 예전에 dirty=1 로 남아 있던 옛날 기록은 정리한다 (오늘 것만 올린다)
+            db.execSQL(
+                "UPDATE $table SET ${LedgerDb.C_DIRTY} = 0 " +
+                    "WHERE ${LedgerDb.C_DIRTY} = 1 AND ${LedgerDb.C_BUSINESS_DAY} < ?",
+                arrayOf(todayKey)
             )
             db.execSQL(
                 "UPDATE $table SET ${LedgerDb.C_ORIGIN} = ? WHERE ${LedgerDb.C_ORIGIN} = ''",
@@ -927,9 +944,43 @@ class LedgerRepository(context: Context) {
         }
         db.execSQL(
             "UPDATE ${LedgerDb.T_OFF_DAYS} SET ${LedgerDb.C_DIRTY} = 1, ${LedgerDb.C_UPDATED_AT} = ? " +
-                "WHERE ${LedgerDb.C_DIRTY} = 0",
-            arrayOf(now.toString())
+                "WHERE ${LedgerDb.C_DIRTY} = 0 AND ${LedgerDb.C_BUSINESS_DAY} >= ?",
+            arrayOf(now.toString(), todayKey)
         )
+        db.execSQL(
+            "UPDATE ${LedgerDb.T_OFF_DAYS} SET ${LedgerDb.C_DIRTY} = 0 " +
+                "WHERE ${LedgerDb.C_DIRTY} = 1 AND ${LedgerDb.C_BUSINESS_DAY} < ?",
+            arrayOf(todayKey)
+        )
+    }
+
+    /**
+     * v1.1.28 — v1.1.27 이 5년치 기록 전체를 dirty=1 로 만들어 둔 것을 한 번만 정리한다.
+     * `dayKey` 보다 옛날 영업일의 dirty 줄을 dirty=0 으로 되돌려 다시 올리지 않게 한다.
+     * @return 정리한 줄 수 (운행 + 지출 + 휴무일)
+     */
+    fun clearDirtyBefore(dayKey: String): Int {
+        var cleared = 0
+        val clean = ContentValues().apply { put(LedgerDb.C_DIRTY, 0) }
+        for (table in listOf(LedgerDb.T_RIDES, LedgerDb.T_EXPENSES, LedgerDb.T_OFF_DAYS)) {
+            cleared += db.update(
+                table, clean,
+                "${LedgerDb.C_DIRTY} = 1 AND ${LedgerDb.C_BUSINESS_DAY} < ?",
+                arrayOf(dayKey)
+            )
+        }
+        return cleared
+    }
+
+    /** 아직 일지로 올리지 못한(dirty=1) 줄 수 — 운행 + 지출 + 휴무일 + tombstone */
+    fun pendingCount(): Int {
+        var total = 0
+        for (table in listOf(LedgerDb.T_RIDES, LedgerDb.T_EXPENSES, LedgerDb.T_OFF_DAYS, LedgerDb.T_TOMBSTONES)) {
+            db.rawQuery("SELECT COUNT(*) FROM $table WHERE ${LedgerDb.C_DIRTY} = 1", null).use { c ->
+                if (c.moveToFirst()) total += c.getInt(0)
+            }
+        }
+        return total
     }
 
     fun rideSyncRowBySyncId(syncId: String): RideSyncRow? =

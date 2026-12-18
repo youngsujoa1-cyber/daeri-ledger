@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.LocalDate
+import java.time.LocalTime
 import java.util.Random
 
 /**
@@ -317,5 +318,57 @@ class LedgerSyncTest {
         assertEquals("3일 전 맞춤", LedgerSync.describeLastSync(now - 3 * 86_400_000L, now))
         // 기기 시계가 조금 앞서도 '지금 맞춤'
         assertEquals("지금 맞춤", LedgerSync.describeLastSync(now + 5_000L, now))
+    }
+
+    // ------------------------------------------------------------ v1.1.28 429 분산 올리기
+
+    @Test
+    fun `429 무료 한도 뒤 쉬는 시간은 60초 → 3분 → 10분으로 늘어나고 성공하면 풀린다`() {
+        var now = 1_800_000_000_000L
+        val cooldown = PushCooldown { now }
+        assertFalse(cooldown.isCoolingDown())
+
+        // 1번째 429 — 60초
+        assertEquals(60_000L, cooldown.onQuotaHit())
+        assertTrue(cooldown.isCoolingDown())
+        assertEquals(60_000L, cooldown.remainingMs())
+        now += 59_999L
+        assertTrue(cooldown.isCoolingDown())
+        now += 1L
+        assertFalse(cooldown.isCoolingDown())
+
+        // 2번째 429 — 3분
+        assertEquals(180_000L, cooldown.onQuotaHit())
+        assertEquals(180_000L, cooldown.remainingMs())
+        // 3번째 429 — 10분
+        now += 180_000L
+        assertEquals(600_000L, cooldown.onQuotaHit())
+        // 4번째도 10분에서 더 늘지 않는다
+        now += 600_000L
+        assertEquals(600_000L, cooldown.onQuotaHit())
+
+        // 429 없이 한 번 올리면 풀리고 처음 단계로 돌아간다
+        cooldown.onSuccess()
+        assertFalse(cooldown.isCoolingDown())
+        assertEquals(0, cooldown.step)
+        assertEquals(60_000L, cooldown.onQuotaHit())
+    }
+
+    @Test
+    fun `429 안내 문구와 분산 올리기 기준이 맞다`() {
+        assertEquals(450L, LedgerSync.PUSH_PAUSE_MS)
+        assertEquals(5, LedgerSync.PUSH_RIDE_BATCHES_PER_PASS)
+        assertEquals(1_000, LedgerSync.PUSH_BATCH * LedgerSync.PUSH_RIDE_BATCHES_PER_PASS)
+        assertEquals(60_000L, LedgerSync.quotaBackoffMs(0))
+        assertEquals(180_000L, LedgerSync.quotaBackoffMs(1))
+        assertEquals(600_000L, LedgerSync.quotaBackoffMs(2))
+        assertEquals(600_000L, LedgerSync.quotaBackoffMs(99))
+        assertEquals("서버 무료 한도 대기 · 잠시 뒤 이어서 올려요", LedgerSync.QUOTA_WAIT_LABEL)
+        assertEquals("과거 기록 나눠 올리는 중 (3건 남음)", LedgerSync.splitUploadLabel(3))
+        // 오늘 영업일 키 (낮 12시 기준)
+        val noon30 = BizTime.millisOf(day, LocalTime.of(12, 30))
+        val morning = BizTime.millisOf(day, LocalTime.of(2, 0))
+        assertEquals("2026-12-18", LedgerSync.todayBizDayKey(noon30, 12))
+        assertEquals("2026-12-17", LedgerSync.todayBizDayKey(morning, 12))
     }
 }

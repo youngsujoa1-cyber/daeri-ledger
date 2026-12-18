@@ -377,6 +377,15 @@ class LedgerLinkActivity : AppCompatActivity() {
         infoCard.addView(infoRow("같아지는 것", "탄 콜 · 지출 · 달력 · 통계 · 백업"))
         infoCard.addView(divider())
         infoCard.addView(infoRow("폰마다 따로", "운행 중/퇴근 정지 · 떴던 콜 목록 · 어플 스티커 설정"))
+        infoCard.addView(divider())
+        // v1.1.28 — 5년치(12,000건)를 전부 올리면 무료 서버 한도(429)에 걸려서 오늘 이후만 맞춘다
+        infoCard.addView(
+            textView(
+                "오늘 탄 콜·지출과 앞으로 새로 적는 기록만 실시간으로 맞춰져요 " +
+                    "(옛날 기록은 그대로 이 폰에 남고, 폰 바꿀 땐 JSON 백업/복원 쓰시면 됩니다)",
+                12f, R.color.text_secondary
+            ).apply { setPadding(0, dp(8f), 0, dp(4f)) }
+        )
         column.addView(infoCard, columnLp(bottom = 12f))
 
         // ---------- 5) 단추
@@ -386,7 +395,7 @@ class LedgerLinkActivity : AppCompatActivity() {
             column.addView(
                 textView(
                     "이미 다른 폰에서 일지를 쓰고 있다면 그 폰에서 `폰 한 대 더 묶기` 로 6자리 코드를 만들어 여기에 입력하세요. " +
-                        "이 폰에 이미 있던 기록도 지워지지 않고 함께 합쳐집니다.",
+                        "이 폰에 이미 있던 기록은 지워지지 않고, 오늘 기록부터 일지와 맞춰집니다.",
                     11f, R.color.text_tertiary
                 ).apply { setPadding(dp(6f), dp(6f), dp(6f), 0) }
             )
@@ -445,8 +454,8 @@ class LedgerLinkActivity : AppCompatActivity() {
             .setTitle("이 폰의 일지 만들기")
             .setMessage(
                 "이 폰이 **메인폰**이 되어 하나의 일지를 시작해요.\n" +
-                    "이 폰에 있던 운행·지출 기록은 지워지지 않고 그대로 일지에 올라갑니다. " +
-                    "나중에 보조폰에서 `6자리 코드로 묶기` 또는 같은 구글 계정으로 묶을 수 있어요."
+                    "이 폰에 있던 기록은 지워지지 않고 그대로 남아요. 오늘 탄 콜·지출부터 일지에 올라가고, " +
+                    "앞으로 새로 적는 기록도 함께 올라가요. 나중에 보조폰에서 `6자리 코드로 묶기` 또는 같은 구글 계정으로 묶을 수 있어요."
             )
             .setNegativeButton("취소", null)
             .setPositiveButton("일지 만들기") { _, _ ->
@@ -553,7 +562,7 @@ class LedgerLinkActivity : AppCompatActivity() {
 
         val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("6자리 코드로 묶기")
-            .setMessage("메인폰(또는 이미 묶인 폰)에서 `폰 한 대 더 묶기` 를 눌러 받은 6자리 코드를 입력하세요. 이 폰에 있던 기록도 지워지지 않고 함께 합쳐집니다.")
+            .setMessage("메인폰(또는 이미 묶인 폰)에서 `폰 한 대 더 묶기` 를 눌러 받은 6자리 코드를 입력하세요. 이 폰에 있던 기록은 지워지지 않고, 오늘 기록부터 일지와 맞춰집니다.")
             .setView(box)
             .setNegativeButton("취소", null)
             .setPositiveButton("묶기", null)

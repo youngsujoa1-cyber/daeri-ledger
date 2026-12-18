@@ -37,6 +37,34 @@ object LedgerSync {
     const val PUSH_BATCH = 200
 
     /**
+     * v1.1.28 — 한 번의 동기화에서 올리는 운행 배치 최대 개수. 200개 × 5 = 1,000건.
+     * 남은 dirty 줄은 다음 동기화에서 이어 올린다(무료 한도에 걸리는 429 를 피하려고 나눠 올린다).
+     */
+    const val PUSH_RIDE_BATCHES_PER_PASS = 5
+
+    /** v1.1.28 — `:commit` 배치 사이에 쉬는 시간(ms). 연달아 60번 쏘아 429 를 맞지 않게 한다 */
+    const val PUSH_PAUSE_MS = 450L
+
+    /** v1.1.28 — 429(무료 한도) 뒤 다시 올리기까지 기다리는 시간: 60초 → 3분 → 10분 */
+    val QUOTA_BACKOFF_MS = longArrayOf(60_000L, 180_000L, 600_000L)
+
+    /** 429 무료 한도일 때의 다정한 상태 문구 */
+    const val QUOTA_WAIT_LABEL = "서버 무료 한도 대기 · 잠시 뒤 이어서 올려요"
+
+    /** 남은 기록이 많아 나눠 올리는 중일 때의 상태 문구 */
+    fun splitUploadLabel(remaining: Int): String = "과거 기록 나눠 올리는 중 (${remaining}건 남음)"
+
+    /** 429 뒤 몇 번째 연속 실패인지(0,1,2…)에 따라 기다릴 시간 — 60초 → 3분 → 10분 */
+    fun quotaBackoffMs(step: Int): Long = QUOTA_BACKOFF_MS[step.coerceIn(0, QUOTA_BACKOFF_MS.lastIndex)]
+
+    /**
+     * 묶을 때 올리는 범위의 기준이 되는 **오늘 영업일 키**(`2026-12-18`).
+     * v1.1.28 — 오늘 영업일 이후 기록만 올린다(5년치 전체를 올리면 Spark 무료 쓰기 한도가 터진다).
+     */
+    fun todayBizDayKey(now: Long, cutoffHour: Int): String =
+        BizTime.dayKey(BizTime.businessDayOf(now, cutoffHour))
+
+    /**
      * 두 폰이 **같은 콜**을 동시에 잡았을 때 한 건으로 보는 시간 폭.
      * 앱 한 대 안의 중복 규칙(`SAME_MOMENT_WINDOW_MS` = 2분)보다 조금 넓히되, 실제 재운행을 지우지 않게 10분으로 둔다.
      */
@@ -340,4 +368,34 @@ object LedgerSync {
 
     /** 진 쪽 tombstone 시각 — 진 기록의 updated_at 보다 1ms 뒤라야 다른 폰에서도 진 기록을 지운다 */
     fun loserTombstoneAt(loser: DedupRide): Long = loser.updatedAt + 1L
+}
+
+/**
+ * 429(무료 한도) 뒤 올리기를 쉬는 상태 (v1.1.28).
+ * - 한 번 맞으면 60초, 또 맞으면 3분, 또 맞으면 10분을 쉬고 그동안은 올리기를 건너뛴다(내려받기는 계속).
+ * - 올리기가 한 번 끝나면(429 없이) 기다림을 풀고 단계를 처음으로 돌린다.
+ */
+class PushCooldown(private val clock: () -> Long = { System.currentTimeMillis() }) {
+    var step: Int = 0
+        private set
+    var until: Long = 0L
+        private set
+
+    fun isCoolingDown(): Boolean = clock() < until
+
+    fun remainingMs(): Long = (until - clock()).coerceAtLeast(0L)
+
+    /** 429 를 받았다 — 지금부터 [LedgerSync.quotaBackoffMs] 만큼 쉰다. 쉬는 시간을 돌려준다 */
+    fun onQuotaHit(): Long {
+        val wait = LedgerSync.quotaBackoffMs(step)
+        until = clock() + wait
+        if (step < LedgerSync.QUOTA_BACKOFF_MS.lastIndex) step++
+        return wait
+    }
+
+    /** 429 없이 한 번 올렸다 — 기다림을 풀고 단계를 처음으로 */
+    fun onSuccess() {
+        step = 0
+        until = 0L
+    }
 }

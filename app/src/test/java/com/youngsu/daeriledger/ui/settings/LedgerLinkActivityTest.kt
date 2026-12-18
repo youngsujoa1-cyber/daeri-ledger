@@ -105,6 +105,13 @@ class LedgerLinkActivityTest {
         assertTrue(all.any { it.contains("이렇게 하면 10초면 끝나요") })
         assertTrue(all.any { it.contains("이 폰의 일지 만들기") })
         assertTrue(all.any { it.contains("6자리 코드로 묶기") })
+        // v1.1.28 — 오늘 이후만 맞춘다는 안내
+        assertTrue(
+            all.any {
+                it.contains("오늘 탄 콜·지출과 앞으로 새로 적는 기록만 실시간으로 맞춰져요") &&
+                    it.contains("JSON 백업/복원")
+            }
+        )
     }
 
     @Test

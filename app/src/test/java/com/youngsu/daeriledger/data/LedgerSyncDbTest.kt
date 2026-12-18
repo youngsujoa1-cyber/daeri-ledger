@@ -203,14 +203,146 @@ class LedgerSyncDbTest {
     fun `묶기 전에 적은 기록은 묶는 순간 올릴 목록에 들어간다`() {
         buildV9Database()
         val repo = LedgerRepository(context)
-        repo.markAllDirty(now = 2_000_000_000_000L)
+        val now = BizTime.millisOf(day, LocalTime.of(22, 0))
+        repo.markAllDirty(now = now)
         val pending = repo.pendingRides().sortedBy { it.updatedAt }
         assertEquals(3, pending.size)
-        // clean 이던 예전 기록은 지금 시각(+id)으로 올라간다
-        assertTrue(pending.all { it.updatedAt > 2_000_000_000_000L && it.updatedAt < 2_000_000_000_100L })
+        // clean 이던 오늘 기록은 지금 시각(+id)으로 올라간다
+        assertTrue(pending.all { it.updatedAt >= now && it.updatedAt < now + 100L })
         assertTrue(pending.all { it.origin.isNotBlank() })
         assertEquals(1, repo.pendingExpenses().size)
-        assertEquals(1, repo.pendingOffDays().size)
+        // 휴무일은 2026-12-15(옛날 영업일)라 오늘 범위 밖 — 올리지 않는다 (v1.1.28)
+        assertTrue(repo.pendingOffDays().isEmpty())
+        assertEquals(
+            0,
+            intQuery("SELECT dirty FROM off_days WHERE business_day = '2026-12-15'")
+        )
+    }
+
+    // ------------------------------------------------------------ v1.1.28 오늘만 올리기 · 429 분산
+
+    private fun intQuery(sql: String): Int =
+        LedgerDb(context).readableDatabase.rawQuery(sql, null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else -1
+        }
+
+    private fun rideOn(rideDay: LocalDate, at: LocalTime, gross: Int = 30_000) = Ride(
+        id = 0L,
+        businessDay = rideDay,
+        timeMillis = BizTime.millisOf(rideDay, at),
+        platformId = "roji",
+        service = ServiceType.DAERI,
+        payment = PaymentType.CARD,
+        gross = gross,
+        feePercent = 20.0,
+        feeAmount = gross / 5,
+        tip = 0,
+        insuranceAmount = 3_315,
+        fromPlace = "정자동",
+        toPlace = "야탑동",
+        createdAt = BizTime.millisOf(rideDay, at)
+    )
+
+    private fun markAllSynced(repo: LedgerRepository) {
+        repo.pendingRides(limit = 1000).forEach { repo.markRideSynced(it.syncId, it.updatedAt) }
+        repo.pendingExpenses(limit = 1000).forEach { repo.markExpenseSynced(it.syncId, it.updatedAt) }
+        repo.pendingOffDays(limit = 1000).forEach { repo.markOffDaySynced(it.day, it.updatedAt) }
+    }
+
+    @Test
+    fun `묶을 때 오늘 영업일 기록만 dirty 로 올리고 옛날 기록은 그대로 둔다`() {
+        val repo = LedgerRepository(context)
+        val yesterday = day.minusDays(1)
+        val old = LocalDate.of(2025, 1, 10)
+
+        val today19 = repo.insertRideReturning(rideOn(day, LocalTime.of(19, 0)))
+        val today21 = repo.insertRideReturning(rideOn(day, LocalTime.of(21, 0)))
+        val yesterdayRide = repo.insertRideReturning(rideOn(yesterday, LocalTime.of(23, 0)))
+        val oldRide = repo.insertRideReturning(rideOn(old, LocalTime.of(20, 0)))
+        repo.saveExpense(Expense(businessDay = day, timeMillis = BizTime.millisOf(day, LocalTime.of(20, 0)), category = "주유", amount = 70_000))
+        repo.saveExpense(Expense(businessDay = yesterday, timeMillis = BizTime.millisOf(yesterday, LocalTime.of(20, 0)), category = "세차", amount = 15_000))
+        repo.setOffDay(day, true)
+        repo.setOffDay(yesterday, true)
+
+        // 묶기 전(clean) 상태로 만든다 — 단, 옛날 운행 하나는 v1.1.27 처럼 dirty=1 로 남겨 둔다
+        markAllSynced(repo)
+        LedgerDb(context).writableDatabase.execSQL("UPDATE rides SET dirty = 1 WHERE id = ?", arrayOf(oldRide.id))
+        assertTrue(repo.pendingRides().any { it.ride.id == oldRide.id })
+
+        val now = BizTime.millisOf(day, LocalTime.of(22, 0))
+        repo.markAllDirty(now = now)
+
+        // 오늘 영업일 기록만 올리고 — 최신 먼저
+        val pending = repo.pendingRides()
+        assertEquals(listOf(today21.id, today19.id), pending.map { it.ride.id })
+        assertTrue(pending.all { it.updatedAt >= now && it.updatedAt < now + 100L })
+        assertEquals(listOf(day), repo.pendingExpenses().map { it.expense.businessDay })
+        assertEquals(listOf(day), repo.pendingOffDays().map { it.day })
+
+        // 옛날 기록은 dirty=0 — clean 이던 것도, v1.1.27 이 남긴 dirty 줄도 올리지 않는다
+        assertEquals(0, intQuery("SELECT COUNT(*) FROM rides WHERE business_day < '2026-12-18' AND dirty = 1"))
+        assertEquals(0, intQuery("SELECT COUNT(*) FROM expenses WHERE business_day < '2026-12-18' AND dirty = 1"))
+        assertEquals(0, intQuery("SELECT COUNT(*) FROM off_days WHERE business_day < '2026-12-18' AND dirty = 1"))
+        assertTrue(repo.rideSyncRowBySyncId(repo.pendingRides().first { it.ride.id == today19.id }.syncId)!!.dirty)
+        assertEquals(4, repo.pendingCount()) // 오늘 운행 2 + 지출 1 + 휴무일 1
+        assertTrue(yesterdayRide.id > 0 && oldRide.id > 0 && today21.id > 0)
+    }
+
+    @Test
+    fun `v1-1-27 이 5년치를 dirty 로 만들어 둔 줄은 옛날 것부터 정리된다`() {
+        val repo = LedgerRepository(context)
+        val yesterday = day.minusDays(1)
+        val old = LocalDate.of(2023, 5, 3)
+
+        val todayRide = repo.insertRideReturning(rideOn(day, LocalTime.of(20, 0)))
+        repo.insertRideReturning(rideOn(yesterday, LocalTime.of(23, 0)))
+        repo.insertRideReturning(rideOn(old, LocalTime.of(19, 30)))
+        repo.saveExpense(Expense(businessDay = old, timeMillis = BizTime.millisOf(old, LocalTime.of(20, 0)), category = "주유", amount = 70_000))
+        repo.setOffDay(old, true)
+
+        // v1.1.27 처럼 전부 dirty=1 로 쌓여 있는 상태
+        assertEquals(5, repo.pendingCount())
+
+        val cleared = repo.clearDirtyBefore(BizTime.dayKey(day))
+        assertEquals(4, cleared) // 옛날 운행 2 + 지출 1 + 휴무일 1
+        assertEquals(listOf(todayRide.id), repo.pendingRides().map { it.ride.id })
+        assertTrue(repo.pendingExpenses().isEmpty())
+        assertTrue(repo.pendingOffDays().isEmpty())
+        assertEquals(1, repo.pendingCount())
+        assertEquals(0, intQuery("SELECT COUNT(*) FROM rides WHERE business_day < '2026-12-18' AND dirty = 1"))
+    }
+
+    @Test
+    fun `올릴 목록은 영업일과 시간 내림차순 — 최신 먼저 돌려준다`() {
+        val repo = LedgerRepository(context)
+        val twoDaysAgo = day.minusDays(2)
+        val yesterday = day.minusDays(1)
+
+        val r = mapOf(
+            "a" to repo.insertRideReturning(rideOn(twoDaysAgo, LocalTime.of(23, 0))),
+            "b" to repo.insertRideReturning(rideOn(day, LocalTime.of(19, 0))),
+            "c" to repo.insertRideReturning(rideOn(day, LocalTime.of(21, 30))),
+            "d" to repo.insertRideReturning(rideOn(day, LocalTime.of(20, 0))),
+            "e" to repo.insertRideReturning(rideOn(yesterday, LocalTime.of(22, 0)))
+        )
+        // 영업일이 먼저, 같은 날이면 늦은 시각이 먼저 — updated_at(입력 순서)과 상관없이
+        assertEquals(
+            listOf(r["c"]!!.id, r["d"]!!.id, r["b"]!!.id, r["e"]!!.id, r["a"]!!.id),
+            repo.pendingRides().map { it.ride.id }
+        )
+        // limit 은 최신 쪽부터 잘라 준다
+        assertEquals(
+            listOf(r["c"]!!.id, r["d"]!!.id),
+            repo.pendingRides(limit = 2).map { it.ride.id }
+        )
+
+        val e1 = repo.saveExpense(Expense(businessDay = day, timeMillis = BizTime.millisOf(day, LocalTime.of(10, 0)), category = "주유", amount = 60_000))
+        val e2 = repo.saveExpense(Expense(businessDay = day, timeMillis = BizTime.millisOf(day, LocalTime.of(22, 0)), category = "세차", amount = 15_000))
+        val e3 = repo.saveExpense(Expense(businessDay = yesterday, timeMillis = BizTime.millisOf(yesterday, LocalTime.of(12, 0)), category = "식비", amount = 8_000))
+        assertEquals(
+            listOf(e2, e1, e3),
+            repo.pendingExpenses().map { it.expense.id }
+        )
     }
 
     // ------------------------------------------------------------ 새 기록 · dirty · tombstone

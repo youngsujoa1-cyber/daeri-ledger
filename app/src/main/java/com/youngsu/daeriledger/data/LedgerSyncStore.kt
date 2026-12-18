@@ -33,6 +33,7 @@ class LedgerSyncStore(context: Context) {
         private const val KEY_GROUP_META = "group_meta"
         private const val KEY_LAST_PING_AT = "last_device_ping_at"
         private const val KEY_LAST_RESULT = "last_result"
+        private const val KEY_OLD_DIRTY_PURGED = "old_dirty_purged_v1128"
     }
 
     /**
@@ -103,6 +104,14 @@ class LedgerSyncStore(context: Context) {
     var lastResult: String
         get() = prefs.getString(KEY_LAST_RESULT, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_LAST_RESULT, value).apply()
+
+    /**
+     * v1.1.28 — v1.1.27 이 12,038건 전체를 dirty=1 로 만들어 둔 것을 한 번만 정리했는지.
+     * 업데이트 뒤 첫 동기화에서 오늘 이전(dirty=1) 줄을 dirty=0 으로 되돌리고 true 로 남긴다.
+     */
+    var oldDirtyPurged: Boolean
+        get() = prefs.getBoolean(KEY_OLD_DIRTY_PURGED, false)
+        set(value) = prefs.edit().putBoolean(KEY_OLD_DIRTY_PURGED, value).apply()
 
     // ---------------------------------------------------------------- 기기 목록 캐시
 

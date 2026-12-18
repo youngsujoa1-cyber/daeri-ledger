@@ -1,4 +1,4 @@
-# 투폰·쓰리폰 묶기 (v1.1.26 · versionCode 67)
+# 투폰·쓰리폰 묶기 (v1.1.26 · versionCode 67 / v1.1.28 오늘만 올리기 · 429 분산)
 
 폰 2~3대가 **하나의 일지를 실시간으로 함께 쓰는** 기능. 무료 한도(Spark) 안에서 돌도록 Firebase SDK 없이
 `HttpURLConnection` + `JSONObject` 로 Auth(REST)와 Firestore(REST)를 직접 부른다 (`SpotCloud.kt` 와 같은 방식).
@@ -16,7 +16,7 @@
 설정 → **투폰·쓰리폰 묶기** (`ui/settings/LedgerLinkActivity.kt`, `res/layout/activity_ledger_link.xml`)
 
 - 기기 카드(최대 3대: 메인폰 · 보조폰 · 3번 폰) — 모델명(`Build.MODEL`), 지금 이 폰 표시, 마지막 맞춤 시각
-- **이 폰의 일지 만들기** → 20자 일지 id 를 만들고 이 폰에 있는 기록 전부를 올림(`markAllDirty`)
+- **이 폰의 일지 만들기** → 20자 일지 id 를 만들고 **오늘 영업일 이후** 기록만 올림(`markAllDirty`, v1.1.28)
 - **6자리 코드로 묶기** — 메인폰이 만든 코드(10분 유효)를 입력하면 그 일지에 합류(빈 자리 있을 때, 최대 3대)
 - **폰 한 대 더 묶기 · 6자리 코드** — 메인폰에서 코드를 만들어 보여 줌(남은 시간 표시)
 - **구글 로그인으로 연결** — 1탭으로 같은 계정 연결. 앱을 지웠다 다시 깔거나 새 폰이어도 같은 구글 계정으로 일지가 돌아옴
@@ -53,14 +53,14 @@ ledger_members/{uid}     → groupId, updatedAt   (재설치·새 폰에서 구�
 ## 동기화 방식 (`LedgerSyncManager.kt`)
 
 - **당기기(pull)**: `entries` 에서 `updatedAt > lastSyncAt - 10초` 델타만 `runQuery` 로 200건씩, `(updatedAt, __name__)` 커서로 페이지
-- **올리기(push)**: `dirty=1` 인 운행·지출·휴무일·tombstone 을 `:commit` 으로 120건씩
+- **올리기(push)**: `dirty=1` 인 운행·지출·휴무일·tombstone 을 `:commit` 으로 200건씩, 배치 사이 450ms 쉬고 한 번에 운행 5배치(1,000건)까지(최신 먼저). 429(무료 한도)를 만나면 60초 → 3분 → 10분 쉬며 올리기만 건너뛰고 내려받기는 계속 돈다 (v1.1.28)
 - **깨우는 시점**: 앱이 화면에 있으면 8초 간격 가벼운 확인 + 화면이 켜질 때(`onAppForeground`) 즉시, 로컬 기록이 바뀌면 600ms 뒤(debounce), 수동 `지금 맞추기`
 - **오프라인**: `dirty=1` 로 남아 있다가 연결이 돌아오면 다음 주기에 그대로 올라감
 - **합치기 규칙**: `updated_at` 이 큰 쪽이 이긴다(Last-Write-Wins). 이 폰에서 못 올린 변경(`dirty`)이 시각이 같으면 이 폰 것을 지킴.
   tombstone 이 같은 시각 이상이면 되살리지 않음
 - **교차 기기 중복 콜 방지**: 동기화 뒤 24시간 내 기록 중 서로 다른 기기(`origin`)가 잡은, 같은 플랫폼·같은 요금·같은 출발/도착 요약(`sameMomentPlace`)·10분 이내 콜을 중복으로 보고
   먼저 적힌 쪽(같은 시각이면 `sync_id` 순)을 남기고 진 쪽은 tombstone(`deleted_at = 진 쪽 updated_at + 1`)으로 지운다. 묶여 있던 떴던 콜(`seen_calls.ride_id`)은 이긴 기록으로 옮긴다
-- 첫 묶기 때 기존 기록은 `markAllDirty(now)` 로 전부 올라감(11,876건 ≈ 99배치 ≈ 무료 쓰기 한도 안)
+- 첫 묶기 때는 **오늘 영업일 이후** 기록만 `markAllDirty(now)` 로 올라간다 (v1.1.28 — 5년치 12,038건을 전부 올리다 Firestore 429 무료 한도에 걸려 범위를 오늘로 좁힘). 옛날 기록은 이 폰에만 남고, 폰을 바꿀 때는 JSON 백업/복원으로 옮긴다. v1.1.27 이 전체를 `dirty=1` 로 만들어 둔 DB 는 업데이트 뒤 첫 동기화에서 옛날 것부터 한 번만 `dirty=0` 으로 정리한다
 
 ## 인증 (REST)
 

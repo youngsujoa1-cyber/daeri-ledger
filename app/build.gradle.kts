@@ -115,8 +115,16 @@ android {
         //    **해석된 색(int)** 을 색 리소스 id 자리에 넘겨 `context.color()` 가 `Resources.NotFoundException` 으로 죽었다
         //  · 고침: `roundedCard(this, R.color.surface_high, R.color.accent)` — 카드 채움은 surface_high, 테두리는 앰버 그대로
         //  · 같은 화면을 Robolectric 으로 열어 보는 테스트 추가 (묶기 전 1대 · 묶은 뒤 2대, 이 폰만 앰버 테두리)
-        versionCode = 68
-        versionName = "1.1.27"
+        // 대리장부 v1.1.28 — 투폰·쓰리폰 묶기 첫 동기화 429(무료 한도) 수정 (2026-12-18)
+        //  · 5년치 12,038건을 한꺼번에 올리려다 Firestore 429 로 멈추던 문제
+        //    — 묶을 때는 **오늘 영업일 이후** 기록만 올린다. 옛날 기록은 이 폰에만 남고(JSON 백업/복원으로 이동)
+        //    — v1.1.27 이 전체를 dirty=1 로 만들어 둔 줄은 업데이트 뒤 첫 동기화에서 옛날 것부터 한 번만 dirty=0 으로 정리
+        //  · 올리기 순서를 최신 먼저(영업일 DESC · 시간 DESC)로 바꿔 오늘 탄 콜이 항상 첫 배치에 올라간다
+        //  · :commit 배치 사이 450ms 쉬고 한 번에 운행 5배치(1,000건)까지만 — 남으면 "과거 기록 나눠 올리는 중 (N건 남음)"
+        //  · 429 를 만나면 60초 → 3분 → 10분 쉬며 "서버 무료 한도 대기 · 잠시 뒤 이어서 올려요" 를 보여 주고, 내려받기는 계속 돈다
+        //  · 묶기 화면에 "오늘 탄 콜·지출과 앞으로 새로 적는 기록만 실시간으로 맞춰져요" 안내 추가
+        versionCode = 69
+        versionName = "1.1.28"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

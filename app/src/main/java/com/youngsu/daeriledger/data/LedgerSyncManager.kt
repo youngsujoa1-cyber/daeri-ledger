@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.util.BizTime
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -51,6 +52,9 @@ object LedgerSyncManager {
     @Volatile private var syncing = false
     private val queued = AtomicBoolean(false)
     private val pendingCallbacks = ArrayList<(Boolean) -> Unit>()
+
+    /** v1.1.28 — 429(무료 한도) 뒤 올리기를 쉬는 상태: 60초 → 3분 → 10분 (내려받기는 계속 돈다) */
+    private val pushCooldown = PushCooldown()
 
     private fun ctx(context: Context): Context = context.applicationContext.also { appCtx = it }
 
@@ -156,6 +160,13 @@ object LedgerSyncManager {
                 store.lastError = "이 빌드에는 일지 서버 설정이 없어요"
                 return false
             }
+            // v1.1.28 — 예전 버전(v1.1.27)이 5년치 기록 전부를 dirty=1 로 만들어 둔 것을 한 번만 정리한다.
+            // 옛날 기록은 이 폰에만 두고, 오늘 영업일 이후만 올린다 (Spark 무료 쓰기 한도 보호).
+            if (!store.oldDirtyPurged) {
+                val todayKey = LedgerSync.todayBizDayKey(System.currentTimeMillis(), AppSettings.get(context).cutoffHour)
+                runCatching { repo.clearDirtyBefore(todayKey) }
+                store.oldDirtyPurged = true
+            }
             val token = cloud.ensureAuth()
             val groupId = store.groupId
             val deviceId = store.deviceId
@@ -181,10 +192,10 @@ object LedgerSyncManager {
             }
             if (maxSeen > store.lastSyncAt) store.lastSyncAt = maxSeen
 
-            // 2) 올리기 — dirty=1 인 줄 전부(운행·지출·휴무일·tombstone), 200개 배치
-            val (pushed, maxPushed) = pushPending(context, cloud, repo, token, groupId)
-            if (maxPushed > 0L) {
-                val nextCursor = (maxPushed - LedgerSync.PULL_OVERLAP_MS).coerceAtLeast(0L)
+            // 2) 올리기 — dirty=1 인 줄(운행·지출·휴무일·tombstone), 200개 배치 · 450ms 간격 · 한 번에 운행 5배치까지
+            val push = pushPending(context, cloud, repo, token, groupId)
+            if (push.maxPushed > 0L) {
+                val nextCursor = (push.maxPushed - LedgerSync.PULL_OVERLAP_MS).coerceAtLeast(0L)
                 if (nextCursor > store.lastSyncAt) store.lastSyncAt = nextCursor
             }
 
@@ -221,8 +232,10 @@ object LedgerSyncManager {
             store.lastSyncWallAt = now
             store.lastError = ""
             store.lastResult = when {
-                pushed > 0 && received > 0 -> "올림 ${pushed}건 · 받음 ${received}건"
-                pushed > 0 -> "올림 ${pushed}건"
+                push.quotaHit || push.coolingDown -> LedgerSync.QUOTA_WAIT_LABEL
+                push.remaining > 0 -> LedgerSync.splitUploadLabel(push.remaining)
+                push.pushed > 0 && received > 0 -> "올림 ${push.pushed}건 · 받음 ${received}건"
+                push.pushed > 0 -> "올림 ${push.pushed}건"
                 received > 0 -> "받음 ${received}건"
                 else -> "최신 상태"
             }
@@ -262,10 +275,22 @@ object LedgerSyncManager {
         }
     }
 
+    private data class PushOutcome(
+        val pushed: Int,
+        val maxPushed: Long,
+        val remaining: Int,
+        val quotaHit: Boolean,
+        val coolingDown: Boolean
+    )
+
     /**
-     * 아직 안 올라간 줄(dirty=1)을 전부 올린다 — 운행 → 지출 → 휴무일 → tombstone.
-     * 한 묶음이 성공하면 그 줄만 dirty=0 으로 바꾼다(올리는 사이 또 고친 줄은 그대로 남는다).
-     * @return (올린 건수, 올린 것 중 가장 큰 updated_at)
+     * 아직 안 올라간 줄(dirty=1)을 올린다 — 운행 → 지출 → 휴무일 → tombstone (v1.1.28).
+     *
+     * - 운행은 **최신 먼저**([LedgerRepository.pendingRides])라 오늘 탄 콜이 첫 배치에 올라간다.
+     * - 한 묶음(200개)이 성공하면 그 줄만 dirty=0 으로 바꾼다(올리는 사이 또 고친 줄은 그대로 남는다).
+     * - `:commit` 배치 사이에 [LedgerSync.PUSH_PAUSE_MS](450ms) 쉬고, 한 번에 운행 5배치(1,000건)까지만 올린다.
+     * - 429(무료 한도)를 만나면 [pushCooldown] 에 60초 → 3분 → 10분 기다림을 걸고 거기서 멈춘다.
+     *   예외를 밖으로 던지지 않으므로 내려받기·기기 목록 갱신은 그대로 진행된다. 쉬는 동안에는 올리기만 건너뛴다.
      */
     private fun pushPending(
         context: Context,
@@ -273,56 +298,92 @@ object LedgerSyncManager {
         repo: LedgerRepository,
         token: String,
         groupId: String
-    ): Pair<Int, Long> {
+    ): PushOutcome {
+        if (pushCooldown.isCoolingDown()) {
+            return PushOutcome(0, 0L, repo.pendingCount(), quotaHit = false, coolingDown = true)
+        }
         var pushed = 0
         var maxPushed = 0L
+        var chunks = 0
+        var quotaHit = false
 
-        fun flush(entries: List<LedgerSync.SyncEntry>, markSynced: (LedgerSync.SyncEntry) -> Unit) {
-            if (entries.isEmpty()) return
-            entries.chunked(LedgerSync.PUSH_BATCH).forEach { chunk ->
+        fun pushChunk(chunk: List<LedgerSync.SyncEntry>, markSynced: (LedgerSync.SyncEntry) -> Unit): Boolean {
+            if (quotaHit) return false
+            if (chunks > 0) {
+                try {
+                    Thread.sleep(LedgerSync.PUSH_PAUSE_MS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            return try {
                 cloud.pushEntries(token, groupId, chunk)
+                chunks++
                 chunk.forEach { e ->
                     markSynced(e)
                     pushed++
                     if (e.updatedAt > maxPushed) maxPushed = e.updatedAt
                 }
-            }
-        }
-
-        // 운행 — 12,000건이어도 200개씩 60번이면 끝난다
-        var guard = 0
-        while (guard++ < 120) {
-            val rows = repo.pendingRides(LedgerSync.PUSH_BATCH)
-            if (rows.isEmpty()) break
-            val entries = rows.map { LedgerSync.rideEntry(it) }
-            flush(entries) { e -> repo.markRideSynced(e.syncId, e.updatedAt) }
-        }
-        guard = 0
-        while (guard++ < 120) {
-            val rows = repo.pendingExpenses(LedgerSync.PUSH_BATCH)
-            if (rows.isEmpty()) break
-            val entries = rows.map { LedgerSync.expenseEntry(it) }
-            flush(entries) { e -> repo.markExpenseSynced(e.syncId, e.updatedAt) }
-        }
-        guard = 0
-        while (guard++ < 20) {
-            val rows = repo.pendingOffDays(LedgerSync.PUSH_BATCH)
-            if (rows.isEmpty()) break
-            val entries = rows.map { LedgerSync.offDayEntry(it) }
-            flush(entries) { e ->
-                LedgerSync.offDayOfSyncId(e.syncId)?.let { key ->
-                    BizTime.parseDay(key)?.let { day -> repo.markOffDaySynced(day, e.updatedAt) }
+                true
+            } catch (e: LedgerCloudException) {
+                if (e.code == 429) {
+                    quotaHit = true
+                    pushCooldown.onQuotaHit()
+                    false
+                } else {
+                    throw e
                 }
             }
         }
+
+        fun pushAll(entries: List<LedgerSync.SyncEntry>, markSynced: (LedgerSync.SyncEntry) -> Unit): Boolean {
+            for (chunk in entries.chunked(LedgerSync.PUSH_BATCH)) {
+                if (!pushChunk(chunk, markSynced)) return false
+            }
+            return true
+        }
+
+        // 운행 — 최신 먼저, 한 번에 5배치(1,000건)까지
+        var rideBatches = 0
+        while (rideBatches < LedgerSync.PUSH_RIDE_BATCHES_PER_PASS && !quotaHit) {
+            val rows = repo.pendingRides(LedgerSync.PUSH_BATCH)
+            if (rows.isEmpty()) break
+            val entries = rows.map { LedgerSync.rideEntry(it) }
+            if (!pushAll(entries) { e -> repo.markRideSynced(e.syncId, e.updatedAt) }) break
+            rideBatches++
+        }
+        // 지출 — 최신 먼저, 한 번에 5배치까지
+        var expenseBatches = 0
+        while (expenseBatches < LedgerSync.PUSH_RIDE_BATCHES_PER_PASS && !quotaHit) {
+            val rows = repo.pendingExpenses(LedgerSync.PUSH_BATCH)
+            if (rows.isEmpty()) break
+            val entries = rows.map { LedgerSync.expenseEntry(it) }
+            if (!pushAll(entries) { e -> repo.markExpenseSynced(e.syncId, e.updatedAt) }) break
+            expenseBatches++
+        }
+        var guard = 0
+        while (guard++ < 20 && !quotaHit) {
+            val rows = repo.pendingOffDays(LedgerSync.PUSH_BATCH)
+            if (rows.isEmpty()) break
+            val entries = rows.map { LedgerSync.offDayEntry(it) }
+            if (!pushAll(entries) { e ->
+                    LedgerSync.offDayOfSyncId(e.syncId)?.let { key ->
+                        BizTime.parseDay(key)?.let { day -> repo.markOffDaySynced(day, e.updatedAt) }
+                    }
+                }
+            ) break
+        }
         guard = 0
-        while (guard++ < 20) {
+        while (guard++ < 20 && !quotaHit) {
             val rows = repo.pendingTombstones(LedgerSync.PUSH_BATCH)
             if (rows.isEmpty()) break
             val entries = rows.map { LedgerSync.tombstoneEntry(it) }
-            flush(entries) { e -> repo.markTombstoneSynced(e.syncId, e.updatedAt) }
+            if (!pushAll(entries) { e -> repo.markTombstoneSynced(e.syncId, e.updatedAt) }) break
         }
-        return pushed to maxPushed
+
+        if (!quotaHit) pushCooldown.onSuccess()
+        return PushOutcome(pushed, maxPushed, repo.pendingCount(), quotaHit, coolingDown = false)
     }
 
     /**
@@ -361,6 +422,7 @@ object LedgerSyncManager {
     }
 
     private fun friendlyError(e: Exception): String = when {
+        e is LedgerCloudException && e.code == 429 -> LedgerSync.QUOTA_WAIT_LABEL
         e is LedgerCloudException && e.code == 401 -> "로그인이 만료됐어요 · 다시 연결해 주세요"
         e is LedgerCloudException && e.code == 403 -> "일지에 접근할 수 없어요 · 다시 묶어 주세요"
         e is LedgerCloudException && e.code > 0 -> "일지 서버 오류 (${e.code}) · 잠시 뒤 다시 시도할게요"
