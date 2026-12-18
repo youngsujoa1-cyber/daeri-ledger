@@ -110,8 +110,13 @@ android {
         //  · 두 폰이 같은 콜을 동시에 잡아도 교차 기기 중복을 걸러내 한 건만 남긴다
         //  · 폰마다 따로: 운행 중/퇴근 정지 스위치, 떴던 콜 목록, 어플 스티커 설정
         //  · Firebase `daeri-ledger-spots` Spark 무료 한도 안에서 동작 — Firestore REST + Identity Toolkit REST
-        versionCode = 67
-        versionName = "1.1.26"
+        // 대리장부 v1.1.27 — v1.1.26 실사용 제보: 설정 → `투폰 · 쓰리폰 묶기` 를 누르면 화면이 열리자마자 앱이 꺼지던 문제 (2026-12-18)
+        //  · `LedgerLinkActivity` 의 `이 폰` 카드가 `roundedCard(this, accentColor(), accentColor())` 로
+        //    **해석된 색(int)** 을 색 리소스 id 자리에 넘겨 `context.color()` 가 `Resources.NotFoundException` 으로 죽었다
+        //  · 고침: `roundedCard(this, R.color.surface_high, R.color.accent)` — 카드 채움은 surface_high, 테두리는 앰버 그대로
+        //  · 같은 화면을 Robolectric 으로 열어 보는 테스트 추가 (묶기 전 1대 · 묶은 뒤 2대, 이 폰만 앰버 테두리)
+        versionCode = 68
+        versionName = "1.1.27"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

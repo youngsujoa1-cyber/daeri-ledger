@@ -189,8 +189,9 @@ class LedgerLinkActivity : AppCompatActivity() {
             } else {
                 LedgerSync.describeLastSync(device.lastSyncAt, now)
             }
-            // 이 폰 카드는 앰버 테두리로 표시한다
-            if (isThis) card.deviceCard.background = roundedCard(this, accentColor(), accentColor())
+            // 이 폰 카드는 앰버 테두리로 표시한다 — roundedCard 는 @ColorRes 를 받으므로
+            // 해석된 색(int)이 아니라 리소스 id 를 넘긴다 (v1.1.27: accentColor() 를 넘겨 화면이 열리자마자 죽던 문제)
+            if (isThis) card.deviceCard.background = roundedCard(this, R.color.surface_high, R.color.accent)
             card.deviceCard.setOnClickListener { showDeviceActions(device, index, isThis, linked) }
             val lp = LinearLayout.LayoutParams(0, dp(150f), 1f).apply {
                 marginEnd = if (index == shownDevices.lastIndex && !(linked && LedgerSync.canAddDevice(phoneCount))) 0
@@ -750,8 +751,6 @@ class LedgerLinkActivity : AppCompatActivity() {
         setBackgroundColor(color(R.color.divider))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1f))
     }
-
-    private fun accentColor(): Int = color(R.color.accent)
 
     /** 둥근 카드 배경(15dp) — 이 폰 카드의 앰버 테두리·빈 카드에 쓴다 */
     private fun roundedCard(context: Context, fillRes: Int, strokeRes: Int): GradientDrawable =
