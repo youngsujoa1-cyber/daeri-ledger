@@ -247,4 +247,45 @@ class PlacePickTest {
         assertEquals(3, core.size)
         assertTrue(경남남사 !in core)
     }
+
+    // ============================================================ v1.1.31 — 대장동이 강북으로 (실기기 2026-12-19)
+    // `양재동 → 대장동`(카카오T · 46,000원 · 다음 콜 출발지 판교동)의 도착지가 성남 분당구 대장동(양재동 11km)이
+    // 아니라 강북에 찍혔다 (`"대장동이 강북으로잡혔데"`). 3.5만 원 이상이면 출발지 12km 안 후보를 지우는 규칙이
+    // 다음 콜 힌트를 보기도 전에 진짜 대장동을 지웠다.
+
+    private val 양재동 = PlacePick.Candidate(37.4690, 127.0388)          // ② 콜 출발지
+    private val 판교동 = PlacePick.Candidate(37.3899, 127.0986)          // ③ 콜 출발지 (다음 콜 힌트)
+    private val 성남대장동 = PlacePick.Candidate(37.3713, 127.0693)      // 진짜 도착지 · 양재동 11km
+    private val 부천대장동 = PlacePick.Candidate(37.5445, 126.7761)      // 양재동 25km
+    private val 고양대장동 = PlacePick.Candidate(37.6414, 126.8188)      // 양재동 30km
+
+    @Test
+    fun `양재동에서 대장동 - 46000원이어도 다음 콜 판교동 힌트면 성남 대장동을 고른다`() {
+        val picked = PlacePick.choose(
+            candidates = listOf(부천대장동, 고양대장동, 성남대장동),
+            refLat = 양재동.lat,
+            refLng = 양재동.lng,
+            hintLat = 판교동.lat,
+            hintLng = 판교동.lng,
+            fareWon = 46_000,
+            preferNearby = false
+        )
+        assertEquals("성남 분당구 대장동이어야 한다 (강북·부천이 아니라)", 성남대장동, picked)
+        val fromYangjae = PlacePick.distanceKm(양재동.lat, 양재동.lng, 성남대장동.lat, 성남대장동.lng)
+        assertTrue("성남 대장동은 양재동에서 12km 안쪽이라 예전 12km 규칙에 지워지던 자리 ($fromYangjae km)", fromYangjae < PlacePick.NEAR_KM)
+    }
+
+    @Test
+    fun `힌트가 없으면 예전처럼 3만5천 이상 콜은 중거리 후보를 먼저 본다`() {
+        val picked = PlacePick.choose(
+            candidates = listOf(성남대장동, 부천대장동, 고양대장동),
+            refLat = 양재동.lat,
+            refLng = 양재동.lng,
+            hintLat = null,
+            hintLng = null,
+            fareWon = 46_000,
+            preferNearby = false
+        )
+        assertEquals("힌트가 없을 때는 기존 규칙 그대로 — 12km 밖 부천 대장동", 부천대장동, picked)
+    }
 }

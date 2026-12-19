@@ -1706,6 +1706,20 @@ fun main() {
         pp.choose(listOf(용인중동, 부천중동), 정자동.lat, 정자동.lng, null, null, 42_400, preferNearby = false),
         부천중동
     )
+    // v1.1.31 — 다음 콜 힌트를 12km 규칙보다 먼저 (실기기 2026-12-19 `대장동이 강북으로잡혔데`)
+    val 양재동 = PlacePickCandidate(37.4690, 127.0388)
+    val 판교동 = PlacePickCandidate(37.3899, 127.0986)
+    val 성남대장동 = PlacePickCandidate(37.3713, 127.0693)
+    val 부천대장동 = PlacePickCandidate(37.5445, 126.7761)
+    val 고양대장동 = PlacePickCandidate(37.6414, 126.8188)
+    expect(
+        "지명: 46000원 대장동도 다음 콜 판교동 힌트면 성남 대장동",
+        pp.choose(
+            listOf(부천대장동, 고양대장동, 성남대장동),
+            양재동.lat, 양재동.lng, 판교동.lat, 판교동.lng, 46_000
+        ),
+        성남대장동
+    )
     expect(
         "지명: 경남 300km 후보 탈락",
         pp.choose(listOf(경남남사, 용인남사), 역북동.lat, 역북동.lng, null, null, 31_000),

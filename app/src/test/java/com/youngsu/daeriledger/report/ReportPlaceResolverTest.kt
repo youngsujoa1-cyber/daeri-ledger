@@ -596,4 +596,150 @@ class ReportPlaceResolverTest {
         assertEquals(jeondae.lat, point!!.lat, 0.0001)
         assertEquals(jeondae.lng, point.lng, 0.0001)
     }
+
+    // ============================================================ v1.1.31 — 12/18 리포트 지도 좌표
+    // 실기기 제보(2026-12-19 12:07, `"대장동이 강북으로잡혔데"`, `attachments/2026-12-19/53887`):
+    //  ② `양재동 → 대장동`(카카오T · 22:00 · 46,000원 · 다음 콜 판교동)의 도착지가 성남 분당구 대장동이 아니라
+    //     서울 도심 쪽(강북)에 찍혔다.
+    //  ④ `문정동 → 죽전동`(00:07 · 44,000원)의 출발지 문정동이 송파구가 아니라 하남시 쪽에 찍혔다.
+
+    /** ② 콜 출발지 — 서울 서초구 양재동 */
+    private val yangjaeRd = GeoPoint(37.4690, 127.0388)
+
+    /** ③ 콜 출발지 — 경기 성남시 분당구 판교동 (② 콜의 다음 콜 힌트) */
+    private val pangyoRd = GeoPoint(37.3899, 127.0986)
+
+    /** ② 콜 진짜 도착지 — 경기 성남시 분당구 대장동 (양재동 11km · 판교동 3.4km) */
+    private val seongnamDaejang = GeoPoint(37.3713, 127.0693)
+
+    /** 동명이인 — 경기 부천시 대장동 (양재동 25km) · 경기 고양시 덕양구 대장동 (양재동 30km) */
+    private val bucheonDaejang = GeoPoint(37.5445, 126.7761)
+    private val goyangDaejang = GeoPoint(37.6414, 126.8188)
+
+    @Test
+    fun `양재동에서 대장동 - 다음 콜 판교동 힌트로 성남 대장동에 찍힌다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = yangjaeRd,
+            lookup = { query, _ ->
+                when {
+                    query.contains("대장동") -> listOf(
+                        bucheonDaejang.lat to bucheonDaejang.lng,
+                        goyangDaejang.lat to goyangDaejang.lng,
+                        seongnamDaejang.lat to seongnamDaejang.lng
+                    )
+                    query.contains("양재동") -> listOf(yangjaeRd.lat to yangjaeRd.lng)
+                    query.contains("판교동") -> listOf(pangyoRd.lat to pangyoRd.lng)
+                    query.contains("죽전동") -> listOf(37.3292 to 127.1163)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng ->
+                when {
+                    PlacePick.distanceKm(lat, lng, seongnamDaejang.lat, seongnamDaejang.lng) < 2.0 ->
+                        "경기도 성남시 분당구 대장동 1"
+                    PlacePick.distanceKm(lat, lng, bucheonDaejang.lat, bucheonDaejang.lng) < 2.0 ->
+                        "경기도 부천시 대장동 1"
+                    PlacePick.distanceKm(lat, lng, goyangDaejang.lat, goyangDaejang.lng) < 2.0 ->
+                        "경기도 고양시 덕양구 대장동 1"
+                    PlacePick.distanceKm(lat, lng, pangyoRd.lat, pangyoRd.lng) < 2.0 ->
+                        "경기도 성남시 분당구 판교동 601-2"
+                    PlacePick.distanceKm(lat, lng, yangjaeRd.lat, yangjaeRd.lng) < 2.0 ->
+                        "서울특별시 서초구 양재동 1"
+                    else -> null
+                }
+            }
+        )
+        val first = ride(1L, 16, from = "양재동", to = "대장동", gross = 46_000)
+        // 다음 콜 출발지 판교동 — 배차 순간 GPS 가 있다
+        val next = ride(2L, 60, from = "판교동", to = "죽전동", gross = 45_000, fromGps = pangyoRd)
+        resolver.prime(listOf(first, next), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(first, next),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val toPoint = report.rows[0].toPoint
+        assertNotNull("대장동 좌표를 못 찾았다", toPoint)
+        val km = PlacePick.distanceKm(toPoint!!.lat, toPoint.lng, seongnamDaejang.lat, seongnamDaejang.lng)
+        assertTrue("성남 분당구 대장동이어야 한다 (강북·부천이 아니라 — 성남에서 ${km}km)", km < 1.0)
+        assertEquals(seongnamDaejang.lat, toPoint.lat, 0.001)
+        assertEquals(seongnamDaejang.lng, toPoint.lng, 0.001)
+    }
+
+    /** ④ 문정동(서울 송파구) — 직전 도착지 학암동(하남 위례)에서 3.7km */
+    private val songpaMunjeong = GeoPoint(37.4851, 127.1193)
+
+    /** 시·군을 붙여 물었을 때 기기 Geocoder 가 돌려주던 하남시의 아무 자리(덕풍동·풍산지구) */
+    private val hanamFuzzy = GeoPoint(37.5550, 127.2091)
+
+    @Test
+    fun `문정동 - 없는 하남시 문정동 fuzzy 결과는 버린다`() {
+        // 12/18 리포트 ④: 직전 도착지 학암동이 하남시라 `하남시 문정동` 을 물었고 기기 Geocoder 가
+        // 하남시 덕풍동 일대를 돌려줬다. 그 자리를 그대로 쓰면 출발지가 하남으로 가고 거리도 25.7km 로 부푼다.
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = pangyoRd,
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight.startsWith("하남시문정동") -> listOf(hanamFuzzy.lat to hanamFuzzy.lng)
+                    tight.startsWith("문정동") -> emptyList()   // 기본 후보가 비어 시·군 보완으로 넘어간 경우
+                    tight.startsWith("판교동") -> listOf(pangyoRd.lat to pangyoRd.lng)
+                    tight.startsWith("죽전동") -> listOf(37.3292 to 127.1163)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng ->
+                when {
+                    PlacePick.distanceKm(lat, lng, hanamFuzzy.lat, hanamFuzzy.lng) < 2.0 ->
+                        "경기도 하남시 덕풍동 100"
+                    PlacePick.distanceKm(lat, lng, hakam.lat, hakam.lng) < 1.0 ->
+                        "경기도 하남시 위례동 학암동 1"
+                    PlacePick.distanceKm(lat, lng, pangyoRd.lat, pangyoRd.lng) < 2.0 ->
+                        "경기도 성남시 분당구 판교동 601-2"
+                    else -> null
+                }
+            },
+            regionOf = { _, _ -> "하남시" }
+        )
+        val prev = ride(3L, 0, from = "판교동", to = "학암동", gross = 45_000, fromGps = pangyoRd, toGps = hakam)
+        val call = ride(4L, 40, from = "문정동", to = "죽전동", gross = 44_000)
+        resolver.prime(listOf(prev, call), cutoffHour = 12)
+        val point = resolver.coordsOf(call, DayReportCalc.Slot.FROM)
+        if (point != null) {
+            val toHanam = PlacePick.distanceKm(point.lat, point.lng, hanamFuzzy.lat, hanamFuzzy.lng)
+            assertTrue("하남시 fuzzy 자리를 버려야 한다 (하남에서 ${toHanam}km)", toHanam > 3.0)
+        }
+        assertNull("주소가 다른 동네로 확인된 결과는 그리지 않는다", point)
+    }
+
+    @Test
+    fun `문정동 - 기본 후보가 있으면 직전 도착지 학암동 근처 송파 문정동으로 찍힌다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = pangyoRd,
+            lookup = { query, _ ->
+                when {
+                    query.contains("문정동") -> listOf(songpaMunjeong.lat to songpaMunjeong.lng)
+                    query.contains("판교동") -> listOf(pangyoRd.lat to pangyoRd.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> "하남시" }
+        )
+        val prev = ride(3L, 0, from = "판교동", to = "학암동", gross = 45_000, fromGps = pangyoRd, toGps = hakam)
+        val call = ride(4L, 40, from = "문정동", to = "죽전동", gross = 44_000)
+        resolver.prime(listOf(prev, call), cutoffHour = 12)
+        val point = resolver.coordsOf(call, DayReportCalc.Slot.FROM)
+        assertNotNull(point)
+        assertEquals(songpaMunjeong.lat, point!!.lat, 0.001)
+        assertEquals(songpaMunjeong.lng, point.lng, 0.001)
+    }
 }

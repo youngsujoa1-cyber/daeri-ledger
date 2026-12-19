@@ -88,6 +88,17 @@ import com.youngsu.daeriledger.location.LastKnownGps
  *  - **출발지**는 요금과 상관없이 "내가 그때 있는 자리"에서 가장 가까운 후보를 쓴다 ([PlacePick.choose] 의
  *    `preferNearby`). 예전에는 3.5만 원 이상 콜이면 12km 안 후보를 일부러 미뤄 출발지가 먼 동명이인으로 갈 수 있었다.
  *
+ * ## 12/18 실기기 제보 — `양재동 → 대장동` 이 강북으로, `4 문정동` 이 하남으로 (v1.1.31)
+ * 사용자 제보(2026-12-19 12:07, `"대장동이 강북으로잡혔데"`):
+ *  - ② `양재동 → 대장동`(카카오T · 46,000원 · 다음 콜 출발지 `판교동`)의 도착지가 성남시 분당구 대장동
+ *    (양재동 약 11km)이 아니라 서울 도심 쪽에 찍혔다. **요금 3.5만 원 이상이면 출발지 12km 안 후보를
+ *    아예 지우던** 규칙이 다음 콜 출발지 힌트와 견주기도 전에 진짜 대장동을 지운 탓이다 →
+ *    [PlacePick.choose] 가 **힌트를 12km 규칙보다 먼저** 본다.
+ *  - ④ `문정동 → 죽전동` 의 출발지 `문정동` 이 송파구가 아니라 하남시 쪽에 찍혀 운행 거리가 25.7km
+ *    (송파 문정동~수지 죽전동 직선 약 18km)로 부풀었다. 직전 도착지 `학암동` 이 하남시라서 시·군을 붙여
+ *    `하남시 문정동` 을 물었고, 없는 조합이라 기기 Geocoder 가 돌려준 **하남시의 아무 자리**를 그대로 썼다
+ *    → 시·군을 붙여 찾은 후보는 역변환 주소로 그 동·읍·면이 맞는지 확인한다 ([verifiedByName]).
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -713,6 +724,24 @@ class ReportPlaceResolver(
     }
 
     /**
+     * 시·군을 붙여 찾은 후보가 **그 지명이 실제로 있는 자리**인지 역변환 주소로 확인한다 (v1.1.31).
+     *
+     * 실기기 제보(2026-12-19 `양재동 → 대장동` 리포트): ④ `문정동 → 죽전동` 의 출발지 `문정동` 이
+     * 서울 송파구 문정동(진짜: 직전 도착지 하남 학암동에서 3.7km)이 아니라 **하남시 풍산지구 쪽**에 찍혀
+     * 운행 거리가 25.7km(실제 직선 ~18km)로 부풀었다. 직전 도착지 `학암동` 이 하남시라서 시·군을 붙여
+     * `하남시 문정동` 을 물었고, 없는 조합이라 기기 Geocoder 가 그 시의 아무 자리(하남시 덕풍동)를
+     * 돌려줬는데, 예전에는 그 결과를 그대로 썼다. 주소에 그 동·읍·면이 없으면 버린다 — 주소를
+     * 못 읽으면(오프라인) 예전처럼 그대로 믿는다.
+     */
+    private fun verifiedByName(name: String, candidates: List<PlacePick.Candidate>): List<PlacePick.Candidate> {
+        if (candidates.isEmpty()) return candidates
+        return candidates.filter { c ->
+            val area = addressOf(GeoPoint(c.lat, c.lng)) ?: return@filter true
+            addressVerdict(area, listOf(name)) != false
+        }
+    }
+
+    /**
      * 시·군을 붙여 찾은 후보가 기존 후보보다 **기준점·다음 정류지에 가까운지** (v1.1.22).
      *
      * 둘 중 가까운 쪽 거리로 견주고 1km 여유를 둔다 — 같은 동네의 다른 지점 차이로 뒤집히지 않게.
@@ -840,7 +869,9 @@ class ReportPlaceResolver(
         // 2.5차 (v1.1.22) — 이웃 정류지의 **시·군 이름을 붙여** 다시 묻는다 (`성남시 시흥동`).
         //  `시흥동` 처럼 한 동네 결과가 여러 건인 지명은 다른 시의 동명이인 후보가 목록에 아예 없어서,
         //  거리로는 엉뚱한 시(서울 금천구)가 가장 가깝게 나온다. 판교 시흥동 출발지 제보가 이 경우다.
-        val extra = regionQualifiedCandidates(name, ref, hint)
+        //  v1.1.31 — 붙여 물은 결과는 **그 지명이 실제로 있는 자리인지** 역변환 주소로 확인한다.
+        //  (`하남시 문정동` → 없는 조합이라 기기 Geocoder 가 하남시 덕풍동 같은 아무 자리를 돌려준다)
+        val extra = verifiedByName(name, regionQualifiedCandidates(name, ref, hint))
         if (extra.isNotEmpty()) {
             pick(base + extra)?.let { point ->
                 if (isCloserToAnchors(point, picked, ref, hint)) return point
@@ -849,11 +880,12 @@ class ReportPlaceResolver(
         picked?.let { return it }
 
         // 3차 — 시·군 / 읍·면 접미사를 붙여 다시 (남사 → 용인시 남사 / 남사읍)
-        val region = runCatching { SpotLocator.geocodeRegion(context, ref.lat, ref.lng) }.getOrNull()
+        val region = regionAt(ref)
         val retries = listOfNotNull(PlacePick.qualified(region, name), PlacePick.withAreaSuffix(name))
         for (query in retries.distinct()) {
             if (query == name) continue
-            pick(candidatesOf(query, ref))?.let { return it }
+            val retryPoint = pick(verifiedByName(name, candidatesOf(query, ref)))
+            if (retryPoint != null) return retryPoint
         }
         // 그래도 권역 밖뿐이면 그리지 않는다 — 엉뚱한 점 하나로 지도가 한반도로 축소되던 문제를 막는다
         return null

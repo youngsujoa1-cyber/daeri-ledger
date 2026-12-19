@@ -34,6 +34,9 @@ object PlacePick {
     /** 출발지에서 이 안쪽이면 '근거리 후보' — 비싼 콜에서 뒤로 미룬다 (km) */
     const val NEAR_KM = 12.0
 
+    /** 다음 콜 출발지 힌트가 후보를 "훨씬" 가깝다고 말하려면 이만큼 앞서야 한다 (km) */
+    const val HINT_MARGIN_KM = 5.0
+
     data class Candidate(val lat: Double, val lng: Double)
 
     /** 두 좌표 사이 거리 (km) — 하버사인 */
@@ -67,7 +70,9 @@ object PlacePick {
      * 1. **비현실적인 초장거리만 제외** — 요금이 장거리([LONG_FARE_WON])가 아닌데 출발지·당일 중심에서
      *    [MAX_REACH_KM] 를 넘는 후보는 버린다 (`남사` → 경남 300km)
      * 2. **다음 콜 출발지 힌트 우선** — 남은 후보 중 다음 콜의 출발지에 가장 가까운 것을 고른다
-     *    (`정자동 → 중동` 다음 콜이 부천 `상동`이면 용인 중동(10km)이 아니라 부천 중동)
+     *    (`정자동 → 중동` 다음 콜이 부천 `상동`이면 용인 중동(10km)이 아니라 부천 중동).
+     *    v1.1.31 부터는 **아래 3.5만 원 규칙보다 먼저** 견준다 — 힌트가 "훨씬" 가깝다고 하면 12km 안쪽
+     *    후보라도 지우지 않는다(`양재동 → 대장동` 46,000원 · 다음 콜 `판교동` → 성남 분당구 대장동 11km).
      * 3. 힌트가 없으면 기준점(출발지·당일 중심)에 가장 가까운 후보 — 단 같은 권역 안에서만
      *
      * 후보가 모두 권역 밖이면 `null` — 부른 쪽이 시·군·읍/면을 붙여 다시 찾는다.
@@ -90,23 +95,35 @@ object PlacePick {
         if (usable.isEmpty()) return null
         if (refLat == null || refLng == null) return usable.first()
         val reach = reachKm(fareWon)
-        var near = usable.filter { distanceKm(it.lat, it.lng, refLat, refLng) <= reach }
+        val near = usable.filter { distanceKm(it.lat, it.lng, refLat, refLng) <= reach }
         if (near.isEmpty()) return null
-        // 3.5만 원 이상 콜이면 출발지에서 12km 안쪽 동명이인(예: 용인 중동)보다 20~60km 중거리(부천 중동)를 먼저 본다
-        if (!preferNearby && fareWon >= MID_FARE_WON) {
-            val farther = near.filter { distanceKm(it.lat, it.lng, refLat, refLng) >= NEAR_KM }
-            if (farther.isNotEmpty()) near = farther
-        }
+        // v1.1.31 — **다음 콜 출발지 힌트를 12km 규칙보다 먼저 본다** (실기기 제보 2026-12-19
+        //  `"대장동이 강북으로잡혔데"`). `양재동 → 대장동`(46,000원 · 다음 콜 출발지 판교동)은 실제 도착지인
+        //  성남시 분당구 대장동이 양재동에서 11km(<= [NEAR_KM])라, 아래 3.5만 원 규칙이 힌트와 견주기도 전에
+        //  지워 버려 엉뚱한 동명이인·지명(강북)이 잡혔다. 힌트가 "훨씬" 가까운 후보를 가리키면 그것을 믿는다.
         if (hintLat != null && hintLng != null) {
-            // 다음 콜 출발지와 "훨씬" 가까운 후보가 있으면 그것 — 1km 차이로 뒤집히지 않게 5km 여유
             val byHint = near.minByOrNull { distanceKm(it.lat, it.lng, hintLat, hintLng) }!!
             val byRef = near.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }!!
             val hintDistance = distanceKm(byHint.lat, byHint.lng, hintLat, hintLng)
             val refDistance = distanceKm(byRef.lat, byRef.lng, refLat, refLng)
-            if (hintDistance + 5.0 < refDistance) return byHint
+            if (hintDistance + HINT_MARGIN_KM < refDistance) return byHint
+        }
+        // 3.5만 원 이상 콜이면 출발지에서 12km 안쪽 동명이인(예: 용인 중동)보다 20~60km 중거리(부천 중동)를 먼저 본다
+        var pool = near
+        if (!preferNearby && fareWon >= MID_FARE_WON) {
+            val farther = near.filter { distanceKm(it.lat, it.lng, refLat, refLng) >= NEAR_KM }
+            if (farther.isNotEmpty()) pool = farther
+        }
+        if (hintLat != null && hintLng != null) {
+            // 다음 콜 출발지와 "훨씬" 가까운 후보가 있으면 그것 — 1km 차이로 뒤집히지 않게 5km 여유
+            val byHint = pool.minByOrNull { distanceKm(it.lat, it.lng, hintLat, hintLng) }!!
+            val byRef = pool.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }!!
+            val hintDistance = distanceKm(byHint.lat, byHint.lng, hintLat, hintLng)
+            val refDistance = distanceKm(byRef.lat, byRef.lng, refLat, refLng)
+            if (hintDistance + HINT_MARGIN_KM < refDistance) return byHint
             return byRef
         }
-        return near.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }
+        return pool.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }
     }
 
     /**
