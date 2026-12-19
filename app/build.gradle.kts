@@ -145,8 +145,13 @@ android {
         //    → `PlacePick.choose` 가 다음 콜 출발지 힌트를 12km 규칙보다 먼저 본다
         //  · ④ `문정동 → 죽전동`: 직전 도착지 학암동이 하남시라 `하남시 문정동` 을 물었고 없는 조합이라
         //    기기 Geocoder 가 하남시 덕풍동 일대를 돌려줌 → 시·군을 붙여 찾은 후보는 역변환 주소로 동 이름 확인
-        versionCode = 72
-        versionName = "1.1.31"
+        // 대리장부 v1.1.32 — 순삭 콜 포착 개선 (2026-12-19 제보 `"다른어플들은 떳던콜이 순삭돼도잘잡히는데우리거는왜그러지?"`)
+        //  · 접근성 설정 notificationTimeout 100ms → 25ms, typeNotificationStateChanged 추가
+        //  · 화면 내용 갱신 60ms마다 전체 창 스캔 + 그 전에 event.source 부분 트리 빠른 읽기
+        //    (부분 트리로는 배차·운행 완료를 확정하지 않아 3단 분할 배차 탭을 보호 — CallFastRead)
+        //  · 알림·토스트(TypeNotificationStateChanged) 글자로 오는 콜도 읽되 같은 글자 2초 반복은 차단
+        versionCode = 73
+        versionName = "1.1.32"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

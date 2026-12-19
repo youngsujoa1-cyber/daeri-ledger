@@ -15,7 +15,17 @@ import org.junit.Test
  */
 class ScreenScanThrottleTest {
 
-    // ------------------------------------------------ 내용 갱신 스로틀 (250ms)
+    // ------------------------------------------------ 내용 갱신 스로틀 (v1.1.32: 60ms)
+
+    @Test
+    fun `v1_1_32 - 배포 스로틀은 0_06초마다 한 번 훑는다`() {
+        // 순삭 콜 제보로 250ms → 60ms 로 좁혔다 — 같은 앱의 내용 갱신을 더 자주 훑는다
+        val throttle = ScreenScanThrottle(minIntervalMs = CallCaptureService.CONTENT_THROTTLE_MS)
+        assertTrue(throttle.allow("com.kakao.wheel.driver", now = 1_000L))
+        assertFalse(throttle.allow("com.kakao.wheel.driver", now = 1_030L))
+        assertFalse(throttle.allow("com.kakao.wheel.driver", now = 1_059L))
+        assertTrue(throttle.allow("com.kakao.wheel.driver", now = 1_060L))
+    }
 
     @Test
     fun `같은 앱의 내용 갱신은 0_25초에 한 번만 훑는다`() {

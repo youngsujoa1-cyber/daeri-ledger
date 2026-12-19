@@ -1,6 +1,7 @@
 package com.youngsu.daeriledger.auto
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
 import android.content.Context
 import android.os.PowerManager
 import android.view.View
@@ -52,6 +53,21 @@ import com.youngsu.daeriledger.settings.AppSettings
  * 3. 같은 창 서명의 재파싱 간격을 0.12초([SCREEN_DEBOUNCE_MS])·상한 0.45초([SCREEN_MAX_WAIT_MS])로
  *    조정하고, 글자 정규화는 [normalizeWhitespace] 로 바꿔 노드마다 생기던 정규식 할당을 없앴다.
  *
+ * **v1.1.32 — 순삭 콜 포착 개선.** 사용자: `"다른어플들은 떳던콜이 순삭돼도잘잡히는데우리거는왜그러지?"`
+ * 0.1~0.2초 만에 떴다 사라지는 콜 팝업 카드를 놓치지 않도록:
+ *
+ * 1. 접근성 설정 `notificationTimeout` 100ms → **25ms**, `typeNotificationStateChanged` 추가.
+ * 2. **`event.source` 빠른 읽기** — 내용 갱신 이벤트가 오면 무거운 `windows` IPC·전체 창 탐색을
+ *    하기 **전에** 바뀐 부분 트리만 먼저 훑는다. 스스로 완전한 떴던 콜 카드면( [CallFastRead] )
+ *    스로틀을 기다리지 않고 바로 [CallIntake] 로 넘긴다. 부분 트리로는 배차·운행 완료를 확정하지
+ *    않는다 — 3단 분할 `배차` 탭 표가 `떴던 콜` 로 덮이지 않게.
+ * 3. 같은 앱의 내용 갱신 전체 창 스캔 [CONTENT_THROTTLE_MS] 250ms → **60ms**,
+ *    [SCREEN_DEBOUNCE_MS] 120ms → **60ms**, [SCREEN_MAX_WAIT_MS] 450ms → **250ms**.
+ *    화면 꺼짐·퇴근 정지·자체/차단 앱 제외·서명 디바운스 같은 배터리 보호는 그대로 둔다.
+ * 4. **알림·토스트 읽기** — `TYPE_NOTIFICATION_STATE_CHANGED` 의 `event.text` 와 알림 제목·본문
+ *    (`Notification` extras)을 모아 콜 카드로 읽히면 [CallIntake] 로 넘긴다. 같은 글자가 2초 안에
+ *    다시 오면 [NotificationTextDedup] 이 한 번만 통과시킨다.
+ *
  * 이 서비스는 화면 글자를 **읽기만** 한다 — 누르거나 입력하지 않는다.
  */
 class CallCaptureService : AccessibilityService() {
@@ -63,28 +79,44 @@ class CallCaptureService : AccessibilityService() {
          * **v1.1.23: 0.12초** — 배터리 제보를 잡으면서 트리 탐색 전 스로틀([CONTENT_THROTTLE_MS])이
          * 내용 갱신을 먼저 거르게 됐다. 서명이 **바뀐** 새 콜은 서명 비교에서 바로 통과하므로
          * 콜 인식 지연은 없다(같은 글자를 다시 파싱하는 간격만 조금 넓혔다).
+         * **v1.1.32: 0.06초** — 순삭 콜 제보("순삭돼도 다른 앱들은 잡히는데")로 다시 좁혔다.
          */
-        internal const val SCREEN_DEBOUNCE_MS = 120L
+        internal const val SCREEN_DEBOUNCE_MS = 60L
 
         /**
          * 화면이 계속 바뀌어도(시계·오더 목록 갱신) 이만큼 지나면 무조건 한 번 읽는다.
-         * v1.0.61: 1초 · v1.0.71: 0.5초 · v1.1.19: 0.2초 · **v1.1.23: 0.45초**.
+         * v1.0.61: 1초 · v1.0.71: 0.5초 · v1.1.19: 0.2초 · v1.1.23: 0.45초 · **v1.1.32: 0.25초**.
          *
          * 배차가 걸리면 콜 팝업이 0.1~0.2초 만에 사라지는 앱이 있어, 예전 간격으로는 읽기 전에
          * 화면이 없어졌다. 같은 화면은 [ScreenDebounce] 가 서명으로 막아 주므로, 간격을 좁혀도
          * 같은 글자를 다시 파싱하지는 않는다. 창이 뜨고 사라지는 순간(`windows-changed`)은
          * 이 값과 상관없이 바로 읽는다.
          */
-        internal const val SCREEN_MAX_WAIT_MS = 450L
+        internal const val SCREEN_MAX_WAIT_MS = 250L
 
         /**
-         * 같은 앱의 **내용 갱신**(`content-changed`·`scrolled`)을 훑는 최소 간격 (v1.1.23).
+         * 같은 앱의 **내용 갱신**(`content-changed`·`scrolled`)을 훑는 최소 간격.
          *
          * 이 시간 안에 들어온 내용 갱신 이벤트는 `windows` IPC·트리 탐색을 **시작조차 하지 않고** 돌아간다.
-         * 새 콜은 창이 새로 뜨는 순간(`window-state-changed`·`windows-changed`)에 바로 읽히고,
-         * 이미 떠 있는 창의 글자만 바뀌는 경우에도 0.25초면 읽히므로 인식 지연은 사실상 없다.
+         * v1.1.23 에서 0.25초로 두었으나, 0.1~0.2초 만에 사라지는 순삭 콜 팝업을 놓쳐 **v1.1.32 에서 0.06초**로 좁혔다.
+         * 순삭 콜은 그 전에 `event.source` 빠른 읽기([CallFastRead])가 먼저 잡는다.
          */
-        internal const val CONTENT_THROTTLE_MS = 250L
+        internal const val CONTENT_THROTTLE_MS = 60L
+
+        /** `event.source` 빠른 읽기 결과를 같은 글자로 다시 파싱하지 않는 간격 (v1.1.32) */
+        internal const val FAST_DEBOUNCE_MS = 120L
+
+        /** `event.source` 빠른 읽기 상한 — 같은 부분 트리 글자라도 이만큼 지나면 한 번 다시 본다 (v1.1.32) */
+        internal const val FAST_MAX_WAIT_MS = 600L
+
+        /** 알림·토스트로 같은 글자가 이 시간 안에 다시 오면 한 번만 [CallIntake] 로 넘긴다 (v1.1.32) */
+        internal const val NOTIFICATION_DEDUP_MS = 2_000L
+
+        /** `event.source` 부분 트리에서 모으는 최대 줄 수 — 전체 창(240)보다 훨씬 작게 (v1.1.32) */
+        private const val FAST_MAX_TEXTS = 48
+
+        /** `event.source` 부분 트리에서 내려가는 최대 깊이 (v1.1.32) */
+        private const val FAST_MAX_DEPTH = 12
 
         /** 한 창에서 읽는 글자 최대 개수 — 큰 화면에서도 부담 없게 */
         private const val MAX_TEXTS = 240
@@ -136,6 +168,12 @@ class CallCaptureService : AccessibilityService() {
     /** 앱마다 내용 갱신 스캔 간격 — 트리 탐색 전에 거른다 (v1.1.23) */
     private val contentThrottle = ScreenScanThrottle(CONTENT_THROTTLE_MS)
 
+    /** `event.source` 부분 트리 빠른 읽기 서명 — 같은 부분 트리를 연달아 다시 파싱하지 않는다 (v1.1.32) */
+    private val fastDebounce = ScreenDebounce(FAST_DEBOUNCE_MS, FAST_MAX_WAIT_MS)
+
+    /** 알림·토스트로 같은 콜 글자가 반복되는 것을 막는다 (v1.1.32) */
+    private val notificationDedup = NotificationTextDedup(NOTIFICATION_DEDUP_MS)
+
     /** 화면 꺼짐 판단용 — 처음 이벤트에서 한 번만 받아 둔다 (v1.1.23) */
     private var power: PowerManager? = null
 
@@ -149,6 +187,8 @@ class CallCaptureService : AccessibilityService() {
         intake = CallIntake(this)
         debounce.clear()
         contentThrottle.clear()
+        fastDebounce.clear()
+        notificationDedup.clear()
         CallNotifier.ensureChannels(this)
         // 스티커는 이제 접근성 오버레이 창으로 떠 **통화 중에도 보인다** — 떠 있던 스티커를 그 창으로 옮긴다
         // v1.1.25 — `퇴근 (정지)` 상태에서는 스티커를 다시 띄우지 않는다 (정지 전에 켜 둔 설정이 남아 있어도)
@@ -204,10 +244,19 @@ class CallCaptureService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_SCROLLED,
             // v1.1.1 — 0.1~0.2초 만에 떴다 사라지는 콜 팝업도 놓치지 않게 창 변화까지 받는다.
-            //  같은 화면은 ScreenDebounce(0.12초)가, 같은 앱의 내용 갱신은 ScreenScanThrottle(0.25초)이
+            //  같은 화면은 ScreenDebounce(0.06초)가, 같은 앱의 내용 갱신은 ScreenScanThrottle(0.06초)이
             //  막아 주므로 바뀐 새 콜만 더 빨리 읽힌다
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> Unit
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+            // v1.1.32 — 화면 안 카드가 아니라 알림·토스트로만 오는 콜도 잡는다 (`typeNotificationStateChanged`)
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> Unit
             else -> return
+        }
+
+        // v1.1.32 — 알림·토스트 이벤트는 창 목록·화면 트리를 읽지 않고 알림 글자만 본다.
+        //  화면 켜짐·퇴근 정지·자체 앱/차단 앱 제외·캡처 금지 앱 제외는 위에서 이미 걸렀다.
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            handleNotificationEvent(event, eventPackage, System.currentTimeMillis())
+            return
         }
 
         // 이벤트가 난 앱이 대리 앱이 아니어도, 화면에 대리 앱 창(플로팅 콜 팝업)이 떠 있을 수 있다.
@@ -220,7 +269,13 @@ class CallCaptureService : AccessibilityService() {
         }
 
         val now = System.currentTimeMillis()
-        // 같은 앱의 내용 갱신은 0.25초에 한 번만 훑는다 (v1.1.23).
+        // v1.1.32 — 순삭 콜: `windows` IPC·전체 창 탐색을 하기 **전에** 바뀐 부분 트리(event.source)만
+        //  빠르게 읽는다. 내용 갱신이 60ms 스로틀에 걸려도 스스로 완전한 떴던 콜 카드면 여기서 바로 잡는다.
+        //  부분 트리로 배차·운행 완료는 확정하지 않는다 — 3단 분할 `배차` 탭 보호 ([CallFastRead]).
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && eventIsCallApp) {
+            readEventSourceFast(event, eventPackage, now)
+        }
+        // 같은 앱의 내용 갱신 전체 창 읽기는 0.06초에 한 번만 훑는다 (v1.1.32: 0.25초 → 0.06초).
         // 창이 새로 뜨거나 사라지는 순간(state·windows changed)은 여기서 막지 않는다 — 바로 읽는다.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
@@ -255,6 +310,109 @@ class CallCaptureService : AccessibilityService() {
     }
 
     /**
+     * `TYPE_WINDOW_CONTENT_CHANGED` 의 `event.source` 부분 트리만 빠르게 읽어, 스스로 완전한
+     * **떴던 콜** 카드면 전체 창 탐색을 기다리지 않고 바로 [CallIntake] 로 넘긴다 (v1.1.32).
+     *
+     * - `event.source` 가 없거나 너무 큰 트리([FAST_MAX_TEXTS] 초과·[FAST_MAX_DEPTH] 아래)면 건너뛴다
+     *   — 잘린 부분 트리로 콜을 만들지 않고 전체 창 읽기(60ms 스로틀)에 맡긴다
+     * - 같은 부분 트리 글자를 0.12초 안에 다시 보면 건너뛴다 ([fastDebounce])
+     * - 배차·운행 완료나 표 행 조각은 [CallFastRead.accept] 가 거른다 (분할 화면 보호)
+     */
+    private fun readEventSourceFast(event: AccessibilityEvent, eventPackage: String, now: Long) {
+        val source = runCatching { event.source }.getOrNull() ?: return
+        val texts = runCatching { collectSourceTexts(source) }.getOrNull() ?: return
+        if (texts.size < MIN_WINDOW_TEXTS) return
+        if (!CallFastRead.accept(texts)) return
+        val windowId = runCatching { source.windowId }.getOrDefault(0)
+        val signature = texts.joinToString("\u001F").hashCode()
+        if (!fastDebounce.shouldParse("fast:${eventPackage}#$windowId", signature, now)) return
+        val label = appLabelOf(eventPackage)
+        if (BuildConfig.DEBUG) {
+            // 개발 빌드에서만 남기는 흔적 — 배포 빌드에서는 아무것도 남기지 않는다
+            android.util.Log.d("CallCapture", "(빠른 읽기) ${eventPackage} · ${texts.size}줄")
+        }
+        runCatching { intake.handleScreen(eventPackage, texts, now, label) }
+    }
+
+    /**
+     * `event.source` 부분 트리의 글자를 모은다 (v1.1.32).
+     * 전체 창 탐색([collectFrom])과 같은 규칙이되 줄 수·깊이를 작게 묶고, 넘치면 `null` 을 돌려
+     * 잘린 글로 콜을 만들지 않는다.
+     */
+    private fun collectSourceTexts(root: AccessibilityNodeInfo): List<String>? {
+        val out = ArrayList<String>(8)
+        val nodes = ArrayDeque<AccessibilityNodeInfo>()
+        val depths = ArrayDeque<Int>()
+        nodes.add(root)
+        depths.add(0)
+        while (nodes.isNotEmpty()) {
+            val node = nodes.removeFirst()
+            val depth = depths.removeFirst()
+            if (depth > FAST_MAX_DEPTH) return null
+            node.text?.toString()?.let { raw ->
+                val text = normalizeWhitespace(raw)
+                if (text.isNotEmpty() && !CallPrograms.isViewClassName(text)) out.add(text)
+            }
+            node.contentDescription?.toString()?.let { raw ->
+                val text = normalizeWhitespace(raw)
+                if (text.isNotEmpty() && text.length <= 60 && !CallPrograms.isViewClassName(text)) out.add(text)
+            }
+            if (out.size > FAST_MAX_TEXTS) return null
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                nodes.add(child)
+                depths.add(depth + 1)
+            }
+        }
+        return out
+    }
+
+    /**
+     * **알림·토스트로만 오는 콜** 을 읽는다 (v1.1.32).
+     *
+     * 대리 앱 알림(`parcelableData` 의 [Notification])의 제목·본문·bigText·textLines 와 이벤트 글자
+     * (`event.text` — 토스트 본문)를 모아 [cleanNotificationLines] 로 다듬은 뒤, 콜 카드로 읽히면
+     * [CallIntake.handleScreen] 으로 넘긴다. 같은 글자가 2초 안에 다시 오면 [notificationDedup] 이 막는다.
+     */
+    private fun handleNotificationEvent(event: AccessibilityEvent, eventPackage: String, now: Long) {
+        val label = appLabelOf(eventPackage)
+        // 알림·토스트는 감시 대상 대리 앱에서 온 것만 읽는다
+        if (!settings.isWatchedApp(eventPackage, label)) return
+        val lines = notificationLines(event)
+        if (lines.isEmpty()) return
+        // 콜 카드가 아닌 알림(공지·이벤트·정산 안내)은 여기서 거른다 — CallIntake 잠금을 잡지 않게
+        if (CallScreenParser.parseAll(lines).isEmpty()) return
+        if (!notificationDedup.allow(eventPackage, lines, now)) return
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("CallCapture", "(알림) ${eventPackage} · ${lines.size}줄")
+        }
+        runCatching { intake.handleScreen(eventPackage, lines, now, label) }
+    }
+
+    /** 알림 이벤트에서 콜 글이 될 만한 글자를 모두 모은다 (v1.1.32) */
+    private fun notificationLines(event: AccessibilityEvent): List<String> {
+        val raw = ArrayList<String>(8)
+        runCatching { event.text }.getOrNull()?.forEach { text -> text?.toString()?.let { raw.add(it) } }
+        val notification = runCatching { event.parcelableData as? Notification }.getOrNull()
+        if (notification != null) {
+            runCatching {
+                val extras = notification.extras
+                extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.let { raw.add(it) }
+                extras?.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.let { raw.add(it) }
+                extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.let { raw.add(it) }
+                extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.let { raw.add(it) }
+                extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.let { raw.add(it) }
+                extras?.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.let { raw.add(it) }
+                extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                    ?.forEach { line -> line?.toString()?.let { raw.add(it) } }
+                @Suppress("DEPRECATION")
+                notification.tickerText?.toString()?.let { raw.add(it) }
+            }
+        }
+        return cleanNotificationLines(raw)
+    }
+
+    /**
      * 화면이 켜져 있는가 (v1.1.23).
      *
      * 꺼져 있으면 접근성 이벤트가 와도 읽지 않는다 — 대리 앱이 화면 밖에서 시계·목록을 갱신하는 동안
@@ -286,6 +444,8 @@ class CallCaptureService : AccessibilityService() {
     override fun onDestroy() {
         debounce.clear()
         contentThrottle.clear()
+        fastDebounce.clear()
+        notificationDedup.clear()
         if (active === this) {
             active = null
             // 이 창에 기대어 떠 있던 스티커는 함께 사라진다 — 앱 오버레이로 다시 띄우게 한다

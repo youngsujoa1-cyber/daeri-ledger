@@ -333,6 +333,30 @@ object CallScreenParser {
         }
     }
 
+    /**
+     * **부분 트리(`event.source`)만으로 이 글이 스스로 한 장의 콜 카드인지** 판단하는 단서 (v1.1.32).
+     *
+     * `TYPE_WINDOW_CONTENT_CHANGED` 의 `event.source` 는 바뀐 노드 하나와 그 아래만 담는다.
+     * 화면 전체와 달리 `배차`·`완료` 탭 이름이나 표 머리(`출발지 | 도착지 | 요금`)가 빠질 수 있어,
+     * 이 단서가 없는 부분 트리는 [CallFastRead] 가 [CallIntake] 로 넘기지 않는다 —
+     * 3단 분할 `배차` 탭 표 행의 조각이 `떴던 콜` 로 덮이지 않게.
+     *
+     * - 한 줄 안에 구간이 이어진 경우 (`정자동 → 역삼역`, `정자동 ~ 역삼역`, `정자동 - 역삼역`)
+     * - `출발`·`도착` 이름표가 줄 하나로 있거나 `출발: 정자동` 처럼 붙어 있는 경우
+     * - 대기 콜의 단추 글자(`수락`·`받기`·`콜받기`·`거절` …)가 한 줄 그대로 있는 경우
+     */
+    fun hasStandaloneCallCue(texts: List<String>): Boolean {
+        for (raw in texts) {
+            if (routeInLine(raw) != null) return true
+            val text = clean(raw)
+            if (text.isEmpty()) continue
+            if (text in ALL_LABELS || text in ACCEPT_WORDS || text in WAITING_BUTTON_WORDS) return true
+            val inline = LABEL_INLINE.find(raw) ?: continue
+            if (clean(inline.groupValues[1]) in ALL_LABELS) return true
+        }
+        return false
+    }
+
     /** 배차 뒤 화면에만 나오는 글자 — 띄어쓰기를 뺀 줄과 견준다 (v1.1.21) */
     private val EXPLICIT_DISPATCH_MARKS = listOf(
         "취소요청", "운행중", "배차완료", "접수내역확인", "고객에게전화", "완료보고"
