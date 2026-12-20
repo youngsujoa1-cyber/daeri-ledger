@@ -284,19 +284,22 @@ class AutoRideBuilderTest {
     }
 
     @Test
-    fun `v1_0_65 - 티맵·핸들 현금은 기존 규칙 그대로 역산한다`() {
-        // 이번 변경은 카카오T 현금에만 적용한다 — 티맵·핸들의 기존 계산은 건드리지 않는다
+    fun `v1_1_33 - 티맵 현금은 역산하지 않고 핸들 현금은 기존 규칙 그대로 역산한다`() {
+        // v1.1.33 — 2026-12-21 사용자 제보: 티맵 대리 현금 `고객에게 받을 현금 29,000원` 이
+        //  29,000 ÷ 0.8 = 36,250원으로 저장되던 것을 고쳤다. 핸들은 기존 ÷0.8 역산 그대로다
         val tmap = AutoRideBuilder.build(
             terms = terms("tmap"),
-            amount = 24_000,
+            amount = 29_000,
             capturedAt = late,
             fromPlace = "정자동",
             viaPlace = "",
-            toPlace = "대장동",
+            toPlace = "이매동",
             cutoffHour = 12,
             payment = PaymentType.CASH
         )
-        assertEquals(30_000, tmap.gross)
+        assertEquals(29_000, tmap.gross)
+        assertEquals(5_800, tmap.feeAmount)
+        assertEquals(23_200, tmap.net)
 
         val handle = AutoRideBuilder.build(
             terms = terms("handle"),

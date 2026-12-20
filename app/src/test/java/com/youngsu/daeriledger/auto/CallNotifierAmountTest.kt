@@ -31,7 +31,8 @@ class CallNotifierAmountTest {
         return context
     }
 
-    private fun tmapCall(amount: Int = 19_200, payment: PaymentType = PaymentType.CASH) = SeenCall(
+    // v1.1.33 — 티맵 현금 콜은 역산하지 않으므로, 19,200원처럼 실수령액을 찍는 티맵 콜은 후불(CARD)이다
+    private fun tmapCall(amount: Int = 19_200, payment: PaymentType = PaymentType.CARD) = SeenCall(
         id = 21L,
         capturedAt = 1_000L,
         programId = "tmap",
@@ -64,7 +65,8 @@ class CallNotifierAmountTest {
         val context = app()
         CallNotifier.notifyPending(
             context,
-            tmapCall(amount = 50_000).copy(programId = "kakao", programLabel = "카카오T 대리")
+            tmapCall(amount = 50_000, payment = PaymentType.CASH)
+                .copy(programId = "kakao", programLabel = "카카오T 대리")
         )
 
         val title = notifications(context)

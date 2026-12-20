@@ -113,7 +113,10 @@ class SeenCallsCardTest {
         val activity = activity()
         val tmapCall = SeenCall(
             id = 11L, capturedAt = 1_000L, programId = "tmap", programLabel = "티맵 대리",
-            fromPlace = "정자동", toPlace = "서현동", amount = 19_200, status = CallStatus.DROPPED
+            fromPlace = "정자동", toPlace = "서현동", amount = 19_200,
+            // v1.1.33 — 티맵 현금 콜은 역산하지 않으므로, 19,200원처럼 실수령액을 찍는 콜은 후불이다
+            payment = com.youngsu.daeriledger.data.PaymentType.CARD,
+            status = CallStatus.DROPPED
         )
         val settings = com.youngsu.daeriledger.settings.AppSettings.get(activity)
         val b = bind(activity, tmapCall, mutableListOf(), mutableListOf()) { settings.shownCallAmount(it) }

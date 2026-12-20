@@ -37,6 +37,7 @@ enum class PaymentType(val id: String, val label: String, val short: String) {
  * 카카오T·티맵은 건당 보험료 0원이고 매출의 3.3% 세금만 빠지고, 개인콜은 건당 보험료도 세금도 붙지 않는다.
  * cashShownAsGross = true 는 **현금 콜에서는** 화면 금액이 수수료를 떼기 전 총 요금이라는 뜻이다(v1.0.65).
  * 카카오T 는 후불(자동결제·카드)일 때만 수수료를 뗀 금액이 보이고, 현금 콜은 손님에게 받는 50,000원이 그대로 총 요금이다.
+ * 티맵도 현금 콜은 운행 화면의 `고객에게 받을 현금 29,000원` 이 손님에게 받는 총 요금이다(v1.1.33).
  * 그래서 현금 콜은 ÷(1−수수료율) 역산을 하지 않고 화면 금액을 총매출로 잡는다.
  */
 data class PlatformDef(
@@ -61,7 +62,11 @@ object Platforms {
             "kakao", "카카오T", 20.0, true, 0xFFF9E000,
             chargesPerCallInsurance = false, cashShownAsGross = true
         ),
-        PlatformDef("tmap", "티맵", 20.0, true, 0xFF2E7DF6, chargesPerCallInsurance = false),
+        // 티맵 현금 콜(`고객에게 받을 현금 29,000원`)도 화면 금액이 손님에게 그대로 받는 총 요금이라 역산하지 않는다 (v1.1.33)
+        PlatformDef(
+            "tmap", "티맵", 20.0, true, 0xFF2E7DF6,
+            chargesPerCallInsurance = false, cashShownAsGross = true
+        ),
         PlatformDef("handle", "핸들", 20.0, true, 0xFF00C2A8),
         PlatformDef("roji", "로지", 20.0, false, 0xFFFF6B3D),
         PlatformDef("colmaner", "콜마너", 20.0, false, 0xFF9B6BFF),
@@ -104,8 +109,9 @@ object Platforms {
     fun chargesEmploymentTax(id: String?): Boolean = byId(id).chargesEmploymentTax
 
     /**
-     * 이 플랫폼이 **현금 콜일 때만** 화면 금액을 총 요금으로 보여 주는지 (v1.0.65).
-     * 카카오T 현금 콜의 50,000원은 손님에게 받는 총 요금이라 ÷0.8 역산을 하지 않는다.
+     * 이 플랫폼이 **현금 콜일 때만** 화면 금액을 총 요금으로 보여 주는지 (v1.0.65 · v1.1.33).
+     * 카카오T 현금 콜의 50,000원, 티맵 현금 콜의 `고객에게 받을 현금 29,000원` 은 손님에게 받는 총 요금이라
+     * ÷0.8 역산을 하지 않는다.
      */
     fun cashShownAsGross(id: String?): Boolean = byId(id).cashShownAsGross
 

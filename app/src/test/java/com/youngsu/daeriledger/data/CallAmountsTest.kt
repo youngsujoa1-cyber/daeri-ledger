@@ -39,8 +39,9 @@ class CallAmountsTest {
         CallAmounts.shown(call, feePercent, def(call.programId).defaultNetShown)
 
     @Test
-    fun `티맵 19,200원은 24,000원으로 보여 준다`() {
-        assertEquals(24_000, shown(call("tmap", 19_200)))
+    fun `티맵 19,200원은 후불이라 24,000원으로 보여 준다`() {
+        // `실수익 19,200P` 처럼 수수료를 뗀 금액을 보여 주는 티맵 콜은 후불이다
+        assertEquals(24_000, shown(call("tmap", 19_200, PaymentType.CARD)))
     }
 
     @Test
@@ -53,9 +54,10 @@ class CallAmountsTest {
     }
 
     @Test
-    fun `티맵은 현금 콜도 역산한다`() {
-        // 티맵·핸들은 결제 수단과 상관없이 기존 규칙(÷0.8) 그대로다 (v1.0.65)
-        assertEquals(24_000, shown(call("tmap", 19_200, PaymentType.CASH)))
+    fun `티맵은 현금 콜을 역산하지 않고 후불만 역산한다`() {
+        // v1.1.33 — 티맵 현금 콜의 `고객에게 받을 현금 29,000원` 은 손님에게 그대로 받는 총 요금이다
+        assertEquals(29_000, shown(call("tmap", 29_000, PaymentType.CASH)))
+        // 티맵 후불과 핸들은 결제 수단과 상관없이 기존 규칙(÷0.8) 그대로다 (v1.0.65)
         assertEquals(30_000, shown(call("tmap", 24_000, PaymentType.CARD)))
         assertEquals(24_000, shown(call("handle", 19_200, PaymentType.CASH)))
     }
@@ -69,19 +71,19 @@ class CallAmountsTest {
 
     @Test
     fun `금액 0원 콜과 수수료율 0퍼센트는 그대로 둔다`() {
-        assertEquals(0, shown(call("tmap", 0)))
-        assertEquals(19_200, shown(call("tmap", 19_200), feePercent = 0.0))
+        assertEquals(0, shown(call("tmap", 0, PaymentType.CARD)))
+        assertEquals(19_200, shown(call("tmap", 19_200, PaymentType.CARD), feePercent = 0.0))
     }
 
     @Test
     fun `설정에서 수수료율을 바꾸면 보이는 금액도 그 율로 역산한다`() {
         // 설정 → 플랫폼 수수료에서 티맵을 30%로 바꾼 기기
-        assertEquals(27_429, shown(call("tmap", 19_200), feePercent = 30.0))
+        assertEquals(27_429, shown(call("tmap", 19_200, PaymentType.CARD), feePercent = 30.0))
     }
 
     @Test
     fun `설정에서 차감 후 금액 표시를 끄면 역산하지 않는다`() {
-        val tmap = call("tmap", 19_200)
+        val tmap = call("tmap", 19_200, PaymentType.CARD)
         assertEquals(19_200, CallAmounts.shown(tmap, feePercent = 20.0, netShown = false))
     }
 
@@ -93,7 +95,7 @@ class CallAmountsTest {
      */
     @Test
     fun `카드에 보이는 금액과 장부에 들어가는 총매출이 같다`() {
-        val tmapCall = call("tmap", 19_200)
+        val tmapCall = call("tmap", 19_200, PaymentType.CARD)
         val shown = shown(tmapCall)
         val ride = AutoRideBuilder.build(
             terms = AutoRideBuilder.Terms(
@@ -140,5 +142,32 @@ class CallAmountsTest {
         )
         assertEquals(shown(cash), ride.gross)
         assertEquals(50_000, ride.gross)
+    }
+
+    @Test
+    fun `티맵 현금 콜은 보이는 금액도 장부 총매출도 29,000원 그대로다`() {
+        // 사용자 2026-12-21 제보 — 00:38 정자동 → 이매동, `고객에게 받을 현금 29,000원`
+        val cash = call("tmap", 29_000, PaymentType.CASH)
+        val ride = AutoRideBuilder.build(
+            terms = AutoRideBuilder.Terms(
+                programId = cash.programId,
+                feePercent = 20.0,
+                tipFeePercent = 20.0,
+                insurancePerCall = 0,
+                employmentPercent = 0.0,
+                netShown = def("tmap").defaultNetShown
+            ),
+            amount = cash.amount,
+            capturedAt = cash.capturedAt,
+            fromPlace = cash.fromPlace,
+            viaPlace = cash.viaPlace,
+            toPlace = cash.toPlace,
+            cutoffHour = 12,
+            payment = cash.payment
+        )
+        assertEquals(shown(cash), ride.gross)
+        assertEquals(29_000, ride.gross)
+        assertEquals(5_800, ride.feeAmount)
+        assertEquals(23_200, ride.net)
     }
 }

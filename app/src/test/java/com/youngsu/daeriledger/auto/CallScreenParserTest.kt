@@ -3985,4 +3985,59 @@ class CallScreenParserTest {
         // 파서도 그 판정을 카드에 실어 준다
         assertTrue(CallScreenParser.parseAll(accepted).first().dispatchMarked)
     }
+
+    // ============================================================ v1.1.33
+    // 사용자 2026-12-21 제보 — 티맵 대리 현금콜 `고객에게 받을 현금 29,000원` + `실수익 23,200P`
+    //  · 화면 금액이 이미 손님에게 받는 총 요금인데 29,000 ÷ 0.8 = 36,250 으로 역산됐다.
+    //  · 사용자: `"티맵대리 현금콜은 이렇게나오거든 29000원 이건역산안해도돼"` · `"카카오현금콜도 이런식이야"`
+
+    /** 실기기 티맵 대리 운행중 화면 (00:38 정자동 → 이매동 캡처) */
+    private fun tmapCashScreen() = listOf(
+        "고객센터", "운행중", "신고하기",
+        "성남시 분당구 정자동 95-1", "몽스베이커리 정자역점",
+        "성남시 분당구 이매동 132", "아름마을태영아파트",
+        "티맵으로 길안내",
+        "고객에게 받을 현금 29,000원", "실수익 23,200P", "운행완료"
+    )
+
+    @Test
+    fun `v1_1_33 - 티맵 현금 화면은 29,000원 현금 콜로 읽는다`() {
+        val calls = CallScreenParser.parseAll(tmapCashScreen())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}/${it.payment}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertTrue("출발지는 정자동이어야 해요: $dump", call.fromPlace.contains("정자동"))
+        assertTrue("도착지는 이매동이어야 해요: $dump", call.toPlace.contains("이매동"))
+        assertEquals("실수익 23,200 이 아니라 고객에게 받을 현금 29,000원이 요금이에요: $dump", 29_000, call.amount)
+        assertEquals("현금 표시는 현금이에요: $dump", PaymentType.CASH, call.payment)
+        assertTrue("운행 중 화면은 잡은 콜이에요: $dump", call.status.isDriven)
+    }
+
+    @Test
+    fun `v1_1_33 - 카카오T 현금 화면도 29,000원 현금 콜로 읽는다`() {
+        // `고객에게 받을 현금 29,000원` / `실수익 23,200P` 가 함께 찍히는 카카오 현금콜 화면
+        val screen = listOf(
+            "카카오T 대리",
+            "성남시 분당구 정자동 95-1", "몽스베이커리 정자역점",
+            "성남시 분당구 이매동 132", "아름마을태영아파트",
+            "고객에게 받을 현금 29,000원", "실수익 23,200P",
+            "고객과 통화", "고객과 메시지", "밀어서 고객에게 도착알림"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}/${it.payment}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("고객에게 받을 현금 29,000원이 요금이어야 해요: $dump", 29_000, call.amount)
+        assertEquals("현금 표시는 현금이에요: $dump", PaymentType.CASH, call.payment)
+    }
+
+    @Test
+    fun `v1_1_33 - 현금 금액과 실수익 P 가 함께 있어도 현금이고 금액은 현금 쪽이다`() {
+        val lines = listOf("고객에게 받을 현금 29,000원", "실수익 23,200P")
+        assertEquals(PaymentType.CASH, CallScreenParser.detectPayment(lines))
+        assertEquals(29_000, CallScreenParser.detectAmount(lines))
+        // 실수익 P 만 있는 티맵 후불 화면은 지금처럼 후불이다
+        assertEquals(PaymentType.CARD, CallScreenParser.detectPayment(listOf("실수익 24,000P")))
+        assertEquals(24_000, CallScreenParser.detectAmount(listOf("실수익 24,000P")))
+    }
 }

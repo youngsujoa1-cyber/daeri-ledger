@@ -435,9 +435,11 @@ class CallIntakeTest {
         val outcome = readAsApp(
             pkg = "com.skt.tmap.driver",
             label = "TMAP 대리 기사님",
-            screen = listOf("TMAP 대리 기사님", "출발지: 수내역 2번 출구", "도착지: 판교역", "요금 45,000", "운행 중")
+            // v1.1.33 — 티맵 현금 콜은 역산하지 않으므로, 역산을 확인하는 이 후불 화면에는 `후불` 표시를 둔다
+            screen = listOf("TMAP 대리 기사님", "출발지: 수내역 2번 출구", "도착지: 판교역", "요금 45,000", "후불", "운행 중")
         )
         assertEquals("tmap", outcome.call.programId)
+        assertEquals(PaymentType.CARD, outcome.call.payment)
         assertEquals("수내역 2번 출구", outcome.call.fromPlace)
         assertEquals("판교역", outcome.call.toPlace)
         assertEquals(45_000, outcome.call.amount)
@@ -2471,5 +2473,85 @@ class CallIntakeTest {
         assertFalse("같은 콜인데 새 줄이 생겼어요", again.storedNew)
         assertNull("같은 콜이 장부에 두 번 들어갔어요", again.ride)
         assertEquals("같은 콜이 장부에 두 번 들어갔어요", 2, repo.counts().first)
+    }
+
+    // ============================================================ v1.1.33
+    // 사용자 2026-12-21 제보 — 티맵·카카오 현금콜 `고객에게 받을 현금 29,000원` 이 29,000 ÷ 0.8 = 36,250 으로
+    // 장부에 들어갔고, 실수익은 27,804원(보험&세금 3.3%)으로 찍혔다. 사용자: `"카카오현금콜도 이런식이야"`
+
+    @Test
+    fun `v1_1_33 - 티맵 현금 29,000원은 역산하지 않고 그대로 29,000원이다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            tmap,
+            listOf(
+                "고객센터", "운행중", "신고하기",
+                "성남시 분당구 정자동 95-1", "몽스베이커리 정자역점",
+                "성남시 분당구 이매동 132", "아름마을태영아파트",
+                "티맵으로 길안내",
+                "고객에게 받을 현금 29,000원", "실수익 23,200P", "운행완료"
+            ),
+            now = 53_000_000L,
+            appLabel = "TMAP 대리 기사님"
+        )!!
+        assertEquals("tmap", outcome.call.programId)
+        assertEquals("현금 표시는 현금이에요", PaymentType.CASH, outcome.call.payment)
+        assertEquals(29_000, outcome.call.amount)
+        assertTrue("출발지는 정자동이어야 해요: ${outcome.call.fromPlace}", outcome.call.fromPlace.contains("정자동"))
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals("현금은 역산하지 않고 29,000원 그대로예요", 29_000, ride.gross)
+        assertEquals("수수료 20% = 5,800원", 5_800, ride.feeAmount)
+        assertEquals("실수익 23,200 = 29,000 − 5,800", 23_200, ride.net)
+        assertEquals("이매동", ride.toPlace)
+    }
+
+    @Test
+    fun `v1_1_33 - 카카오T 현금 화면도 실수익 P 가 찍혀도 29,000원 그대로다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            kakao,
+            listOf(
+                "카카오T 대리",
+                "성남시 분당구 정자동 95-1", "몽스베이커리 정자역점",
+                "성남시 분당구 이매동 132", "아름마을태영아파트",
+                "고객에게 받을 현금 29,000원", "실수익 23,200P",
+                "고객과 통화", "고객과 메시지", "밀어서 고객에게 도착알림"
+            ),
+            now = 54_000_000L,
+            appLabel = "카카오T 대리"
+        )!!
+        assertEquals("현금 표시는 현금이에요", PaymentType.CASH, outcome.call.payment)
+        assertEquals(29_000, outcome.call.amount)
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals("현금은 역산하지 않고 29,000원 그대로예요", 29_000, ride.gross)
+        assertEquals(5_800, ride.feeAmount)
+        assertEquals(23_200, ride.net)
+    }
+
+    @Test
+    fun `v1_1_33 - 티맵 후불 실수익 24,000P 는 지금처럼 30,000원으로 역산한다`() {
+        val outcome = readAsApp(
+            pkg = tmap,
+            label = "TMAP 대리 기사님",
+            screen = listOf("TMAP 대리 기사님", "출발", "수내역", "도착", "판교역", "실수익 24,000P", "운행 중")
+        )
+        assertEquals(PaymentType.CARD, outcome.call.payment)
+        assertEquals(24_000, outcome.call.amount)
+        val ride = outcome.ride!!
+        assertEquals("후불은 지금처럼 ÷0.8 역산해요", 30_000, ride.gross)
+        assertEquals(6_000, ride.feeAmount)
+        assertEquals(24_000, ride.net)
+    }
+
+    @Test
+    fun `v1_1_33 - 카카오T 후불 50,000P 는 지금처럼 역산한다`() {
+        val outcome = readAsApp(
+            pkg = kakao,
+            label = "카카오T 대리",
+            screen = listOf("카카오T 대리", "출발", "정자동", "도착", "역삼역", "카드 | 확정", "50,000 P", "배차완료")
+        )
+        assertEquals(PaymentType.CARD, outcome.call.payment)
+        assertEquals(50_000, outcome.call.amount)
+        assertEquals("후불은 지금처럼 ÷0.8 역산해요", 62_500, outcome.ride!!.gross)
     }
 }

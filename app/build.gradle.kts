@@ -150,8 +150,12 @@ android {
         //  · 화면 내용 갱신 60ms마다 전체 창 스캔 + 그 전에 event.source 부분 트리 빠른 읽기
         //    (부분 트리로는 배차·운행 완료를 확정하지 않아 3단 분할 배차 탭을 보호 — CallFastRead)
         //  · 알림·토스트(TypeNotificationStateChanged) 글자로 오는 콜도 읽되 같은 글자 2초 반복은 차단
-        versionCode = 73
-        versionName = "1.1.32"
+        // 대리장부 v1.1.33 — 티맵·카카오T 현금콜 20% 역산 버그 (2026-12-21 제보 `"티맵대리 현금콜은 이렇게나오거든 29000원 이건역산안해도돼"`,
+        //  `"카카오현금콜도 이런식이야"`)
+        //  · `고객에게 받을 현금 29,000원` + `실수익 23,200P` 화면이 29,000 ÷ 0.8 = 36,250원으로 저장됨
+        //  · Platforms tmap 에 cashShownAsGross = true — 현금 콜은 화면 금액을 총요금으로 본다 (후불은 기존 ÷0.8 유지)
+        versionCode = 74
+        versionName = "1.1.33"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

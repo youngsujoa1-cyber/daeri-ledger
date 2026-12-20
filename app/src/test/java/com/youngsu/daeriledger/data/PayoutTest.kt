@@ -24,12 +24,36 @@ class PayoutTest {
     }
 
     @Test
-    fun `v1_0_65 - 티맵·핸들은 현금이어도 기존 규칙 그대로 역산한다`() {
-        assertTrue(Payout.netShownFor("tmap", true, PaymentType.CASH))
+    fun `v1_1_33 - 티맵 현금은 역산하지 않고 후불만 역산한다`() {
+        // 사용자 2026-12-21 제보: 00:38 정자동 → 이매동 티맵 대리 현금 `고객에게 받을 현금 29,000원`
+        //  — 29,000 ÷ 0.8 = 36,250 으로 잘못 역산되던 버그의 회귀 시험
+        assertFalse(Payout.netShownFor("tmap", true, PaymentType.CASH))
+        assertTrue(Payout.netShownFor("tmap", true, PaymentType.CARD))
+        assertTrue(Payout.netShownFor("tmap", true, PaymentType.UNPAID))
+        // 핸들은 결제 수단과 상관없이 기존 규칙 그대로 ÷0.8 역산한다
         assertTrue(Payout.netShownFor("handle", true, PaymentType.CASH))
         // 총매출 플랫폼(로지·콜마너·아이콘·개인콜)은 결제 수단과 상관없이 역산하지 않는다
         assertFalse(Payout.netShownFor("roji", false, PaymentType.CARD))
         assertFalse(Payout.netShownFor("personal", false, PaymentType.CARD))
+    }
+
+    @Test
+    fun `v1_1_33 - 티맵 현금 29,000원은 총매출 29,000원이고 수수료 5,800원 순수익 23,200원이다`() {
+        // 실제 운행 화면: `고객에게 받을 현금 29,000원` / `실수익 23,200P`
+        val cash = Payout.calculate(
+            input = 29_000,
+            tip = 0,
+            feePercent = 20.0,
+            tipFeePercent = 20.0,
+            insurancePerCall = 0,
+            employmentInsurancePercent = 0.0,
+            netShown = Payout.netShownFor("tmap", true, PaymentType.CASH)
+        )
+        assertEquals(29_000, cash.gross)
+        assertEquals(5_800, cash.fee)
+        assertEquals(23_200, cash.net)
+        // 역산하던 예전 값(36,250원)이 되지 않는다
+        assertTrue(cash.gross != Payout.grossFromNet(29_000, 20.0))
     }
 
     @Test
