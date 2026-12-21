@@ -99,6 +99,21 @@ import com.youngsu.daeriledger.location.LastKnownGps
  *    `하남시 문정동` 을 물었고, 없는 조합이라 기기 Geocoder 가 돌려준 **하남시의 아무 자리**를 그대로 썼다
  *    → 시·군을 붙여 찾은 후보는 역변환 주소로 그 동·읍·면이 맞는지 확인한다 ([verifiedByName]).
  *
+ * ## 12/21 실기기 제보 — `내정로107번길` 출발지가 충남 아산으로 (v1.1.34)
+ * 사용자 제보(2026-12-21 23:57, `"내가 분당 정자동에서 장호원갔다가 장호원안에서 여기 아산을 왔는데
+ * 이렇게 되어 있네"`, `attachments/2026-12-21/54385`): 12월 21일 동선 지도에서 ① `내정로107번길`
+ * (성남시 분당구 정자동 = 첫 콜 출발지)이 **충남 아산 쪽**에 찍혀 ① → 경유지 `정자동` → `장호원` 으로
+ * 선이 크게 꺾였고 운행 거리가 178.4km 로 부풀었다. ② `이천사동 → 설화고등학교`(아산) 는 제대로 찍혔다.
+ *  - **원인 1 — 첫 콜 기준점이 ‘지금 기기 위치’**: 리포트를 볼 때(23:57) 기기의 마지막 위치는 이미 도착지인
+ *    아산이었다. [anchor] 가 장부에 남은 그날 GPS 보다 기기 위치를 우선해, 첫 콜 출발지를 아산 기준으로 찾았다.
+ *  - **원인 2 — 도로명 지명은 주소로도 못 거른다**: `내정로107번길` 에는 동 이름이 없어 [addressVerdict]
+ *    가 판단을 미룬다(null). 그래서 시·군을 붙여 물은 `아산시 내정로107번길`(없는 도로)에 대해 기기
+ *    Geocoder 가 돌려준 **아산 어딘가**를 [verifiedByName] 이 통과시켰고, 기준점(아산)에 가깝다는
+ *    [isCloserToAnchors] 판정으로 진짜 후보(분당 정자동)를 밀어냈다.
+ *    이제 도로명 지명(`내정로107번길`·`수레실길` — [PlacePick.isRoadName])은 역변환 주소에 **그 도로
+ *    이름이 그대로 있을 때만** 시·군 보완·재시도 결과를 받아들인다.
+ *  - 경유지 `정자동` 은 내장 콜밭에서 분당으로 제대로 찾아졌다 — 꺾인 꼭짓점은 그 경유지다.
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -197,7 +212,10 @@ class ReportPlaceResolver(
     /** 지금까지 찾은 좌표들 — 다음 지명의 기준점(중심)이 된다 */
     private val resolved = ArrayList<PlacePick.Candidate>()
 
-    /** 지명을 모두 못 찾았을 때만 쓰는 마지막 기준점 — 기기 위치, 없으면 첫 콜의 저장 GPS */
+    /**
+     * 첫 콜의 기준점 — [prime] 이 그날 기록의 **가장 이른 실제 GPS** 로 바꿔 준다 (v1.1.34).
+     * GPS 가 하나도 없는 날은 기기의 마지막 위치([deviceFix])를 쓴다.
+     */
     private var anchor: GeoPoint? = deviceFix
 
     /** 이름 → 좌표 (캐시 우선) */
@@ -239,13 +257,11 @@ class ReportPlaceResolver(
      */
     fun prime(rides: List<Ride>, cutoffHour: Int = 12) {
         val ordered = rides.sortedBy { DayReportCalc.shiftMinutes(it.timeMillis, cutoffHour) }
-        if (anchor == null) {
-            // v1.1.17 — 지명과 어울리지 않는 저장 GPS(도착지가 출발지에 찍힌 것)는 기준점으로도 쓰지 않는다
-            val first = ordered.firstOrNull()
-            anchor = first?.let {
-                validGpsOf(it, DayReportCalc.Slot.FROM) ?: validGpsOf(it, DayReportCalc.Slot.TO)
-            }
-        }
+        // v1.1.34 — 첫 콜 기준점은 **그날 기록의 가장 이른 실제 GPS** 부터 본다.
+        //  기기의 마지막 위치는 '리포트를 보고 있는 지금' 어디인지라, 하루를 다 돌고 도착지(아산)에 있을 때 보면
+        //  첫 콜 출발지(`내정로107번길`, 분당 정자동)가 아산 기준으로 찾아진다 (2026-12-21 제보).
+        //  v1.1.17 — 지명과 어울리지 않는 저장 GPS(도착지가 출발지에 찍힌 것)는 기준점으로도 쓰지 않는다
+        firstValidDayGps(ordered)?.let { anchor = it }
         var here: GeoPoint? = anchor
         // 저장된 GPS 가 지명과 어울리면 지오코딩을 아예 건너뛴다 (v1.1.1) — 이름에는 그 좌표를 기억해 둔다
         fun gpsOf(ride: Ride, slot: DayReportCalc.Slot): GeoPoint? = validGpsOf(ride, slot)
@@ -304,6 +320,20 @@ class ReportPlaceResolver(
         }
         // 다 풀고 나서 — 같은 이름이 두 군데로 그려지지 않게 GPS 좌표로 한 번 맞춘다 (v1.1.11)
         pinGpsNames()
+    }
+
+    /**
+     * 그날 기록에 저장된 실제 GPS 중 **가장 이른 것** — 콜 순서대로 출발지 → 도착지 (v1.1.34).
+     *
+     * 첫 콜 출발지의 기준점(‘내가 그때 있던 자리’)은 지금 기기 위치가 아니라 이 좌표다.
+     * 기기 위치는 하루가 끝난 뒤의 자리(도착지)라, 멀리 간 날에는 첫 콜을 엉뚱한 동네로 끌어간다.
+     */
+    private fun firstValidDayGps(ordered: List<Ride>): GeoPoint? {
+        ordered.forEach { ride ->
+            validGpsOf(ride, DayReportCalc.Slot.FROM)?.let { return it }
+            validGpsOf(ride, DayReportCalc.Slot.TO)?.let { return it }
+        }
+        return null
     }
 
     /** 이름별로 그날 실제 GPS 를 모아 둔다 (v1.1.11) */
@@ -732,12 +762,24 @@ class ReportPlaceResolver(
      * `하남시 문정동` 을 물었고, 없는 조합이라 기기 Geocoder 가 그 시의 아무 자리(하남시 덕풍동)를
      * 돌려줬는데, 예전에는 그 결과를 그대로 썼다. 주소에 그 동·읍·면이 없으면 버린다 — 주소를
      * 못 읽으면(오프라인) 예전처럼 그대로 믿는다.
+     *
+     * v1.1.34 — **도로명 지명**([PlacePick.isRoadName], `내정로107번길`·`수레실길`)은 동 이름이 없어서
+     * [addressVerdict] 가 `null`(판단 미룸)을 돌려준다. 그런데 시·군을 붙여 물은 `아산시 내정로107번길`
+     * 처럼 **없는 도로**라도 기기 Geocoder 는 그 시의 아무 자리를 fuzzy 로 돌려주므로, 그 주소에
+     * **그 도로 이름이 그대로 있어야만** 받는다 (2026-12-21 ① `내정로107번길` → 아산 제보).
      */
     private fun verifiedByName(name: String, candidates: List<PlacePick.Candidate>): List<PlacePick.Candidate> {
         if (candidates.isEmpty()) return candidates
+        val roadName = PlacePick.isRoadName(name)
+        val tightName = PlacePick.squeeze(name)
         return candidates.filter { c ->
             val area = addressOf(GeoPoint(c.lat, c.lng)) ?: return@filter true
-            addressVerdict(area, listOf(name)) != false
+            val verdict = addressVerdict(area, listOf(name))
+            if (verdict == false) return@filter false
+            if (roadName && verdict == null && !PlacePick.squeeze(area).contains(tightName)) {
+                return@filter false
+            }
+            true
         }
     }
 

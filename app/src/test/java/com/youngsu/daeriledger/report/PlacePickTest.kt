@@ -288,4 +288,20 @@ class PlacePickTest {
         )
         assertEquals("힌트가 없을 때는 기존 규칙 그대로 — 12km 밖 부천 대장동", 부천대장동, picked)
     }
+
+    // v1.1.34 — `내정로107번길`(성남 분당 정자동) 이 충남 아산으로 찍힌 제보. 도로명은 동 이름이 없어
+    // 주소에 그 도로 이름이 있는지로만 가릴 수 있다.
+
+    @Test
+    fun `도로명 지명을 가른다 - 내정로107번길은 도로명이고 정자동은 아니다`() {
+        assertTrue(PlacePick.isRoadName("내정로107번길"))
+        assertTrue(PlacePick.isRoadName("수레실길"))
+        assertTrue(PlacePick.isRoadName("중부대로"))
+        assertEquals(true, PlacePick.isRoadName("내정로107번길 "))
+        assertTrue(!PlacePick.isRoadName("정자동"))
+        assertTrue(!PlacePick.isRoadName("설화고등학교"))
+        assertTrue(!PlacePick.isRoadName(""))
+        assertTrue(!PlacePick.isRoadName(null))
+        assertTrue(!PlacePick.isRoadName("로"))
+    }
 }

@@ -279,6 +279,20 @@ object PlacePick {
     /** 두 이름이 같은 동네인지 견줄 때 쓰는 글자 — 공백 제거 */
     fun squeeze(text: String?): String = text?.replace(" ", "")?.trim().orEmpty()
 
+    /**
+     * **도로명 지명**인지 — `내정로107번길` · `수레실길` · `중부대로` (v1.1.34).
+     *
+     * 도로명주소에는 이 이름이 **그대로** 나오므로, 역변환 주소에 없으면 다른 자리다. 동·읍·면 이름이
+     * 없는 지명이라 동으로 견주는 규칙(`PlaceNormalizer.dongOf`)으로는 가릴 수 없다 — 실기기 제보
+     * (2026-12-21 동선 지도 ① `내정로107번길` 이 충남 아산): 시·군을 붙여 물은 `아산시 내정로107번길`
+     * 이 없는 도로라 기기 Geocoder 가 아산 어딘가를 돌려줬는데, 동이 없다는 이유로 그대로 받아들였다.
+     */
+    fun isRoadName(name: String?): Boolean {
+        val text = squeeze(name)
+        if (text.length < 2) return false
+        return text.endsWith("길") || text.endsWith("로")
+    }
+
     /** `용인시` + `남사` → `용인시 남사` (이미 들어 있으면 그대로) */
     fun qualified(region: String?, name: String): String? {
         val r = squeeze(region)

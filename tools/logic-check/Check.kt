@@ -1731,6 +1731,13 @@ fun main() {
         null
     )
     expect("지명: 접미사 생략 변형", pp.nameVariants("원시"), listOf("원시", "원시동", "원시읍", "원시면"))
+    // v1.1.34 — 도로명 지명은 동 이름이 없어 주소에 그 도로 이름이 있는지로 견준다 (내정로107번길 → 아산 오인)
+    expect("지명: 도로명 내정로107번길", pp.isRoadName("내정로107번길"), true)
+    expect("지명: 도로명 수레실길", pp.isRoadName("경기 광주시 수레실길"), true)
+    expect("지명: 도로명 끝 로", pp.isRoadName("중부대로"), true)
+    expect("지명: 동 이름은 도로명이 아니다", pp.isRoadName("정자동"), false)
+    expect("지명: 학교는 도로명이 아니다", pp.isRoadName("설화고등학교"), false)
+    expect("지명: 한 글자는 도로명이 아니다", pp.isRoadName("로"), false)
     // v1.1.5 — 붙여 쓴 `시·군 + 읍·면·동` (사용자 제보: 여주가남 → 여주 가남읍)
     expect("지명: 여주가남 나누기", pp.regionSplits("여주가남"), listOf(com.youngsu.daeriledger.report.PlacePick.RegionSplit("여주", "가남")))
     expect(
