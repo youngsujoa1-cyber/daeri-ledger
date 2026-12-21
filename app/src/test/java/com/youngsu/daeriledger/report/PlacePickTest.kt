@@ -304,4 +304,24 @@ class PlacePickTest {
         assertTrue(!PlacePick.isRoadName(null))
         assertTrue(!PlacePick.isRoadName("로"))
     }
+
+    // v1.1.35 — 도로명 지명의 도로 이름 토막을 뽑아 역변환 주소와 견준다 (12/22 `내정로107번길` 이천 오인)
+
+    @Test
+    fun `도로명 토막은 도로 이름만 뽑고 주소에 그 도로가 있는지 견준다`() {
+        assertEquals("내정로107번길", PlacePick.roadToken("내정로107번길"))
+        assertEquals("내정로107번길", PlacePick.roadToken("경기 성남시 분당구 내정로107번길"))
+        assertEquals("내정로107번길", PlacePick.roadToken("내정로107번길(정자동)"))
+        assertEquals("수레실길", PlacePick.roadToken("경기 광주시 수레실길"))
+        assertEquals("중부대로", PlacePick.roadToken("중부대로"))
+        // 도로명주소 역변환 결과에 그 도로 이름이 있으면 그 자리다
+        assertTrue(PlacePick.roadInAddress("내정로107번길", "경기도 성남시 분당구 내정로107번길 5 (정자동)"))
+        assertTrue(PlacePick.roadInAddress("경기 성남시 분당구 내정로107번길", "경기도 성남시 분당구 내정로107번길 5"))
+        assertTrue(PlacePick.roadInAddress("수레실길", "경기도 광주시 수레실길 12"))
+        // 주소를 읽었는데 그 도로 이름이 없다 — 다른 시의 fuzzy 다 (이천시 중리동에 내정로107번길은 없다)
+        assertTrue(!PlacePick.roadInAddress("내정로107번길", "경기도 이천시 중리동 100"))
+        assertTrue(!PlacePick.roadInAddress("내정로107번길", "충청남도 아산시 권곡동 123-4"))
+        assertTrue(!PlacePick.roadInAddress("내정로107번길", ""))
+        assertTrue(!PlacePick.roadInAddress("내정로107번길", null))
+    }
 }

@@ -186,16 +186,28 @@ object SpotLocator {
     }
 
     /**
-     * 좌표의 **시·군 이름** (`용인시`) — 권역을 벗어난 지명을 `용인시 남사` 처럼 다시 찾을 때 쓴다 (v1.1.1).
-     * 실패하면 null (그때는 접미사 재검색만 한다).
+     * 좌표의 **시·군(·구) 이름** (`용인시` · `성남시 분당구`) — 권역을 벗어난 지명을 `용인시 남사` 처럼
+     * 다시 찾을 때 쓴다 (v1.1.1). 과벙하면 null.
+     *
+     * v1.1.35 — 예전에는 subAdminArea(구)만 있으면 구만 돌려줘 `분당구 내정로107번길` 처럼 물었다.
+     *  시·군과 구를 함께(`성남시 분당구`) 돌려 도로명 재질의가 실제 주소와 맞게 한다.
      */
     fun geocodeRegion(context: Context, lat: Double, lng: Double): String? {
         if (!Geocoder.isPresent()) return null
         val geocoder = runCatching { Geocoder(context, Locale.KOREA) }.getOrNull() ?: return null
         val found = runCatching { geocoder.getFromLocation(lat, lng, 1) }.getOrNull()
         val address = found?.firstOrNull() ?: return null
-        return listOfNotNull(address.subAdminArea, address.locality, address.adminArea)
-            .map { it.trim() }
-            .firstOrNull { it.isNotEmpty() }
+        val sub = address.subAdminArea?.trim().orEmpty()
+        val loc = address.locality?.trim().orEmpty()
+        val admin = address.adminArea?.trim().orEmpty()
+        val parts = ArrayList<String>(2)
+        when {
+            loc.isNotEmpty() && loc != admin -> parts.add(loc)
+            admin.isNotEmpty() -> parts.add(admin)
+        }
+        if (sub.isNotEmpty() && parts.none { it.contains(sub) }) parts.add(sub)
+        if (parts.isNotEmpty()) return parts.joinToString(" ")
+        // 시·군·구 칸이 비어 있으면 예전처럼 아무 행정 이름이나 있는 것부터
+        return listOf(sub, loc, admin).firstOrNull { it.isNotEmpty() }
     }
 }

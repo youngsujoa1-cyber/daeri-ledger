@@ -934,4 +934,271 @@ class ReportPlaceResolverTest {
         val toDevice = PlacePick.distanceKm(ref.lat, ref.lng, asanSeolhwa.lat, asanSeolhwa.lng)
         assertTrue("첫 콜 기준점은 그날 기록의 GPS(이천 사동) 근처여야 한다 — 기기 위치까지 ${toDevice}km", toDayGps < 5.0)
     }
+
+    // ============================================================ v1.1.35 — 12/22 `내정로107번길` 이천 오인
+    // 실기기 제보(2026-12-22 00:30, `attachments/2026-12-22/54391`):
+    // `"내정로는 분당 정자동인데, 백현동은 판교였고. 그런데 이렇게 돼 있네, 또."`
+    // 12/21 ① 은 `내정로107번길 → 백현동(판교) → 장호원` 콜이었고, 출발지 GPS 가 없어 v1.1.34 의
+    // firstValidDayGps 가 도착지(장호원)·다음 콜 GPS(이천사동) — 둘 다 이천 — 을 첫 기준점으로 잡았다.
+    // 그 기준점으로 `이천시 내정로107번길`(없는 도로)을 물어 나온 이천 fuzzy 가 ① 에 찍혔다.
+
+    /** 경기 성남시 분당구 백현동(판교) — ① 의 경유지 */
+    private val baekhyeon = GeoPoint(37.3890, 127.1110)
+
+    /** v1.1.35 reverse — 백현동 주소까지 돌려준다 */
+    private fun v1135Reverse(lat: Double, lng: Double): String? = when {
+        PlacePick.distanceKm(lat, lng, baekhyeon.lat, baekhyeon.lng) < 1.0 ->
+            "경기도 성남시 분당구 동판교로 21 (백현동)"
+        else -> roadReverse(lat, lng)
+    }
+
+    /** v1.1.35 regionOf — 분당(성남시 분당구) · 아산시 · 그 외 이천시 */
+    private fun v1135Region(lat: Double, lng: Double): String = when {
+        PlacePick.distanceKm(lat, lng, baekhyeon.lat, baekhyeon.lng) < 5.0 -> "성남시 분당구"
+        PlacePick.distanceKm(lat, lng, jeongjaRoad.lat, jeongjaRoad.lng) < 5.0 -> "성남시 분당구"
+        PlacePick.distanceKm(lat, lng, asanSeolhwa.lat, asanSeolhwa.lng) < 10.0 -> "아산시"
+        else -> "이천시"
+    }
+
+    @Test
+    fun `경유지 백현동을 먼저 찾아 - 내정로107번길이 이천이 아니라 분당 정자동으로 찍힌다`() {
+        // 12/21 ①: 내정로107번길 → 백현동(경유, 판교) → 장호원. 출발지 GPS 없음.
+        // ②: 이천사동(GPS) → 설화고등학교. 그날 이른 GPS 가 이천사동(이천)이고, 주소 확인도 못 읽는 상황.
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = asanSeolhwa,
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    // 경유지 백현동 — 판교 한 곳 (동판교로 21 일대)
+                    tight.contains("백현동") && tight.contains("이천") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("백현동") -> listOf(
+                        baekhyeon.lat to baekhyeon.lng,
+                        baekhyeon.lat + 0.002 to baekhyeon.lng - 0.001
+                    )
+                    // 내정로107번길 — 시·군을 붙인 이천 질의만 이천 fuzzy 를 돌려준다 (없는 도로)
+                    tight.contains("내정로") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("내정로") && tight.contains("성남시") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    tight.contains("내정로") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    tight.contains("장호원") -> listOf(janghowon.lat to janghowon.lng)
+                    tight.contains("이천사동") -> listOf(icheonSadong.lat to icheonSadong.lng)
+                    tight.contains("설화") -> listOf(asanSeolhwa.lat to asanSeolhwa.lng)
+                    else -> emptyList()
+                }
+            },
+            // v1.1.34 실기기에서 역변환 예산이 떨어졌던 상황 — 주소를 아예 못 읽어도 도로명 fuzzy 가 통과하면 안 된다
+            reverse = { _, _ -> null },
+            regionOf = { lat, lng -> v1135Region(lat, lng) }
+        )
+        val first = ride(41L, 0, from = "내정로107번길", to = "장호원", gross = 55_000).copy(viaPlace = "백현동")
+        val second = ride(42L, 90, from = "이천사동", to = "설화고등학교", gross = 60_000, fromGps = icheonSadong)
+        resolver.prime(listOf(first, second), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(first, second),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val row = report.rows[0]
+        val from = row.fromPoint
+        assertNotNull("① 내정로107번길 좌표를 못 찾았다", from)
+        assertEquals("분당 정자동 내정로107번길이어야 한다", jeongjaRoad.lat, from!!.lat, 0.01)
+        assertEquals(jeongjaRoad.lng, from.lng, 0.01)
+        val fromIcheon = PlacePick.distanceKm(from.lat, from.lng, icheonFuzzy.lat, icheonFuzzy.lng)
+        assertTrue("이천 fuzzy 자리가 찍히면 안 된다 (이천에서 ${fromIcheon}km)", fromIcheon > 20.0)
+        // 경유지 백현동 은 판교
+        val via = row.viaPoint
+        assertNotNull("경유지 백현동 좌표를 못 찾았다", via)
+        val viaFromPangyo = PlacePick.distanceKm(via!!.lat, via.lng, baekhyeon.lat, baekhyeon.lng)
+        assertTrue("경유지 백현동 은 판교여야 한다 (판교에서 ${viaFromPangyo}km)", viaFromPangyo < 2.0)
+        // 도착지 장호원 그대로
+        assertEquals(janghowon.lat, row.toPoint!!.lat, 0.01)
+        assertEquals(janghowon.lng, row.toPoint!!.lng, 0.01)
+        // 첫 콜 유료 구간은 정자동 → 백현동(판교) → 장호원 — 약 57km (이천을 돌던 80km 대가 아니다)
+        assertTrue("첫 콜 유료 거리가 분당→판교→장호원 이어야 한다 (${row.paidKm}km)", row.paidKm in 50.0..65.0)
+    }
+
+    @Test
+    fun `경유지 백현동 은 이천 기준점에서도 판교로 찍힌다`() {
+        // 출발지 GPS 가 있으면 경유지를 먼저 찾는 길을 안 탄다 — 기존 순서로 찾아도 백현동은 판교다
+        val jeongjaGps = GeoPoint(37.3665, 127.1085)
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = asanSeolhwa,
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight.contains("백현동") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("백현동") -> listOf(
+                        baekhyeon.lat to baekhyeon.lng,
+                        baekhyeon.lat + 0.002 to baekhyeon.lng
+                    )
+                    tight.contains("장호원") -> listOf(janghowon.lat to janghowon.lng)
+                    tight.contains("정자동") -> listOf(jeongjaGps.lat to jeongjaGps.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> v1135Reverse(lat, lng) },
+            regionOf = { lat, lng -> v1135Region(lat, lng) }
+        )
+        val one = ride(43L, 0, from = "정자동", to = "장호원", gross = 55_000, fromGps = jeongjaGps)
+            .copy(viaPlace = "백현동")
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(one),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val via = report.rows[0].viaPoint
+        assertNotNull("경유지 백현동 좌표를 못 찾았다", via)
+        val km = PlacePick.distanceKm(via!!.lat, via.lng, baekhyeon.lat, baekhyeon.lng)
+        assertTrue("백현동은 판교여야 한다 (판교에서 ${km}km)", km < 2.0)
+    }
+
+    @Test
+    fun `도로명 기본 후보도 주소로 확인한다 - 도로 이름 없는 이천 fuzzy 는 버리고 분당 도로를 쓴다`() {
+        // 경유지가 없는 콜 — 기본(전국) 조회가 이천 fuzzy 를 먼저 돌려줘도 기준점(이천)에 가깝다고 고르면 안 된다
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = asanSeolhwa,
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight.contains("내정로") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.endsWith("읍") -> emptyList()
+                    tight.contains("내정로") -> listOf(
+                        icheonFuzzy.lat to icheonFuzzy.lng,
+                        jeongjaRoad.lat to jeongjaRoad.lng
+                    )
+                    tight.contains("장호원") -> listOf(janghowon.lat to janghowon.lng)
+                    tight.contains("이천사동") -> listOf(icheonSadong.lat to icheonSadong.lng)
+                    tight.contains("설화") -> listOf(asanSeolhwa.lat to asanSeolhwa.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> v1135Reverse(lat, lng) },
+            regionOf = { lat, lng -> v1135Region(lat, lng) }
+        )
+        val first = ride(51L, 0, from = "내정로107번길", to = "장호원", gross = 55_000)
+        val second = ride(52L, 90, from = "이천사동", to = "설화고등학교", gross = 60_000, fromGps = icheonSadong)
+        resolver.prime(listOf(first, second), cutoffHour = 12)
+        val point = resolver.coordsOf(first, DayReportCalc.Slot.FROM)
+        assertNotNull("① 내정로107번길 좌표를 못 찾았다", point)
+        assertEquals("주소에 도로 이름이 있는 분당 도로여야 한다", jeongjaRoad.lat, point!!.lat, 0.01)
+        assertEquals(jeongjaRoad.lng, point.lng, 0.01)
+    }
+
+    @Test
+    fun `주소를 못 읽는 이천 fuzzy 가 주소로 확인된 분당 도로를 밀어내지 못한다`() {
+        // v1.1.34 실기기 경로: 기본 후보(분당 도로)는 맞았는데, 주소를 못 읽는 이천 fuzzy 가
+        // 기준점에 가깝다는 이유로 보완 후보로 들어와 진짜 후보를 밀어냈다 → 이제는 밀어내지 못한다
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = asanSeolhwa,
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight.contains("내정로") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.endsWith("읍") -> emptyList()
+                    tight.contains("내정로") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    tight.contains("장호원") -> listOf(janghowon.lat to janghowon.lng)
+                    tight.contains("이천사동") -> listOf(icheonSadong.lat to icheonSadong.lng)
+                    tight.contains("설화") -> listOf(asanSeolhwa.lat to asanSeolhwa.lng)
+                    else -> emptyList()
+                }
+            },
+            // 이천 fuzzy 자리만 주소를 못 읽는다 (역변환 실패·예산 소진을 흉내)
+            reverse = { lat, lng ->
+                if (PlacePick.distanceKm(lat, lng, icheonFuzzy.lat, icheonFuzzy.lng) < 1.0) null
+                else v1135Reverse(lat, lng)
+            },
+            regionOf = { lat, lng -> v1135Region(lat, lng) }
+        )
+        val first = ride(53L, 0, from = "내정로107번길", to = "장호원", gross = 55_000)
+        val second = ride(54L, 90, from = "이천사동", to = "설화고등학교", gross = 60_000, fromGps = icheonSadong)
+        resolver.prime(listOf(first, second), cutoffHour = 12)
+        val point = resolver.coordsOf(first, DayReportCalc.Slot.FROM)
+        assertNotNull("① 내정로107번길 좌표를 못 찾았다", point)
+        val fromJeongja = PlacePick.distanceKm(point!!.lat, point.lng, jeongjaRoad.lat, jeongjaRoad.lng)
+        assertTrue("분당 정자동이어야 한다 (분당에서 ${fromJeongja}km)", fromJeongja < 1.0)
+        val fromIcheon = PlacePick.distanceKm(point.lat, point.lng, icheonFuzzy.lat, icheonFuzzy.lng)
+        assertTrue("주소를 못 읽는 이천 fuzzy 가 밀어내면 안 된다 (이천에서 ${fromIcheon}km)", fromIcheon > 20.0)
+    }
+
+    @Test
+    fun `내정로107번길 - 기본 검색이 비어도 경유지의 시·구로 다시 물어 분당 도로를 찾는다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = asanSeolhwa,
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                when {
+                    tight.contains("백현동") && tight.contains("이천") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("백현동") -> listOf(baekhyeon.lat to baekhyeon.lng)
+                    tight.contains("내정로") && tight.contains("성남시") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    tight.contains("내정로") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("내정로") -> emptyList()   // 기본(전국) 검색이 못 찾은 상황
+                    tight.contains("장호원") -> listOf(janghowon.lat to janghowon.lng)
+                    tight.contains("이천사동") -> listOf(icheonSadong.lat to icheonSadong.lng)
+                    tight.contains("설화") -> listOf(asanSeolhwa.lat to asanSeolhwa.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> v1135Reverse(lat, lng) },
+            regionOf = { lat, lng -> v1135Region(lat, lng) }
+        )
+        val first = ride(55L, 0, from = "내정로107번길", to = "장호원", gross = 55_000).copy(viaPlace = "백현동")
+        val second = ride(56L, 90, from = "이천사동", to = "설화고등학교", gross = 60_000, fromGps = icheonSadong)
+        resolver.prime(listOf(first, second), cutoffHour = 12)
+        val point = resolver.coordsOf(first, DayReportCalc.Slot.FROM)
+        assertNotNull("① 내정로107번길 좌표를 못 찾았다 — 물어본 글자: $queries", point)
+        assertEquals(jeongjaRoad.lat, point!!.lat, 0.01)
+        assertEquals(jeongjaRoad.lng, point.lng, 0.01)
+        assertTrue(
+            "경유지의 시·구(`성남시 분당구 내정로107번길`)로 다시 물어야 한다 — 물어본 글자: $queries",
+            queries.any { it.replace(" ", "").contains("성남시분당구내정로") }
+        )
+    }
+
+    @Test
+    fun `캐시에 남은 잘못된 도로명 좌표는 주소 확인에 실패하면 버리고 다시 찾는다`() {
+        // v1.1.34 이전에 잘못 굳은 저장 콜밭 좌표가 캐시에 들어간 상황
+        val spots = mutableListOf(
+            MySpot(id = 90, name = "내정로107번길", lat = icheonFuzzy.lat, lng = icheonFuzzy.lng)
+        )
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = spots,
+            deviceFix = GeoPoint(jeongjaRoad.lat, jeongjaRoad.lng),
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight.contains("내정로") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("내정로") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> v1135Reverse(lat, lng) },
+            regionOf = { lat, lng -> v1135Region(lat, lng) }
+        )
+        val stale = resolver.resolve("내정로107번길")
+        assertNotNull("처음에는 저장 콜밭 좌표를 돌려준다", stale)
+        assertEquals(icheonFuzzy.lat, stale!!.lat, 0.001)
+        spots.clear()
+        // 이제 주소 확인이 된다 — 캐시에 남은 이천 좌표는 주소에 그 도로가 없으므로 버리고 다시 찾는다 (Rule C)
+        val fixed = resolver.resolve("내정로107번길")
+        assertNotNull("다시 찾은 좌표가 있어야 한다", fixed)
+        assertEquals("분당 정자동 내정로107번길로 다시 찾아야 한다", jeongjaRoad.lat, fixed!!.lat, 0.01)
+        assertEquals(jeongjaRoad.lng, fixed.lng, 0.01)
+    }
 }

@@ -1738,6 +1738,26 @@ fun main() {
     expect("지명: 동 이름은 도로명이 아니다", pp.isRoadName("정자동"), false)
     expect("지명: 학교는 도로명이 아니다", pp.isRoadName("설화고등학교"), false)
     expect("지명: 한 글자는 도로명이 아니다", pp.isRoadName("로"), false)
+    // v1.1.35 — 도로명 지명은 도로 이름 토막을 뽑아 역변환 주소에 그 도로가 있는지로 견준다 (12/22 이천 오인)
+    expect("지명: 도로명 토막 내정로107번길", pp.roadToken("경기 성남시 분당구 내정로107번길"), "내정로107번길")
+    expect("지명: 도로명 토막 괄호 동 떼기", pp.roadToken("내정로107번길(정자동)"), "내정로107번길")
+    expect("지명: 도로명 토막 수레실길", pp.roadToken("경기 광주시 수레실길"), "수레실길")
+    expect(
+        "지명: 도로가 맞는 주소 — 분당 정자동",
+        pp.roadInAddress("내정로107번길", "경기도 성남시 분당구 내정로107번길 5 (정자동)"),
+        true
+    )
+    expect(
+        "지명: 도로가 없는 주소 — 이천시 중리동",
+        pp.roadInAddress("내정로107번길", "경기도 이천시 중리동 100"),
+        false
+    )
+    expect(
+        "지명: 도로가 없는 주소 — 아산시 권곡동",
+        pp.roadInAddress("내정로107번길", "충청남도 아산시 권곡동 123-4"),
+        false
+    )
+    expect("지명: 도로명 — 주소가 비면 false", pp.roadInAddress("내정로107번길", null), false)
     // v1.1.5 — 붙여 쓴 `시·군 + 읍·면·동` (사용자 제보: 여주가남 → 여주 가남읍)
     expect("지명: 여주가남 나누기", pp.regionSplits("여주가남"), listOf(com.youngsu.daeriledger.report.PlacePick.RegionSplit("여주", "가남")))
     expect(

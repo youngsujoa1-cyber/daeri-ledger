@@ -293,6 +293,39 @@ object PlacePick {
         return text.endsWith("길") || text.endsWith("로")
     }
 
+    /**
+     * 도로명 지명에서 **도로 이름 토막**만 뽑는다 — `경기 성남시 분당구 내정로107번길` → `내정로107번길` (v1.1.35).
+     *
+     * 시·도를 붙여 읽힌 지명(`경기 성남시 …`)은 역변환 주소(`경기도 성남시 …`)와 `경기`/`경기도` 글자가
+     * 달라 통째로 비교하면 어긋난다. 도로명주소는 도로 이름이 끝에 오므로 뒤에서부터 `…길`·`…로` 토막을 고른다.
+     * 괄호 안 동 표기(`내정로107번길(정자동)`)는 떼고 본다.
+     */
+    fun roadToken(name: String?): String {
+        val text = name?.trim().orEmpty()
+        if (text.isEmpty()) return ""
+        val cleaned = text
+            .replace(Regex("""\([^)]*\)"""), " ")
+            .replace(Regex("""\[[^\]]*\]"""), " ")
+        val tokens = cleaned.split(Regex("""[\s,]+""")).filter { it.isNotEmpty() }
+        for (i in tokens.indices.reversed()) {
+            val token = squeeze(tokens[i])
+            if (token.length >= 2 && (token.endsWith("길") || token.endsWith("로"))) return token
+        }
+        return squeeze(text)
+    }
+
+    /**
+     * 지명의 도로 이름([roadToken])이 역변환 주소 [area] 안에 **그대로** 있는지 (v1.1.35).
+     *
+     * `내정로107번길` ↔ `경기도 이천시 중리동 100` → false, ↔ `경기도 성남시 분당구 내정로107번길 5 (정자동)` → true.
+     */
+    fun roadInAddress(name: String?, area: String?): Boolean {
+        val token = squeeze(roadToken(name))
+        val tightArea = squeeze(area)
+        if (token.isEmpty() || tightArea.isEmpty()) return false
+        return tightArea.contains(token)
+    }
+
     /** `용인시` + `남사` → `용인시 남사` (이미 들어 있으면 그대로) */
     fun qualified(region: String?, name: String): String? {
         val r = squeeze(region)

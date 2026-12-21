@@ -114,6 +114,26 @@ import com.youngsu.daeriledger.location.LastKnownGps
  *    이름이 그대로 있을 때만** 시·군 보완·재시도 결과를 받아들인다.
  *  - 경유지 `정자동` 은 내장 콜밭에서 분당으로 제대로 찾아졌다 — 꺾인 꼭짓점은 그 경유지다.
  *
+ * ## 12/22 실기기 제보 — v1.1.34 뒤에도 `내정로107번길` 이 이천시로 (v1.1.35)
+ * 사용자 제보(2026-12-22 00:30, `"내정로는 분당 정자동인데, 백현동은 판교였고. 그런데 이렇게 돼 있네, 또."`,
+ * `attachments/2026-12-22/54391`): v1.1.34 를 덮어 설치하고 12/21 동선 지도를 다시 열었더니 ① `내정로107번길`
+ * 이 충남 아산에서 **경기 이천시**(② `이천사동` 옆)로 옮겨 갔다. 보라 선은 여전히
+ * `이천(①) → 분당(경유 `백현동`, 판교) → 장호원` 삼각형이고 운행 142.7km.
+ *  - **원인 1 (Rule A)** — 이 콜은 `내정로107번길 → 백현동 → 장호원` 이다. 출발지 GPS 가 없어 v1.1.34 의
+ *    [firstValidDayGps] 가 콜 순서대로 **도착지(장호원) 또는 다음 콜 출발지(이천사동) GPS** 를 첫 기준점으로
+ *    잡았다 — 둘 다 이천시라 기준점이 이천이 됐고, 시·군 보완 질의가 `이천시 내정로107번길`(없는 도로)이 되어
+ *    기기 Geocoder 의 이천 fuzzy 가 기준점에 가깝다는 이유로 뽑혔다.
+ *  - **원인 2 (Rule B)** — v1.1.34 의 도로명 확인은 [verifiedByName] 에만 있었고, **기본 후보**(`base` →
+ *    [PlacePick.choose]) 와 역변환을 못 읽은 경우(`addressOf == null` → 통과)에는 걸리지 않았다. 또 시·군 보완
+ *    질의는 기준점·힌트(둘 다 이천)의 시·군만 물어, 같은 콜 경유지 `백현동`(판교 = 성남시)의 시·구를 묻지 않았다.
+ *    그래서 `이천시 내정로107번길` fuzzy 가 주소 확인을 못 받은 채로 (기본 후보 또는 주소를 못 읽은 보완 후보로)
+ *    채택됐다.
+ *  - 이제 (Rule A) 경유지가 있는 콜은 **경유지를 먼저 찾아 출발지의 로컬 기준점**으로 쓰고([resolveViaFirst]),
+ *    (Rule B) 도로명 지명은 **모든 경로**(기본 후보·시·군 보완·재시도)에서 역변환 주소에 그 도로 이름이 있을
+ *    때만 채택하며 주소를 못 읽은 후보는 확인된 후보를 밀어내지 못한다([checkCandidate]). 시·군 보완 질의는
+ *    경유지의 시·구(`성남시 분당구 내정로107번길`)도 함께 묻는다. (Rule C) 캐시에 남은 도로명 좌표도 주소
+ *    확인에 실패하면 버리고 다시 찾는다([dropStaleRoadCache] — 앱에 디스크 지오코드 캐시는 없다).
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -222,9 +242,28 @@ class ReportPlaceResolver(
     fun resolve(name: String?): GeoPoint? {
         val key = name?.trim().orEmpty()
         if (key.isEmpty()) return null
-        if (cache.containsKey(key)) return cache[key]
+        if (cache.containsKey(key)) {
+            val hit = cache[key]
+            // v1.1.35 (Rule C) — 도로명인데 주소에 그 도로가 없다고 확인된 캐시는 지우고 다시 찾는다
+            if (hit == null || !dropStaleRoadCache(key, hit)) return hit
+        }
         val point = fromMySpots(key) ?: fromBuiltIn(key) ?: geocodeSmart(key, fareWon = 0, hint = null, ref = nowPoint())
         return remember(key, point)
+    }
+
+    /**
+     * 캐시에 남은 **도로명 좌표**가 역변환 주소의 도로 이름과 맞지 않으면 지운다 (v1.1.35 · Rule C).
+     *
+     * 앱에는 디스크(DB·SharedPreferences) 지오코드 캐시가 없다 — 장부 DB 에 남는 좌표는 콜카드가 남긴
+     * 실제 GPS 뿐이고 지명→좌표 결과는 [ReportPlaceResolver] 인스턴스(리포트 한 번) 안에서만 산다.
+     * 그래도 같은 화면 안에서 저장 콜밭·다른 경로로 먼저 굳은 이천/아산 좌표가 다시 나오지 않도록,
+     * 도로명 지명은 캐시에서 꺼낼 때 한 번 더 주소로 견준다. 주소를 못 읽었으면(UNKNOWN) 그대로 둔다.
+     */
+    private fun dropStaleRoadCache(key: String, point: GeoPoint): Boolean {
+        if (!PlacePick.isRoadName(key)) return false
+        if (checkCandidate(key, point) != PlaceCheck.REJECTED) return false
+        cache.remove(key)
+        return true
     }
 
     /**
@@ -274,17 +313,26 @@ class ReportPlaceResolver(
             // 한 지명 = 한 자리 (v1.1.11) — 그날 실제 GPS 를 이름별로 모아 둔다
             rememberGps(ride.fromPlace, gpsOf(ride, DayReportCalc.Slot.FROM))
             rememberGps(ride.toPlace, gpsOf(ride, DayReportCalc.Slot.TO))
+            // v1.1.35 (Rule A) — 경유지가 있는 콜은 경유지를 **먼저** 찾아 출발지의 로컬 기준점으로 쓴다.
+            //  출발지 GPS 가 없을 때 도착지·다음 콜 GPS(12/21 ① 은 둘 다 이천)를 기준점으로 잡으면
+            //  도로명 출발지(`내정로107번길`)가 그 시의 fuzzy 로 끌려간다 — 같은 콜 경유지(`백현동`, 판교)를 먼저 본다.
+            val ownFromGps = gpsOf(ride, DayReportCalc.Slot.FROM)
+            val viaFirst = if (ownFromGps == null && ride.viaPlace.isNotBlank()) {
+                resolveViaFirst(ride)
+            } else null
             // 출발 — 내가 있는 자리 기준
             //  v1.1.8 — 장부의 짧은 지명(`화정동`)에 콜카드 원문(`경기 고양 덕양구 화정동`)이 있으면 그것으로 찾는다
-            val from = cachedOrNull(ride.fromPlace, gpsOf(ride, DayReportCalc.Slot.FROM))
+            val from = cachedOrNull(ride.fromPlace, ownFromGps)
                 ?: resolveFor(
                     callPlaceOf(ride, DayReportCalc.Slot.FROM) ?: ride.fromPlace,
                     ride.gross,
                     hint = null,
-                    ref = here ?: referencePoint(),
+                    ref = viaFirst ?: here ?: referencePoint(),
                     alias = ride.fromPlace,
                     // v1.1.22 — 출발지는 요금과 상관없이 **내가 그때 있는 자리**에서 가까운 후보다
-                    preferNearby = true
+                    preferNearby = true,
+                    // v1.1.35 (Rule B) — 경유지의 시·구(`성남시 분당구 내정로107번길`)도 함께 묻는다
+                    localAnchors = listOfNotNull(viaFirst)
                 )
             // 도착 — 다음 콜 출발지 기준
             val next = ordered.getOrNull(index + 1)
@@ -334,6 +382,45 @@ class ReportPlaceResolver(
             validGpsOf(ride, DayReportCalc.Slot.TO)?.let { return it }
         }
         return null
+    }
+
+    /**
+     * 경유지([ride.viaPlace])를 출발지보다 **먼저** 찾는다 — 출발지의 로컬 기준점으로 쓰기 위해서다 (v1.1.35 · Rule A).
+     *
+     * 12/21 ① `내정로107번길 → 백현동(판교) → 장호원`: 출발지 GPS 가 없어 기준점이 이천(도착지·다음 콜)으로
+     * 잡히자 `이천시 내정로107번길` fuzzy 가 채택됐다. 같은 콜의 경유지 `백현동` 은 판교에 한 곳뿐이라
+     * 이름만으로 한 자리로 모인다 — 그 자리를 기준점으로 삼으면 출발지가 분당 정자동으로 바로 잡힌다.
+     *
+     * 저장한 콜밭·내장 콜밭에 있으면 네트워크 없이, 없으면 **전국 후보가 한 권역**(첫 후보에서
+     * [VIA_CLUSTER_KM] 안)으로 모일 때만 먼저 쓴다. 동명이인이 여럿이면 null — 기존처럼 출발지·도착지 뒤에 찾는다.
+     */
+    private fun resolveViaFirst(ride: Ride): GeoPoint? {
+        val viaName = callPlaceOf(ride, DayReportCalc.Slot.VIA) ?: ride.viaPlace
+        val key = viaName.trim()
+        if (key.isEmpty()) return null
+        cache[key]?.let { return it }
+        fromMySpots(key)?.let { return rememberVia(ride, key, it) }
+        fromBuiltIn(key)?.let { return rememberVia(ride, key, it) }
+        if (geocodeSpent >= geocodeBudgetMillis) return null
+        val started = System.currentTimeMillis()
+        // 기준점을 주지 않는다 — 지금 기준점(이천)이 도로명 출발지를 끌고 간 그 자리다. 이름만으로 한곳인지 본다
+        val raw = runCatching { lookup(key, null) }.getOrDefault(emptyList())
+        geocodeSpent += System.currentTimeMillis() - started
+        val candidates = raw.filter { PlacePick.plausible(it.first, it.second) }
+            .map { PlacePick.Candidate(it.first, it.second) }
+            .distinctBy { "${it.lat},${it.lng}" }
+        val first = candidates.firstOrNull() ?: return null
+        val oneCluster = candidates.all {
+            PlacePick.distanceKm(it.lat, it.lng, first.lat, first.lng) <= VIA_CLUSTER_KM
+        }
+        if (!oneCluster) return null
+        return rememberVia(ride, key, GeoPoint(first.lat, first.lng))
+    }
+
+    /** 먼저 찾은 경유지를 장부의 짧은 지명으로도 기억한다 (v1.1.35) */
+    private fun rememberVia(ride: Ride, key: String, point: GeoPoint): GeoPoint {
+        remember(key, point, ride.viaPlace)
+        return point
     }
 
     /** 이름별로 그날 실제 GPS 를 모아 둔다 (v1.1.11) */
@@ -452,13 +539,22 @@ class ReportPlaceResolver(
         /** 찾은 좌표를 **장부의 짧은 지명**으로도 기억할 이름 (v1.1.8) */
         alias: String? = null,
         /** 출발지처럼 "내가 있는 자리"를 묻는 칸 — 가장 가까운 후보를 쓴다 (v1.1.22) */
-        preferNearby: Boolean = false
+        preferNearby: Boolean = false,
+        /**
+         * 기준점·힌트 밖에 시·군·구 재질의에 함께 쓸 자리 (v1.1.35) — 출발지의 경우 같은 콜 경유지.
+         * 예) 경유지 `백현동`(판교) → `성남시 분당구 내정로107번길` 도 함께 묻는다.
+         */
+        localAnchors: List<GeoPoint> = emptyList()
     ): GeoPoint? {
         val key = name?.trim().orEmpty()
         if (key.isEmpty()) return null
-        if (cache.containsKey(key)) return cache[key]
+        if (cache.containsKey(key)) {
+            val hit = cache[key]
+            // v1.1.35 (Rule C) — 도로명인데 주소에 그 도로가 없다고 확인된 캐시는 지우고 다시 찾는다
+            if (hit == null || !dropStaleRoadCache(key, hit)) return hit
+        }
         val point = fromMySpots(key) ?: fromBuiltIn(key)
-            ?: geocodeSmart(key, fareWon, hint, ref, preferNearby)
+            ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
         return remember(key, point, alias)
     }
 
@@ -477,7 +573,13 @@ class ReportPlaceResolver(
         return point
     }
 
-    private fun cachedPoint(name: String?): GeoPoint? = cache[name?.trim().orEmpty()]
+    private fun cachedPoint(name: String?): GeoPoint? {
+        val key = name?.trim().orEmpty()
+        val point = cache[key]
+        // v1.1.35 (Rule C) — 캐시에 남은 도로명 좌표가 주소의 도로 이름과 다르면 버린다
+        if (point != null && dropStaleRoadCache(key, point)) return null
+        return point
+    }
 
     /** 장부 한 칸의 **지명** — 출발지·도착지·경유 (v1.1.17) */
     private fun placeNameOf(ride: Ride, slot: DayReportCalc.Slot): String = when (slot) {
@@ -753,6 +855,34 @@ class ReportPlaceResolver(
         return null
     }
 
+    /** 후보 좌표가 그 지명 자리인지 주소로 본 결과 (v1.1.35) */
+    private enum class PlaceCheck { CONFIRMED, REJECTED, UNKNOWN }
+
+    /**
+     * 후보 좌표가 이 지명 자리인지 역변환 주소로 판정한다 (v1.1.35 · Rule B).
+     *  - `CONFIRMED`: 주소에 그 지명(이름·동 이름·도로 이름)이 있다
+     *  - `REJECTED` : 주소를 읽었는데 다른 곳이다 (그 도로 이름이 없다 · 동이 다르다)
+     *  - `UNKNOWN`  : 주소를 못 읽었거나(오프라인·예산 소진) 견줄 거리가 없다 — 판단 보류
+     *
+     * 도로명(`내정로107번길`)은 동 이름이 없어 [addressVerdict] 로는 가릴 수 없다 — 주소에
+     * **그 도로 이름**(`PlacePick.roadInAddress`)이 있어야 그 자리다. `경기도 이천시 중리동 100`
+     * 처럼 도로 이름이 없는 주소는 `REJECTED` 다.
+     */
+    private fun checkCandidate(name: String, point: GeoPoint): PlaceCheck {
+        val area = addressOf(point) ?: return PlaceCheck.UNKNOWN
+        val tightArea = PlacePick.squeeze(area)
+        val tightName = PlacePick.squeeze(name)
+        if (tightName.isNotEmpty() && tightArea.contains(tightName)) return PlaceCheck.CONFIRMED
+        if (PlacePick.isRoadName(name)) {
+            return if (PlacePick.roadInAddress(name, area)) PlaceCheck.CONFIRMED else PlaceCheck.REJECTED
+        }
+        if (PlaceNormalizer.dongOf(name).isNotEmpty()) {
+            if (PlaceNormalizer.sameDong(area, name)) return PlaceCheck.CONFIRMED
+            if (PlaceNormalizer.dongOf(area).isNotEmpty()) return PlaceCheck.REJECTED
+        }
+        return PlaceCheck.UNKNOWN
+    }
+
     /**
      * 시·군을 붙여 찾은 후보가 **그 지명이 실제로 있는 자리**인지 역변환 주소로 확인한다 (v1.1.31).
      *
@@ -767,20 +897,36 @@ class ReportPlaceResolver(
      * [addressVerdict] 가 `null`(판단 미룸)을 돌려준다. 그런데 시·군을 붙여 물은 `아산시 내정로107번길`
      * 처럼 **없는 도로**라도 기기 Geocoder 는 그 시의 아무 자리를 fuzzy 로 돌려주므로, 그 주소에
      * **그 도로 이름이 그대로 있어야만** 받는다 (2026-12-21 ① `내정로107번길` → 아산 제보).
+     *
+     * v1.1.35 — 도로명은 주소를 **못 읽었을 때에도 받지 않는다**([checkCandidate] == CONFIRMED 만).
+     *  역변환 예산이 떨어졌거나 역변환이 실패하면 v1.1.34 검사는 그냥 통과시켰고, 12/22 실기기에서
+     *  `이천시 내정로107번길` fuzzy 가 그 틈으로 들어와 ① 을 이천시에 찍었다.
      */
     private fun verifiedByName(name: String, candidates: List<PlacePick.Candidate>): List<PlacePick.Candidate> {
         if (candidates.isEmpty()) return candidates
-        val roadName = PlacePick.isRoadName(name)
-        val tightName = PlacePick.squeeze(name)
+        if (PlacePick.isRoadName(name)) {
+            return candidates.filter { c ->
+                checkCandidate(name, GeoPoint(c.lat, c.lng)) == PlaceCheck.CONFIRMED
+            }
+        }
         return candidates.filter { c ->
             val area = addressOf(GeoPoint(c.lat, c.lng)) ?: return@filter true
-            val verdict = addressVerdict(area, listOf(name))
-            if (verdict == false) return@filter false
-            if (roadName && verdict == null && !PlacePick.squeeze(area).contains(tightName)) {
-                return@filter false
-            }
-            true
+            addressVerdict(area, listOf(name)) != false
         }
+    }
+
+    /**
+     * 시·군을 붙여 다시 물은 후보([candidate])가 기본 후보([picked])를 이길 자격이 있는지 (v1.1.35).
+     *
+     * 주소로 **확인된**(CONFIRMED) 후보만, 확인되지 않은(UNKNOWN) 기본 후보를 이길 수 있다.
+     * 기본 후보가 주소로 확인됐는데 보완 후보가 확인되지 않았으면 보완 후보는 버린다 —
+     * `장호원`(이천)을 경유지 `백현동`(판교) 기준으로 찾을 때 `성남시 분당구 장호원` fuzzy 가
+     * 훨씬 가깝다는 이유만으로 이기지 못하게. 둘 다 확인되지 않으면(오프라인) 가까운 쪽 그대로다.
+     */
+    private fun canOverrideByName(name: String, candidate: GeoPoint, picked: GeoPoint?): Boolean {
+        if (picked == null) return true
+        if (checkCandidate(name, candidate) == PlaceCheck.CONFIRMED) return true
+        return checkCandidate(name, picked) != PlaceCheck.CONFIRMED
     }
 
     /**
@@ -804,21 +950,26 @@ class ReportPlaceResolver(
     }
 
     /**
-     * **이웃 정류지의 시·군 이름을 붙여** 찾은 후보 (v1.1.22) — `성남시 시흥동`.
+     * **이웃 정류지의 시·군·구 이름을 붙여** 찾은 후보 (v1.1.22) — `성남시 시흥동`.
      *
      * 동명이인이 많은 동은 한 동네 결과가 Geocoder 결과 여러 건을 채워, 다른 시의 같은 동이 후보 목록에
      * 아예 들어오지 않는다(판교 `시흥동` → 서울 금천구 것만). 직전 도착지·다음 출발지의 시·군을 알면
      * `성남시 시흥동` 으로 물어 그 동네 후보를 확보할 수 있다. 시간 예산이 남았을 때만 묻는다.
+     *
+     * v1.1.35 — 기준점·힌트 말고 [localAnchors](경유지)의 시·군·구도 함께 묻는다.
+     *  12/21 ① `내정로107번길` 출발지를 물을 때 기준점·힌트가 둘 다 이천이어도, 경유지 `백현동` 이 판교라면
+     *  `성남시 분당구 내정로107번길` 을 물어 진짜 분당 도로 후보를 확보한다.
      */
     private fun regionQualifiedCandidates(
         name: String,
         ref: GeoPoint,
-        hint: GeoPoint?
+        hint: GeoPoint?,
+        localAnchors: List<GeoPoint> = emptyList()
     ): List<PlacePick.Candidate> {
-        val anchors = listOfNotNull(ref, hint)
+        val anchors = (localAnchors + listOfNotNull(ref, hint))
             .mapNotNull { point -> regionAt(point)?.let { it to point } }
             .distinctBy { PlacePick.squeeze(it.first) }
-            .take(2)
+            .take(3)
         if (anchors.isEmpty()) return emptyList()
         val out = LinkedHashMap<String, PlacePick.Candidate>()
         anchors.forEach { (region, point) ->
@@ -870,11 +1021,12 @@ class ReportPlaceResolver(
         fareWon: Int,
         hint: GeoPoint?,
         ref: GeoPoint?,
-        preferNearby: Boolean = false
+        preferNearby: Boolean = false,
+        localAnchors: List<GeoPoint> = emptyList()
     ): GeoPoint? {
         if (geocodeSpent >= geocodeBudgetMillis) return null
         val started = System.currentTimeMillis()
-        val point = runCatching { doGeocode(name, fareWon, hint, ref, preferNearby) }.getOrNull()
+        val point = runCatching { doGeocode(name, fareWon, hint, ref, preferNearby, localAnchors) }.getOrNull()
         geocodeSpent += System.currentTimeMillis() - started
         return point
     }
@@ -884,7 +1036,8 @@ class ReportPlaceResolver(
         fareWon: Int,
         hint: GeoPoint?,
         refIn: GeoPoint?,
-        preferNearby: Boolean = false
+        preferNearby: Boolean = false,
+        localAnchors: List<GeoPoint> = emptyList()
     ): GeoPoint? {
         val ref = refIn ?: nowPoint()
         fun pick(candidates: List<PlacePick.Candidate>): GeoPoint? = PlacePick.choose(
@@ -899,24 +1052,79 @@ class ReportPlaceResolver(
 
         if (ref == null) {
             // 기준점이 없을 때(위치도 콜밭도 없음)는 Geocoder 관련도 순 첫 후보 — 튀는 값만 피한다
-            val first = lookup(name, null).firstOrNull() ?: return null
-            return if (PlacePick.plausible(first.first, first.second)) GeoPoint(first.first, first.second) else null
+            val candidates = lookup(name, null)
+                .filter { (lat, lng) -> PlacePick.plausible(lat, lng) }
+                .map { (lat, lng) -> PlacePick.Candidate(lat, lng) }
+            val first = candidates.firstOrNull() ?: return null
+            val firstPoint = GeoPoint(first.lat, first.lng)
+            if (PlacePick.isRoadName(name)) {
+                // v1.1.35 (Rule B) — 기준점이 없어도 도로명은 주소에 그 도로가 있는 후보만
+                candidates.firstOrNull { checkCandidate(name, GeoPoint(it.lat, it.lng)) == PlaceCheck.CONFIRMED }
+                    ?.let { return GeoPoint(it.lat, it.lng) }
+                if (checkCandidate(name, firstPoint) == PlaceCheck.REJECTED) return null
+            }
+            return firstPoint
         }
+
+        val roadName = PlacePick.isRoadName(name)
 
         // 1·2차 — 기준점 박스 + 전국 후보 10개 (접미사 생략 지명·붙여 쓴 시군 지명은 나눈 이름도 함께)
         val base = candidatesOf(name, ref)
-        val picked = pick(base)
+        var picked = pick(base)
+        var pickedConfirmed = false
+        // v1.1.35 (Rule B) — **기본 후보도** 도로명이면 역변환 주소로 확인한다.
+        //  예전에는 시·군 보완 후보·재시도만 verifiedByName 을 거쳐, 기준점(이천)에 가장 가까운
+        //  기본 후보(주소에 그 도로가 없는 fuzzy)가 그대로 반환됐다.
+        if (roadName && picked != null) {
+            when (checkCandidate(name, picked)) {
+                PlaceCheck.REJECTED -> {
+                    // 버린 후보 대신 **주소로 확인되는** 기본 후보가 있으면 그걸 쓴다 (확인 시도는 몇 번만)
+                    val remaining = base
+                        .filter { !(it.lat == picked.lat && it.lng == picked.lng) }
+                        .toMutableList()
+                    var found: GeoPoint? = null
+                    var tries = 0
+                    while (remaining.isNotEmpty() && tries < ROAD_CHECK_TRIES) {
+                        val next = pick(remaining) ?: break
+                        val check = checkCandidate(name, next)
+                        if (check == PlaceCheck.REJECTED) {
+                            remaining.removeAll { it.lat == next.lat && it.lng == next.lng }
+                            tries++
+                            continue
+                        }
+                        found = next
+                        pickedConfirmed = check == PlaceCheck.CONFIRMED
+                        break
+                    }
+                    picked = found
+                }
+                PlaceCheck.CONFIRMED -> pickedConfirmed = true
+                PlaceCheck.UNKNOWN -> {}
+            }
+        }
         if (picked != null && !needsRegionHelp(picked, ref, hint)) return picked
 
-        // 2.5차 (v1.1.22) — 이웃 정류지의 **시·군 이름을 붙여** 다시 묻는다 (`성남시 시흥동`).
+        // 2.5차 (v1.1.22) — 이웃 정류지 + (v1.1.35) 경유지의 **시·군·구를 붙여** 다시 묻는다 (`성남시 시흥동`).
         //  `시흥동` 처럼 한 동네 결과가 여러 건인 지명은 다른 시의 동명이인 후보가 목록에 아예 없어서,
         //  거리로는 엉뚱한 시(서울 금천구)가 가장 가깝게 나온다. 판교 시흥동 출발지 제보가 이 경우다.
         //  v1.1.31 — 붙여 물은 결과는 **그 지명이 실제로 있는 자리인지** 역변환 주소로 확인한다.
         //  (`하남시 문정동` → 없는 조합이라 기기 Geocoder 가 하남시 덕풍동 같은 아무 자리를 돌려준다)
-        val extra = verifiedByName(name, regionQualifiedCandidates(name, ref, hint))
+        val extra = verifiedByName(name, regionQualifiedCandidates(name, ref, hint, localAnchors))
         if (extra.isNotEmpty()) {
-            pick(base + extra)?.let { point ->
-                if (isCloserToAnchors(point, picked, ref, hint)) return point
+            if (roadName) {
+                // v1.1.35 — 주소로 확인된(CONFIRMED) 도로명 후보만 기본 후보를 이긴다.
+                //  확인된 분당 후보가 있으면 확인을 못 받은 이천 fuzzy 가 가깝다는 이유로 이기지 못한다.
+                pick(extra)?.let { point ->
+                    if (picked == null || !pickedConfirmed || isCloserToAnchors(point, picked, ref, hint)) {
+                        return point
+                    }
+                }
+            } else {
+                pick(base + extra)?.let { point ->
+                    if (isCloserToAnchors(point, picked, ref, hint) && canOverrideByName(name, point, picked)) {
+                        return point
+                    }
+                }
             }
         }
         picked?.let { return it }
@@ -973,5 +1181,19 @@ class ReportPlaceResolver(
          * (기흥구 보정동 쪽, 포곡읍 후보에서 ~8km)가 10km 기준을 통과하던 것을 주소로 가려낸다.
          */
         const val GPS_TRUST_KM = 3.0
+
+        /**
+         * 경유지를 출발지보다 먼저 쓸 때, 전국 후보가 **한 권역**으로 보는 거리 (km, v1.1.35).
+         *
+         * `백현동`(판교)처럼 한 동 안의 여러 지오코딩 결과는 2~3km 안에 모인다 — 여러 시에 걸친
+         * 동명이인은 이 안에 모이지 않아 경유지로 먼저 쓰지 않는다.
+         */
+        const val VIA_CLUSTER_KM = 10.0
+
+        /**
+         * 주소로 버린 기본 후보 자리에 다른 기본 후보를 확인해 보는 최대 횟수 (v1.1.35).
+         * 후보마다 역변환을 타므로 예산을 아끼려고 몇 번만 본다.
+         */
+        const val ROAD_CHECK_TRIES = 3
     }
 }
