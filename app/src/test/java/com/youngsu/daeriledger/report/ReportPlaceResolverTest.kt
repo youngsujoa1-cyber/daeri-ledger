@@ -1201,4 +1201,159 @@ class ReportPlaceResolverTest {
         assertEquals("분당 정자동 내정로107번길로 다시 찾아야 한다", jeongjaRoad.lat, fixed!!.lat, 0.01)
         assertEquals(jeongjaRoad.lng, fixed.lng, 0.01)
     }
+
+    // ============================================================ v1.1.36 — 12/22 01:11 `장호원` 이 수원 구운동(서수원)으로
+    // 실기기 제보(2026-12-22 01:11, `attachments/2026-12-22/54396`): v1.1.35 덜어 설치 후 12/21 동선 지도에서
+    //  ① `내정로107번길`(분당 정자동) · 경유 `백현동`(판교) · ② `이천사동 → 설화고등학교` 는 모두 제자리로
+    //  돌아왔는데, 콜 ① 도착지 `장호원` 이 **경기 수원시 권선구 구운동(서수원)** 에 찍혀 거기서
+    //  ② 이천사동까지 공차 `46.2km` 가 그려졌다 (운행 81.1km · 공차 46.2km · 총 127.4km).
+    //  · 기기 Geocoder 가 `장호원` 에 같은 글자가 든 **사업장**(`장호원숯불갈비` · 구운동)을 후보로 돌려줬고,
+    //    기준점이 분당 정자동으로 옮겨지자(약 18km) 진짜 장호원읍(약 52km)보다 가깝다고 골랐다.
+    //  · `장호원` 은 동 글자가 없어(`dongOf` = 빈 글자) v1.1.35 주소 확인이 `UNKNOWN` 으로 미뤘고,
+    //    역변환 첫 줄에는 사업장 이름 `장호원숯불갈비` 가 들어 있어 글자 포함 검사도 통과했다.
+    //  · 이제 접미사 없는 동네 이름은 주소의 **동네 이름**(구운동 ≠ 장호원, 장호원읍 = 장호원)과 견준다.
+
+    /** 기기 Geocoder 가 `장호원` 질의에 먼저 돌려주는 사업장 fuzzy — `장호원숯불갈비` · 수원시 권선구 구운동(서수원 ~37.2675, 126.9759) */
+    private val suwonJanghowonGogi = GeoPoint(37.2675, 126.9759)
+
+    /** v1.1.36 reverse — 사업장 fuzzy 의 첫 줄에는 `장호원숯불갈비` 가 들어 있다 (글자 포함만으로는 못 거른다) */
+    private fun v1136Reverse(lat: Double, lng: Double): String? = when {
+        PlacePick.distanceKm(lat, lng, suwonJanghowonGogi.lat, suwonJanghowonGogi.lng) < 1.0 ->
+            "장호원숯불갈비, 14, 구운동, 권선구, 수원시, 경기도"
+        else -> v1135Reverse(lat, lng)
+    }
+
+    /** v1.1.36 regionOf — 수원 구운동은 수원시 */
+    private fun v1136Region(lat: Double, lng: Double): String = when {
+        PlacePick.distanceKm(lat, lng, suwonJanghowonGogi.lat, suwonJanghowonGogi.lng) < 5.0 -> "수원시"
+        else -> v1135Region(lat, lng)
+    }
+
+    @Test
+    fun `12월 21일 동선 다섯 좌표 - 내정로107번길·백현동·장호원·이천사동·설화고등학교가 모두 제자리다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            // 01:11 리포트를 볼 때 기기의 마지막 위치 = 하루를 다 돌고 도착한 아산
+            deviceFix = asanSeolhwa,
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                when {
+                    // 경유지 백현동 — 판교 한 곳
+                    tight.contains("백현동") && tight.contains("이천") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("백현동") -> listOf(
+                        baekhyeon.lat to baekhyeon.lng,
+                        baekhyeon.lat + 0.002 to baekhyeon.lng - 0.001
+                    )
+                    // 출발지 내정로107번길 — 시·군을 붙인 이천 질의만 이천 fuzzy (없는 도로)
+                    tight.contains("내정로") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("내정로") && tight.contains("성남시") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    tight.contains("내정로") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    // 도착지 장호원 — 기기 Geocoder 는 `장호원` 에 사업장(수원 구운동 `장호원숯불갈비`)을 먼저,
+                    // `장호원읍`·`이천시 장호원` 질의에 진짜 읍을 돌려준다
+                    tight.contains("장호원") && tight.contains("성남시") ->
+                        listOf(suwonJanghowonGogi.lat to suwonJanghowonGogi.lng)
+                    tight.contains("장호원") && tight.contains("이천시") -> listOf(janghowon.lat to janghowon.lng)
+                    tight == "장호원" || tight == "장호원동" || tight == "장호원면" ->
+                        listOf(suwonJanghowonGogi.lat to suwonJanghowonGogi.lng)
+                    tight.contains("장호원") -> listOf(janghowon.lat to janghowon.lng)
+                    // 둘째 콜
+                    tight.contains("이천사동") -> listOf(icheonSadong.lat to icheonSadong.lng)
+                    tight.contains("설화") -> listOf(asanSeolhwa.lat to asanSeolhwa.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> v1136Reverse(lat, lng) },
+            regionOf = { lat, lng -> v1136Region(lat, lng) }
+        )
+        val first = ride(61L, 0, from = "내정로107번길", to = "장호원", gross = 55_000).copy(viaPlace = "백현동")
+        val second = ride(62L, 90, from = "이천사동", to = "설화고등학교", gross = 60_000, fromGps = icheonSadong)
+        resolver.prime(listOf(first, second), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(first, second),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val row1 = report.rows[0]
+        val row2 = report.rows[1]
+        // 1) ① 내정로107번길 → 성남시 분당구 정자동
+        val from = row1.fromPoint ?: error("① 내정로107번길 좌표를 못 찾았다 — 물어본 글자: $queries")
+        assertTrue(
+            "① 은 분당 정자동이어야 한다 (${from.lat}/${from.lng})",
+            PlacePick.distanceKm(from.lat, from.lng, jeongjaRoad.lat, jeongjaRoad.lng) < 1.0
+        )
+        assertEquals(jeongjaRoad.lat, from.lat, 0.01)
+        assertEquals(jeongjaRoad.lng, from.lng, 0.01)
+        // 2) 경유지 백현동 → 판교
+        val via = row1.viaPoint ?: error("경유지 백현동 좌표를 못 찾았다")
+        assertTrue(
+            "경유지 백현동 은 판교여야 한다 (${via.lat}/${via.lng})",
+            PlacePick.distanceKm(via.lat, via.lng, baekhyeon.lat, baekhyeon.lng) < 1.0
+        )
+        assertEquals(baekhyeon.lat, via.lat, 0.01)
+        assertEquals(baekhyeon.lng, via.lng, 0.01)
+        // 3) 도착지 장호원 → 이천시 장호원읍. 수원 구운동 사업장 fuzzy 는 버려야 한다
+        val to = row1.toPoint ?: error("도착지 장호원 좌표를 못 찾았다 — 물어본 글자: $queries")
+        assertEquals("장호원은 이천시 장호원읍이어야 한다", janghowon.lat, to.lat, 0.01)
+        assertEquals(janghowon.lng, to.lng, 0.01)
+        val toSuwon = PlacePick.distanceKm(to.lat, to.lng, suwonJanghowonGogi.lat, suwonJanghowonGogi.lng)
+        assertTrue("서수원 구운동 사업장(`장호원숯불갈비`) fuzzy 가 찍히면 안 된다 (수원에서 ${toSuwon}km)", toSuwon > 30.0)
+        // 4) ② 이천사동 → 이천시 사동리
+        val secondFrom = row2.fromPoint ?: error("② 이천사동 좌표를 못 찾았다")
+        assertEquals(icheonSadong.lat, secondFrom.lat, 0.01)
+        assertEquals(icheonSadong.lng, secondFrom.lng, 0.01)
+        // 5) ② 설화고등학교 → 아산시 배방읍
+        val secondTo = row2.toPoint ?: error("설화고등학교 좌표를 못 찾았다")
+        assertEquals(asanSeolhwa.lat, secondTo.lat, 0.01)
+        assertEquals(asanSeolhwa.lng, secondTo.lng, 0.01)
+        // 거리 — 운행 약 119km · 공차 약 15km(46km 가 아니다!) · 총 약 134km
+        assertTrue("운행 거리가 113~122km 여야 한다 (${report.paidKm}km)", report.paidKm in 113.0..122.0)
+        assertTrue("공차 거리가 11~16km 여야 한다 (${report.emptyKm}km — 서수원으로 튀면 46km)", report.emptyKm in 11.0..16.0)
+        assertTrue("총 거리가 126~137km 여야 한다 (${report.totalKm}km)", report.totalKm in 126.0..137.0)
+        assertTrue("첫 콜 유료 구간(정자동→판교→장호원)이 50~65km 여야 한다 (${row1.paidKm}km)", row1.paidKm in 50.0..65.0)
+        assertTrue("둘째 콜 유료 구간(이천사동→설화고등학교)이 55~65km 여야 한다 (${row2.paidKm}km)", row2.paidKm in 55.0..65.0)
+    }
+
+    @Test
+    fun `접미사 없는 다른 동네 이름도 사업장 fuzzy 를 버린다 - 남사 는 용인 남사읍이다`() {
+        // 장호원만의 특별 규칙이 아니다 — 접미사 없이 쓴 다른 동네 이름(`남사` = 남사읍)도
+        // 같은 글자가 든 사업장(`남사골식당` · 분당 수내동)이 기준점 바로 옆이라도 주소의 동네 이름으로 걸러진다.
+        val 용인남사읍 = GeoPoint(37.1410, 127.1560)
+        val 남사골식당 = GeoPoint(37.3950, 127.1130)
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = GeoPoint(37.3696, 127.1145),
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight.contains("남사") && tight.contains("용인시") -> listOf(용인남사읍.lat to 용인남사읍.lng)
+                    tight == "남사" || tight == "남사동" || tight == "남사면" ->
+                        listOf(남사골식당.lat to 남사골식당.lng, 용인남사읍.lat to 용인남사읍.lng)
+                    tight.contains("남사") -> listOf(용인남사읍.lat to 용인남사읍.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng ->
+                when {
+                    PlacePick.distanceKm(lat, lng, 남사골식당.lat, 남사골식당.lng) < 1.0 ->
+                        "남사골식당, 10, 수내동, 분당구, 성남시, 경기도"
+                    PlacePick.distanceKm(lat, lng, 용인남사읍.lat, 용인남사읍.lng) < 1.0 ->
+                        "경기도 용인시 처인구 남사읍 봉무리 1"
+                    else -> null
+                }
+            },
+            regionOf = { _, _ -> "성남시 분당구" }
+        )
+        val point = resolver.resolve("남사")
+        assertNotNull("남사 좌표를 못 찾았다", point)
+        val fromTown = PlacePick.distanceKm(point!!.lat, point.lng, 용인남사읍.lat, 용인남사읍.lng)
+        assertTrue("용인 남사읍이어야 한다 (남사읍에서 ${fromTown}km)", fromTown < 1.0)
+        val fromShop = PlacePick.distanceKm(point.lat, point.lng, 남사골식당.lat, 남사골식당.lng)
+        assertTrue("성남 수내동 사업장 fuzzy 가 찍히면 안 된다 (사업장에서 ${fromShop}km)", fromShop > 20.0)
+    }
 }

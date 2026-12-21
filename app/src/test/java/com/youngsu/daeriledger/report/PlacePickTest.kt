@@ -324,4 +324,45 @@ class PlacePickTest {
         assertTrue(!PlacePick.roadInAddress("내정로107번길", ""))
         assertTrue(!PlacePick.roadInAddress("내정로107번길", null))
     }
+
+    // v1.1.36 — 접미사 없이 쓴 동네 이름(`장호원` = 장호원읍)은 주소의 동네 이름으로 견준다
+    // (12/22 01:11 `장호원` 이 수원 구운동 사업장 `장호원숯불갈비` 로 잡힘)
+
+    @Test
+    fun `접미사 없이 쓴 동네 이름을 가른다 - 장호원은 동네 이름이고 설화고등학교는 아니다`() {
+        assertTrue(PlacePick.isBareTownName("장호원"))
+        assertTrue(PlacePick.isBareTownName("원시"))
+        assertTrue(PlacePick.isBareTownName("남사"))
+        assertTrue(PlacePick.isBareTownName("여주가남"))
+        assertTrue(PlacePick.isBareTownName("판교"))
+        // 접미사가 있는 동·읍·면·리·역 이름과 도로명은 아니다
+        assertTrue(!PlacePick.isBareTownName("정자동"))
+        assertTrue(!PlacePick.isBareTownName("포곡읍"))
+        assertTrue(!PlacePick.isBareTownName("백현동"))
+        assertTrue(!PlacePick.isBareTownName("정자역"))
+        assertTrue(!PlacePick.isBareTownName("수원시"))
+        assertTrue(!PlacePick.isBareTownName("내정로107번길"))
+        assertTrue(!PlacePick.isBareTownName("설화고등학교"))
+        assertTrue(!PlacePick.isBareTownName("가락동2주차장"))
+        assertTrue(PlacePick.isBareTownName("가남"))
+    }
+
+    @Test
+    fun `접미사 없는 동네 이름은 역변환 주소의 동네 이름과 견준다`() {
+        // 장호원 ↔ 장호원읍 ✓, 수원 구운동(사업장 `장호원숯불갈비`) ✗
+        assertTrue(PlacePick.townMatchesName("장호원", "장호원읍"))
+        assertTrue(!PlacePick.townMatchesName("장호원", "구운동"))
+        assertTrue(PlacePick.townMatchesName("판교", "판교동"))
+        assertTrue(PlacePick.townMatchesName("원시", "원시동"))
+        assertTrue(PlacePick.townMatchesName("여주가남", "가남읍"))
+        assertTrue(PlacePick.townMatchesName("이천사동", "사동리"))
+        assertTrue(!PlacePick.townMatchesName("남사", "원시동"))
+        assertTrue(!PlacePick.townMatchesName("", "장호원읍"))
+        assertTrue(!PlacePick.townMatchesName("장호원", null))
+        // 주소 토막 안에 그 동네가 들어 있는지 — `… 대월면 사동리 1` ↔ `사동`
+        assertTrue(PlacePick.addressHasTown("경기도 이천시 대월면 사동리 1", "사동"))
+        assertTrue(PlacePick.addressHasTown("경기도 이천시 장호원읍 장호원리 1", "장호원읍"))
+        assertTrue(!PlacePick.addressHasTown("경기도 수원시 권선구 구운동 14", "사동"))
+        assertTrue(!PlacePick.addressHasTown("경기도 이천시 사동로 10", "사동"))
+    }
 }

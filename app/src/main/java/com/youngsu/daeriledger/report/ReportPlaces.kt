@@ -134,6 +134,28 @@ import com.youngsu.daeriledger.location.LastKnownGps
  *    경유지의 시·구(`성남시 분당구 내정로107번길`)도 함께 묻는다. (Rule C) 캐시에 남은 도로명 좌표도 주소
  *    확인에 실패하면 버리고 다시 찾는다([dropStaleRoadCache] — 앱에 디스크 지오코드 캐시는 없다).
  *
+ * ## 12/22 실기기 제보 — v1.1.35 뒤 도착지 `장호원` 이 수원 구운동(서수원)으로 (v1.1.36)
+ * 사용자 제보(2026-12-22 01:11, `attachments/2026-12-22/54396`): v1.1.35 덮어 설치 후 12/21 동선 지도에서
+ *  ① `내정로107번길`(분당 정자동) · 경유 `백현동`(판교) · ② `이천사동 → 설화고등학교` 는 모두 제자리로 돌아왔는데,
+ *  콜 ①의 도착지 `장호원` 이 **경기 수원시 권선구 구운동(서수원)** 에 찍혔다 — 거기서 `② 이천사동` 까지 공차
+ *  `46.2km` 가 그려졌다 (운행 81.1km · 공차 46.2km · 총 127.4km).
+ *  - **원인 — 접미사 없는 동네 이름 `장호원` 이 사업장 fuzzy 에 잡힘**: `장호원`(경기 이천시 장호원읍)을 찾을 때
+ *    기기 Geocoder 가 같은 글자가 들어간 **사업장**(`장호원숯불갈비` · 수원시 권선구 구운동, 37.2675/126.9759)을
+ *    후보로 돌려준다. v1.1.35 에서 기준점이 이천(37.27/127.44)에서 분당 정자동(37.37/127.11)으로 옮겨지자,
+ *    출발지 기준 [PlacePick.choose] 가 그 사업장(분당에서 18km)을 진짜 장호원읍(분당에서 52km)보다 가깝다고 골랐다 —
+ *    다음 콜 이천사동 힌트와의 거리 차이(14.8km ↔ 18.3km)가 여유 [PlacePick.HINT_MARGIN_KM] 5km 를 넘지 못해
+ *    힌트도 이기지 못했고, 요금 3.5만 원 이상 규칙으로도 둘 다 "먼 후보" 로 남았다.
+ *  - **왜 주소 확인을 못했나**: v1.1.35 의 [checkCandidate] 는 동·읍·면 글자로 끝나는 이름(`정자동`·`포곡읍`)과
+ *    도로명(`내정로107번길`)만 걸렸고, `장호원` 은 `PlaceNormalizer.dongOf` 가 빈 글자라 판정을 `UNKNOWN` 으로 미뤘다
+ *    ([addressVerdict] 도 같은 이유로 `null` → `!= false` 통과). 게다가 역변환 첫 줄에는 사업장 이름이
+ *    글이 있어 (`장호원숯불갈비, 14, 구운동, 권선구, 수원시, 경기도`) 글자 포함 검사도 믿을 수 없었다.
+ *  - 이제 (1) [PlacePick.isBareTownName] — 접미사 없이 쓴 동네 이름(2~4글자, `장호원`·`원시`·`여주가남`)은
+ *    주소의 **동네 이름**([PlacePick.townMatchesName]: `장호원` ↔ `장호원읍` ✓, ↔ `구운동` ✗)으로 견주고,
+ *    (2) 기본 후보([PlacePick.choose] 결과)도 [checkCandidate] 로 확인해 `REJECTED` 면 다른 기본 후보를,
+ *    보완 질의(`이천시 장호원`)의 **확인된** 후보를 먼저 쓴다 ([doGeocode]).
+ *    (3) 읍·면 아래 `리` 이름(`이천사동` → `사동` ↔ `대월면 사동리`)도 [PlacePick.addressHasTown] 으로 확인한다.
+ *    (4) 모두 주소와 다르면 마지막 후보를 버리지 않고 그대로 쓴다 (`pickedRejected` — 오프라인 동작 유지).
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -867,18 +889,39 @@ class ReportPlaceResolver(
      * 도로명(`내정로107번길`)은 동 이름이 없어 [addressVerdict] 로는 가릴 수 없다 — 주소에
      * **그 도로 이름**(`PlacePick.roadInAddress`)이 있어야 그 자리다. `경기도 이천시 중리동 100`
      * 처럼 도로 이름이 없는 주소는 `REJECTED` 다.
+     *
+     * v1.1.36 — **접미사 없이 쓴 동네 이름**([PlacePick.isBareTownName], `장호원` = 장호원읍)도 같은 이유로
+     * 동 이름이 없어(동글자 포함 검사만으로는) 거를 수 없었다. 게다가 기기 역변환 첫 줄에는 사업장 이름이
+     * 글이 있어(`장호원숯불갈비, 14, 구운동, 권선구, 수원시, 경기도`) `장호원` 글자가 그대로 들어 있다 —
+     * 그래서 글자 포함이 아니라 **주소의 동네 이름**([PlaceNormalizer.dongOf] → `구운동`)과 견준다.
+     * `장호원` ↔ `장호원읍` ✓ · `장호원` ↔ `구운동` ✗(사업장 fuzzy). 동네 토막이 없는 주소(도로명만)일 때만
+     * 글자로 견준다.
      */
     private fun checkCandidate(name: String, point: GeoPoint): PlaceCheck {
         val area = addressOf(point) ?: return PlaceCheck.UNKNOWN
         val tightArea = PlacePick.squeeze(area)
         val tightName = PlacePick.squeeze(name)
-        if (tightName.isNotEmpty() && tightArea.contains(tightName)) return PlaceCheck.CONFIRMED
         if (PlacePick.isRoadName(name)) {
             return if (PlacePick.roadInAddress(name, area)) PlaceCheck.CONFIRMED else PlaceCheck.REJECTED
         }
-        if (PlaceNormalizer.dongOf(name).isNotEmpty()) {
+        // v1.1.36 — 접미사 없는 동네 이름(`장호원`·`원시`·`여주가남`)은 주소의 **동네 이름**과 견준다
+        if (PlacePick.isBareTownName(name)) {
+            val town = PlaceNormalizer.dongOf(area)
+            if (town.isEmpty()) {
+                return if (tightName.isNotEmpty() && tightArea.contains(tightName)) PlaceCheck.CONFIRMED
+                else PlaceCheck.UNKNOWN
+            }
+            return if (PlacePick.townMatchesName(name, town)) PlaceCheck.CONFIRMED else PlaceCheck.REJECTED
+        }
+        if (tightName.isNotEmpty() && tightArea.contains(tightName)) return PlaceCheck.CONFIRMED
+        val town = PlaceNormalizer.dongOf(name)
+        if (town.isNotEmpty()) {
             if (PlaceNormalizer.sameDong(area, name)) return PlaceCheck.CONFIRMED
-            if (PlaceNormalizer.dongOf(area).isNotEmpty()) return PlaceCheck.REJECTED
+            if (PlaceNormalizer.dongOf(area).isNotEmpty()) {
+                // 읍·면 아래 `리` 이름(`이천사동` → `사동` ↔ `대월면 사동리`)도 같은 동네다 (v1.1.36)
+                if (PlacePick.addressHasTown(area, town)) return PlaceCheck.CONFIRMED
+                return PlaceCheck.REJECTED
+            }
         }
         return PlaceCheck.UNKNOWN
     }
@@ -901,6 +944,9 @@ class ReportPlaceResolver(
      * v1.1.35 — 도로명은 주소를 **못 읽었을 때에도 받지 않는다**([checkCandidate] == CONFIRMED 만).
      *  역변환 예산이 떨어졌거나 역변환이 실패하면 v1.1.34 검사는 그냥 통과시켰고, 12/22 실기기에서
      *  `이천시 내정로107번길` fuzzy 가 그 틈으로 들어와 ① 을 이천시에 찍었다.
+     *
+     * v1.1.36 — 사업장 이름에 지명 글자가 들어 있는 fuzzy(`장호원숯불갈비` = 수원 구운동)를 거르도록
+     *  접미사 없는 동네 이름도 [checkCandidate] 로 주소의 동네 이름과 견준다.
      */
     private fun verifiedByName(name: String, candidates: List<PlacePick.Candidate>): List<PlacePick.Candidate> {
         if (candidates.isEmpty()) return candidates
@@ -910,8 +956,7 @@ class ReportPlaceResolver(
             }
         }
         return candidates.filter { c ->
-            val area = addressOf(GeoPoint(c.lat, c.lng)) ?: return@filter true
-            addressVerdict(area, listOf(name)) != false
+            checkCandidate(name, GeoPoint(c.lat, c.lng)) != PlaceCheck.REJECTED
         }
     }
 
@@ -1057,8 +1102,9 @@ class ReportPlaceResolver(
                 .map { (lat, lng) -> PlacePick.Candidate(lat, lng) }
             val first = candidates.firstOrNull() ?: return null
             val firstPoint = GeoPoint(first.lat, first.lng)
-            if (PlacePick.isRoadName(name)) {
+            if (PlacePick.isRoadName(name) || PlacePick.isBareTownName(name)) {
                 // v1.1.35 (Rule B) — 기준점이 없어도 도로명은 주소에 그 도로가 있는 후보만
+                // v1.1.36 — 접미사 없는 동네 이름(`장호원`)도 주소의 동네 이름과 맞는 후보만
                 candidates.firstOrNull { checkCandidate(name, GeoPoint(it.lat, it.lng)) == PlaceCheck.CONFIRMED }
                     ?.let { return GeoPoint(it.lat, it.lng) }
                 if (checkCandidate(name, firstPoint) == PlaceCheck.REJECTED) return null
@@ -1067,20 +1113,27 @@ class ReportPlaceResolver(
         }
 
         val roadName = PlacePick.isRoadName(name)
+        // v1.1.36 — 역변환 주소로 견줄 수 있는 지명: 도로명 · 접미사 없는 동네 이름(`장호원` = 장호원읍)
+        val checkable = roadName || PlacePick.isBareTownName(name)
 
         // 1·2차 — 기준점 박스 + 전국 후보 10개 (접미사 생략 지명·붙여 쓴 시군 지명은 나눈 이름도 함께)
         val base = candidatesOf(name, ref)
         var picked = pick(base)
         var pickedConfirmed = false
-        // v1.1.35 (Rule B) — **기본 후보도** 도로명이면 역변환 주소로 확인한다.
+        // 버린 후보뿐이어서 남긴 마지막 후보인지 — 확정으로 쓰지 않고 보완 질의를 먼저 본다 (v1.1.36)
+        var pickedRejected = false
+        // v1.1.35 (Rule B) — **기본 후보도** 역변환 주소로 확인한다.
         //  예전에는 시·군 보완 후보·재시도만 verifiedByName 을 거쳐, 기준점(이천)에 가장 가까운
         //  기본 후보(주소에 그 도로가 없는 fuzzy)가 그대로 반환됐다.
-        if (roadName && picked != null) {
+        // v1.1.36 — 접미사 없는 동네 이름도 같다: `장호원` 에 대해 기기 Geocoder 가 사업장
+        //  (`장호원숯불갈비` = 수원 구운동)을 가까우니 먼저 고르면, 주소의 동네 이름과 맞지 않아 버린다.
+        if (checkable && picked != null) {
             when (checkCandidate(name, picked)) {
                 PlaceCheck.REJECTED -> {
                     // 버린 후보 대신 **주소로 확인되는** 기본 후보가 있으면 그걸 쓴다 (확인 시도는 몇 번만)
+                    val firstPick = picked
                     val remaining = base
-                        .filter { !(it.lat == picked.lat && it.lng == picked.lng) }
+                        .filter { !(it.lat == firstPick.lat && it.lng == firstPick.lng) }
                         .toMutableList()
                     var found: GeoPoint? = null
                     var tries = 0
@@ -1096,13 +1149,18 @@ class ReportPlaceResolver(
                         pickedConfirmed = check == PlaceCheck.CONFIRMED
                         break
                     }
-                    picked = found
+                    if (found != null) {
+                        picked = found
+                    } else {
+                        // 모두 주소와 다르다 — 근거가 없으니 마지막 수단으로 그 후보를 남긴다
+                        pickedRejected = true
+                    }
                 }
                 PlaceCheck.CONFIRMED -> pickedConfirmed = true
                 PlaceCheck.UNKNOWN -> {}
             }
         }
-        if (picked != null && !needsRegionHelp(picked, ref, hint)) return picked
+        if (picked != null && !pickedRejected && !needsRegionHelp(picked, ref, hint)) return picked
 
         // 2.5차 (v1.1.22) — 이웃 정류지 + (v1.1.35) 경유지의 **시·군·구를 붙여** 다시 묻는다 (`성남시 시흥동`).
         //  `시흥동` 처럼 한 동네 결과가 여러 건인 지명은 다른 시의 동명이인 후보가 목록에 아예 없어서,
@@ -1120,9 +1178,24 @@ class ReportPlaceResolver(
                     }
                 }
             } else {
-                pick(base + extra)?.let { point ->
-                    if (isCloserToAnchors(point, picked, ref, hint) && canOverrideByName(name, point, picked)) {
-                        return point
+                // v1.1.36 — 주소로 확인된(CONFIRMED) 보완 후보(`이천시 장호원` → 장호원읍)가 있으면
+                //  그것을 먼저 본다. 기준점에 가까운 사업장 fuzzy 를 뽑던 `pick(base + extra)` 에 맡기지 않는다.
+                val confirmed = extra.filter { c ->
+                    checkCandidate(name, GeoPoint(c.lat, c.lng)) == PlaceCheck.CONFIRMED
+                }
+                if (confirmed.isNotEmpty()) {
+                    pick(confirmed)?.let { point ->
+                        if (picked == null || pickedRejected || !pickedConfirmed ||
+                            isCloserToAnchors(point, picked, ref, hint)
+                        ) {
+                            return point
+                        }
+                    }
+                } else if (!pickedRejected) {
+                    pick(base + extra)?.let { point ->
+                        if (isCloserToAnchors(point, picked, ref, hint) && canOverrideByName(name, point, picked)) {
+                            return point
+                        }
                     }
                 }
             }

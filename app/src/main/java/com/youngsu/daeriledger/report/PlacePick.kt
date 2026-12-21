@@ -326,6 +326,69 @@ object PlacePick {
         return tightArea.contains(token)
     }
 
+    /**
+     * **접미사 없이 쓴 동네 이름**인지 — `장호원`(= 장호원읍) · `원시`(= 원시동) · `여주가남`(= 여주 가남읍) (v1.1.36).
+     *
+     * 2~4글자 한글이고 `동·읍·면·리·가·역` 으로 끝나지 않으며(3글자 이상은 `시·구·군·도` 도 제외),
+     * 도로명([isRoadName])도 아니면 접미사가 생략된 동네 이름으로 본다. [nameVariants] 가
+     * `동·읍·면` 을 붙여 다시 물어보는 이름들과 같은 범위다.
+     *
+     * 실기기 제보(2026-12-22 01:11): 도착지 `장호원`(경기 이천시 장호원읍)을 찾을 때 기기 Geocoder 가
+     * 같은 글자가 들어간 **사업장**(`장호원숯불갈비` · 경기 수원시 권선구 구운동)을 후보로 돌려줬고,
+     * 역변환 주소(`… 구운동 …`)에 `장호원` 이 없는데도 동 이름이 없다는 이유로 걸러지지 않았다.
+     * 이런 이름은 역변환 주소의 **동네 이름**([townMatchesName])과 견준다.
+     */
+    fun isBareTownName(name: String?): Boolean {
+        val text = squeeze(name)
+        if (text.length !in 2..4) return false
+        if (text.any { it !in '가'..'힣' }) return false
+        if (isRoadName(text)) return false
+        if (text.endsWith("동") || text.endsWith("읍") || text.endsWith("면") ||
+            text.endsWith("리") || text.endsWith("가") || text.endsWith("역")
+        ) return false
+        if (text.length >= 3 && (text.endsWith("시") || text.endsWith("구") ||
+                text.endsWith("군") || text.endsWith("도"))
+        ) return false
+        return true
+    }
+
+    /**
+     * 접미사 없는 동네 이름 [name] 이 역변환 주소에서 뽑은 동네 이름 [town] 과 같은 곳인지 (v1.1.36).
+     *
+     * - `장호원` ↔ `장호원읍` · `판교` ↔ `판교동` · `원시` ↔ `원시동` → town 이 name 으로 시작
+     * - `여주가남` ↔ `가남읍` — name 이 동네 뿌리(`가남`)로 끝남 (붙여 쓴 `시·군 + 읍·면`)
+     * - `장호원` ↔ `구운동` → false (사업장 이름에 `장호원` 이 있어도 그 동네가 아니다)
+     */
+    fun townMatchesName(name: String?, town: String?): Boolean {
+        val a = squeeze(name)
+        val t = squeeze(town)
+        if (a.isEmpty() || t.isEmpty()) return false
+        if (t == a || t.startsWith(a)) return true
+        // 동네 이름 꼬리표 한 글자만 떼어 본다 — `사동리` → `사동`(trimEnd 로는 `사` 까지 지워진다)
+        val hasTail = t.endsWith("동") || t.endsWith("읍") || t.endsWith("면") || t.endsWith("리")
+        val root = if (hasTail) t.dropLast(1) else t
+        return root.length >= 2 && root != t && a.endsWith(root)
+    }
+
+    /**
+     * 역변환 주소 [area] 안에 [town] 과 같은 이름의 동네 토막이 들어 있는지 (v1.1.36).
+     *
+     * `… 경기도 이천시 대월면 사동리 1` ↔ `사동` → true (`사동리`). 도로 이름(`사동로`)은 동네가 아니다.
+     * [PlaceNormalizer.dongOf] 는 주소에서 **처음 만난** 동·읍·면만 돌려주므로(`대월면`), 읍·면 아래
+     * `리` 이름(`사동리`)으로 견주는 이름은 주소 토막 전체를 본다.
+     */
+    fun addressHasTown(area: String?, town: String?): Boolean {
+        val t = squeeze(town)
+        if (t.isEmpty()) return false
+        val tokens = area.orEmpty().split(Regex("""[\s,()\[\]{}·/]+"""))
+        return tokens.any { raw ->
+            val tok = squeeze(raw)
+            if (tok.length < 2) return@any false
+            if (tok.endsWith("로") || tok.endsWith("길")) return@any false
+            tok == t || (tok.startsWith(t) && tok.length <= t.length + 1)
+        }
+    }
+
     /** `용인시` + `남사` → `용인시 남사` (이미 들어 있으면 그대로) */
     fun qualified(region: String?, name: String): String? {
         val r = squeeze(region)
