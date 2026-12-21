@@ -6,6 +6,7 @@ import com.youngsu.daeriledger.data.PaymentType
 import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.RideCallPlaces
 import com.youngsu.daeriledger.data.ServiceType
+import com.youngsu.daeriledger.settings.AppSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1355,5 +1356,166 @@ class ReportPlaceResolverTest {
         assertTrue("용인 남사읍이어야 한다 (남사읍에서 ${fromTown}km)", fromTown < 1.0)
         val fromShop = PlacePick.distanceKm(point.lat, point.lng, 남사골식당.lat, 남사골식당.lng)
         assertTrue("성남 수내동 사업장 fuzzy 가 찍히면 안 된다 (사업장에서 ${fromShop}km)", fromShop > 20.0)
+    }
+
+    // ============================================================ v1.1.37 — 12/22 01:52 v1.1.36(77) 뒤에도 장호원이 서수원 그대로
+    // 실기기 제보(`attachments/2026-12-22/54407`): v1.1.36 덮어 설치 뒤에도 12/21 동선 지도가
+    // v1.1.35 와 소수점까지 같았다 (`콜 2건 · 운행 81.1km · 공차 46.2km · 총 127.4km`).
+    //  · 앱에 디스크 지오코드 캐시는 없었다 — 게다가 기기 역변환은 도로명·시만 주거나 예산(4초)이 바닥나
+    //    `checkCandidate` 가 UNKNOWN 을 돌려 REJECTED 가 되지 않았다. 그러면 이름 그대로의 질의(`장호원`)에
+    //    섞인 사업장 fuzzy(`장호원숯불갈비` · 구운동 18km)가 진짜 장호원읍(52km)을 거리로 이겼다.
+    //  · 기본 후보가 모두 REJECTED 여도 마지막 후보를 그대로 쓰는 pickedRejected 폴백이 남아 있었다.
+
+    @Test
+    fun `역변환이 안 되는 기기에서도 12월 21일 장호원은 이천 장호원읍이다 - 이천시 장호원이 실패해도 장호원읍`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = asanSeolhwa,
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                when {
+                    tight.contains("백현동") && tight.contains("이천") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("백현동") -> listOf(
+                        baekhyeon.lat to baekhyeon.lng,
+                        baekhyeon.lat + 0.002 to baekhyeon.lng - 0.001
+                    )
+                    tight.contains("내정로") && tight.contains("이천시") -> listOf(icheonFuzzy.lat to icheonFuzzy.lng)
+                    tight.contains("내정로") -> listOf(jeongjaRoad.lat to jeongjaRoad.lng)
+                    // 보완 질의 `이천시 장호원` 은 실패한다 (기기 검색이 엉뚱한 결과만 주거나 비어 있는 날)
+                    tight.contains("장호원") && tight.contains("이천시") -> emptyList()
+                    // `성남시 분당구 장호원` 은 사업장 fuzzy(서수원)
+                    tight.contains("장호원") && tight.contains("성남시") ->
+                        listOf(suwonJanghowonGogi.lat to suwonJanghowonGogi.lng)
+                    // 이름 그대로·동·면 질의는 사업장 fuzzy — `장호원읍` 질의만 진짜 읍을 돌려준다
+                    tight == "장호원" || tight == "장호원동" || tight == "장호원면" ->
+                        listOf(suwonJanghowonGogi.lat to suwonJanghowonGogi.lng)
+                    tight == "장호원읍" -> listOf(janghowon.lat to janghowon.lng)
+                    tight.contains("이천사동") -> listOf(icheonSadong.lat to icheonSadong.lng)
+                    tight.contains("설화") -> listOf(asanSeolhwa.lat to asanSeolhwa.lng)
+                    else -> emptyList()
+                }
+            },
+            // v1.1.34 실기기처럼 역변환 예산이 바닥나 주소를 하나도 못 읽는 상황 — 전부 UNKNOWN
+            reverse = { _, _ -> null },
+            regionOf = { lat, lng -> v1136Region(lat, lng) }
+        )
+        val first = ride(71L, 0, from = "내정로107번길", to = "장호원", gross = 55_000).copy(viaPlace = "백현동")
+        val second = ride(72L, 90, from = "이천사동", to = "설화고등학교", gross = 60_000, fromGps = icheonSadong)
+        resolver.prime(listOf(first, second), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(first, second),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val row1 = report.rows[0]
+        val row2 = report.rows[1]
+        // ① 내정로107번길 → 분당 정자동, 경유 백현동 → 판교
+        val from = row1.fromPoint ?: error("① 내정로107번길 좌표를 못 찾았다 — 물어본 글자: $queries")
+        assertEquals(jeongjaRoad.lat, from.lat, 0.01)
+        assertEquals(jeongjaRoad.lng, from.lng, 0.01)
+        val via = row1.viaPoint ?: error("경유지 백현동 좌표를 못 찾았다")
+        assertEquals(baekhyeon.lat, via.lat, 0.01)
+        assertEquals(baekhyeon.lng, via.lng, 0.01)
+        // 도착지 장호원 → 이천시 장호원읍 (서수원 사업장 fuzzy 가 아니라)
+        val to = row1.toPoint ?: error("도착지 장호원 좌표를 못 찾았다 — 물어본 글자: $queries")
+        assertEquals("장호원은 이천시 장호원읍이어야 한다", janghowon.lat, to.lat, 0.01)
+        assertEquals(janghowon.lng, to.lng, 0.01)
+        val toSuwon = PlacePick.distanceKm(to.lat, to.lng, suwonJanghowonGogi.lat, suwonJanghowonGogi.lng)
+        assertTrue("서수원 구운동 사업장 fuzzy 가 찍히면 안 된다 (수원에서 ${toSuwon}km)", toSuwon > 30.0)
+        // ② 이천사동 → 설화고등학교
+        assertEquals(icheonSadong.lat, row2.fromPoint!!.lat, 0.01)
+        assertEquals(icheonSadong.lng, row2.fromPoint!!.lng, 0.01)
+        assertEquals(asanSeolhwa.lat, row2.toPoint!!.lat, 0.01)
+        assertEquals(asanSeolhwa.lng, row2.toPoint!!.lng, 0.01)
+        // 거리 — 운행 약 119km · 공차 약 15km · 총 약 134km (81.1 / 46.2 / 127.4 가 아니다)
+        assertTrue("운행 거리가 113~122km 여야 한다 (${report.paidKm}km)", report.paidKm in 113.0..122.0)
+        assertTrue("공차 거리가 11~16km 여야 한다 (${report.emptyKm}km — 서수원으로 튀면 46km)", report.emptyKm in 11.0..16.0)
+        assertTrue("총 거리가 126~137km 여야 한다 (${report.totalKm}km)", report.totalKm in 126.0..137.0)
+        assertTrue(
+            "행정 이름 꼴 질의(`장호원읍`)를 해야 한다 — 물어본 글자: $queries",
+            queries.any { it.replace(" ", "") == "장호원읍" }
+        )
+    }
+
+    @Test
+    fun `주소가 다른 동네로 확인된 후보는 마지막 후보여도 그리지 않는다`() {
+        // 기기 검색이 `장호원` 의 어떤 질의에도 서수원 사업장만 돌려주고, 역변환 주소가 구운동이라 확인되면
+        // v1.1.36 은 pickedRejected 로 그 좌표를 그대로 썼다 — 이제는 그리지 않는다 (null)
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = jeongjaRoad,
+            lookup = { _, _ -> listOf(suwonJanghowonGogi.lat to suwonJanghowonGogi.lng) },
+            reverse = { lat, lng ->
+                if (PlacePick.distanceKm(lat, lng, suwonJanghowonGogi.lat, suwonJanghowonGogi.lng) < 1.0) {
+                    "장호원숯불갈비, 14, 구운동, 권선구, 수원시, 경기도"
+                } else {
+                    v1135Reverse(lat, lng)
+                }
+            },
+            regionOf = { _, _ -> "성남시 분당구" }
+        )
+        assertNull("구운동 사업장 fuzzy 는 그리지 않는다", resolver.resolve("장호원"))
+    }
+
+    @Test
+    fun `캐시에 남은 잘못된 장호원 좌표는 주소가 구운동이라 확인되면 버리고 장호원읍으로 다시 찾는다`() {
+        // v1.1.35 에서 잘못 굳은 저장 콜밭 좌표(서수원)가 캐시에 들어간 상황
+        val spots = mutableListOf(
+            MySpot(id = 91, name = "장호원", lat = suwonJanghowonGogi.lat, lng = suwonJanghowonGogi.lng)
+        )
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = spots,
+            deviceFix = jeongjaRoad,
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight == "장호원읍" -> listOf(janghowon.lat to janghowon.lng)
+                    tight.contains("장호원") -> listOf(suwonJanghowonGogi.lat to suwonJanghowonGogi.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> v1136Reverse(lat, lng) },
+            regionOf = { lat, lng -> v1136Region(lat, lng) }
+        )
+        val stale = resolver.resolve("장호원")
+        assertNotNull("처음에는 저장 콜밭 좌표를 돌려준다", stale)
+        assertEquals(suwonJanghowonGogi.lat, stale!!.lat, 0.001)
+        assertEquals(suwonJanghowonGogi.lng, stale.lng, 0.001)
+        spots.clear()
+        // 이제 주소 확인이 된다 — 캐시에 남은 구운동 좌표는 버리고 `장호원읍` 질의로 다시 찾는다 (Rule C)
+        val fixed = resolver.resolve("장호원")
+        assertNotNull("다시 찾은 좌표가 있어야 한다", fixed)
+        assertEquals("장호원읍이어야 한다", janghowon.lat, fixed!!.lat, 0.01)
+        assertEquals(janghowon.lng, fixed.lng, 0.01)
+    }
+
+    @Test
+    fun `지명 규칙 버전이 바뀌면 저장된 동선 리포트 캐시를 한 번 비운다`() {
+        val day = LocalDate.of(2026, 12, 21)
+        val report = DayReportCalc.build(
+            day = day,
+            rides = emptyList(),
+            cutoffHour = 12,
+            coordsOf = { _, _ -> null },
+            pointOf = { null }
+        )
+        RouteMapStore.put(day, report)
+        assertNotNull("방금 만든 리포트는 저장돼 있다", RouteMapStore.get(day))
+        val settings = AppSettings.get(context)
+        settings.geocodeCacheVersion = 0   // 예전 버전에서 올라온 기기
+        ReportPlaceResolver.invalidateStaleCaches(context)
+        assertNull("규칙 버전이 바뀌면 예전 규칙 리포트 캐시는 버린다", RouteMapStore.get(day))
+        assertEquals(ReportPlaceResolver.GEOCODE_CACHE_VERSION, settings.geocodeCacheVersion)
+        // 같은 버전에서는 이미 만든 리포트를 그대로 쓴다
+        RouteMapStore.put(day, report)
+        ReportPlaceResolver.invalidateStaleCaches(context)
+        assertNotNull(RouteMapStore.get(day))
     }
 }

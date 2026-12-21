@@ -1771,6 +1771,25 @@ fun main() {
     expect("지명: 판교 ↔ 판교동", pp.townMatchesName("판교", "판교동"), true)
     expect("지명: 주소 토막 사동리 ↔ 사동", pp.addressHasTown("경기도 이천시 대월면 사동리 1", "사동"), true)
     expect("지명: 주소 토막 구운동 ↔ 사동 아니다", pp.addressHasTown("경기도 수원시 권선구 구운동 14", "사동"), false)
+    // v1.1.37 — 다음 콜 힌트는 힌트 거리끼리 견준다 (12/22 `장호원` → 서수원 사업장)
+    val 장호원읍 = PlacePickCandidate(37.1190, 127.6200)
+    val 서수원사업장 = PlacePickCandidate(37.2675, 126.9759)
+    val 분당정자 = PlacePickCandidate(37.3696, 127.1145)
+    val 이천사동 = PlacePickCandidate(37.2310, 127.5290)
+    expect(
+        "지명: 다음 콜 이천사동 힌트면 서수원 사업장보다 장호원읍",
+        pp.choose(listOf(서수원사업장, 장호원읍), 분당정자.lat, 분당정자.lng, 이천사동.lat, 이천사동.lng, 55_000),
+        장호원읍
+    )
+    val 기준점 = PlacePickCandidate(37.5000, 127.0000)
+    val 힌트점 = PlacePickCandidate(37.5000, 127.1000)
+    val 기준위후보 = PlacePickCandidate(37.5000, 127.0000)
+    val 가운데후보 = PlacePickCandidate(37.5000, 127.0500)
+    expect(
+        "지명: 힌트가 5km 안쪽 차이면 기준점 후보 그대로",
+        pp.choose(listOf(기준위후보, 가운데후보), 기준점.lat, 기준점.lng, 힌트점.lat, 힌트점.lng, 20_000),
+        기준위후보
+    )
     // v1.1.5 — 붙여 쓴 `시·군 + 읍·면·동` (사용자 제보: 여주가남 → 여주 가남읍)
     expect("지명: 여주가남 나누기", pp.regionSplits("여주가남"), listOf(com.youngsu.daeriledger.report.PlacePick.RegionSplit("여주", "가남")))
     expect(

@@ -56,6 +56,8 @@ class RouteMapActivity : AppCompatActivity() {
 
         repo = LedgerRepository(this)
         settings = AppSettings.get(this)
+        // v1.1.37 — 지명→좌표 규칙 버전이 바뀐 첫 화면이면 예전 규칙으로 만든 동선 리포트 캐시를 비운다
+        ReportPlaceResolver.invalidateStaleCaches(this)
         day = intent.getStringExtra(EXTRA_DAY)
             ?.let { BizTime.parseDay(it) }
             ?: BizTime.businessDayOfNow(settings.cutoffHour)

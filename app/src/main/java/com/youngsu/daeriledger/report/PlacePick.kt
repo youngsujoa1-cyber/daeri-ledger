@@ -37,6 +37,34 @@ object PlacePick {
     /** 다음 콜 출발지 힌트가 후보를 "훨씬" 가깝다고 말하려면 이만큼 앞서야 한다 (km) */
     const val HINT_MARGIN_KM = 5.0
 
+    /**
+     * 다음 콜 출발지 힌트가 [byHint] 편이라고 말하는지 (v1.1.37).
+     *
+     * 두 견주기를 본다:
+     *  1. 기준점 쪽 후보([byRef])가 기준점에 얼마나 가까운가보다 [byHint] 의 힌트 거리가 여유
+     *     [HINT_MARGIN_KM] 만큼 짧은가 — 지금까지의 규칙.
+     *  2. **같은 자로 견주기** — [byHint] 가 [byRef] 보다 힌트에 여유 [HINT_MARGIN_KM] 만큼 더 가까운가.
+     *     실기기 제보(2026-12-22 `장호원` → 서수원 사업장): 기준점(분당 정자동)에서 사업장은 18.3km,
+     *     진짜 장호원읍은 52km 라 1번 견주기(14.8+5 < 18.3)가 1.5km 모자라 힌트를 버렸다. 그런데
+     *     다음 콜 출발지 `이천사동` 까지는 장호원읍 14.8km ↔ 사업장 49.1km 로 34km 차이다 —
+     *     힌트 거리끼리 견주면 명백히 장호원읍이다.
+     */
+    private fun hintPrefers(
+        byHint: Candidate,
+        byRef: Candidate,
+        hintLat: Double,
+        hintLng: Double,
+        refLat: Double,
+        refLng: Double
+    ): Boolean {
+        val hintDistance = distanceKm(byHint.lat, byHint.lng, hintLat, hintLng)
+        val refDistance = distanceKm(byRef.lat, byRef.lng, refLat, refLng)
+        if (hintDistance + HINT_MARGIN_KM < refDistance) return true
+        if (byHint.lat == byRef.lat && byHint.lng == byRef.lng) return false
+        val refPickHintKm = distanceKm(byRef.lat, byRef.lng, hintLat, hintLng)
+        return hintDistance + HINT_MARGIN_KM < refPickHintKm
+    }
+
     data class Candidate(val lat: Double, val lng: Double)
 
     /** 두 좌표 사이 거리 (km) — 하버사인 */
@@ -104,9 +132,7 @@ object PlacePick {
         if (hintLat != null && hintLng != null) {
             val byHint = near.minByOrNull { distanceKm(it.lat, it.lng, hintLat, hintLng) }!!
             val byRef = near.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }!!
-            val hintDistance = distanceKm(byHint.lat, byHint.lng, hintLat, hintLng)
-            val refDistance = distanceKm(byRef.lat, byRef.lng, refLat, refLng)
-            if (hintDistance + HINT_MARGIN_KM < refDistance) return byHint
+            if (hintPrefers(byHint, byRef, hintLat, hintLng, refLat, refLng)) return byHint
         }
         // 3.5만 원 이상 콜이면 출발지에서 12km 안쪽 동명이인(예: 용인 중동)보다 20~60km 중거리(부천 중동)를 먼저 본다
         var pool = near
@@ -118,9 +144,7 @@ object PlacePick {
             // 다음 콜 출발지와 "훨씬" 가까운 후보가 있으면 그것 — 1km 차이로 뒤집히지 않게 5km 여유
             val byHint = pool.minByOrNull { distanceKm(it.lat, it.lng, hintLat, hintLng) }!!
             val byRef = pool.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }!!
-            val hintDistance = distanceKm(byHint.lat, byHint.lng, hintLat, hintLng)
-            val refDistance = distanceKm(byRef.lat, byRef.lng, refLat, refLng)
-            if (hintDistance + HINT_MARGIN_KM < refDistance) return byHint
+            if (hintPrefers(byHint, byRef, hintLat, hintLng, refLat, refLng)) return byHint
             return byRef
         }
         return pool.minByOrNull { distanceKm(it.lat, it.lng, refLat, refLng) }

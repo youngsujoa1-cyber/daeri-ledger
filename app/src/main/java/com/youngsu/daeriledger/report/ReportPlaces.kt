@@ -8,6 +8,7 @@ import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.RideCallPlaces
 import com.youngsu.daeriledger.data.SpotLocator
 import com.youngsu.daeriledger.location.LastKnownGps
+import com.youngsu.daeriledger.settings.AppSettings
 
 /**
  * 콜에 적힌 지명(`사우동`, `정자동먹자골목`)을 지도 좌표로 바꾼다.
@@ -132,7 +133,7 @@ import com.youngsu.daeriledger.location.LastKnownGps
  *    (Rule B) 도로명 지명은 **모든 경로**(기본 후보·시·군 보완·재시도)에서 역변환 주소에 그 도로 이름이 있을
  *    때만 채택하며 주소를 못 읽은 후보는 확인된 후보를 밀어내지 못한다([checkCandidate]). 시·군 보완 질의는
  *    경유지의 시·구(`성남시 분당구 내정로107번길`)도 함께 묻는다. (Rule C) 캐시에 남은 도로명 좌표도 주소
- *    확인에 실패하면 버리고 다시 찾는다([dropStaleRoadCache] — 앱에 디스크 지오코드 캐시는 없다).
+ *    확인에 실패하면 버리고 다시 찾는다([dropStaleCache] — 앱에 디스크 지오코드 캐시는 없다).
  *
  * ## 12/22 실기기 제보 — v1.1.35 뒤 도착지 `장호원` 이 수원 구운동(서수원)으로 (v1.1.36)
  * 사용자 제보(2026-12-22 01:11, `attachments/2026-12-22/54396`): v1.1.35 덮어 설치 후 12/21 동선 지도에서
@@ -155,6 +156,28 @@ import com.youngsu.daeriledger.location.LastKnownGps
  *    보완 질의(`이천시 장호원`)의 **확인된** 후보를 먼저 쓴다 ([doGeocode]).
  *    (3) 읍·면 아래 `리` 이름(`이천사동` → `사동` ↔ `대월면 사동리`)도 [PlacePick.addressHasTown] 으로 확인한다.
  *    (4) 모두 주소와 다르면 마지막 후보를 버리지 않고 그대로 쓴다 (`pickedRejected` — 오프라인 동작 유지).
+ *
+ * ## 12/22 실기기 제보 — v1.1.36 뒤에도 `장호원` 이 수원 구운동(서수원)으로 (v1.1.37)
+ * 사용자 제보(2026-12-22 01:52, `attachments/2026-12-22/54407`): v1.1.36(77) 을 덮어 설치하고 다시 열어도
+ * 12/21 동선 지도가 v1.1.35 와 소수점까지 같았다 — 운행 81.1km · 공차 46.2km · 총 127.4km.
+ *  - **영구 캐시는 없었다**: 앱이 지명→좌표를 DB·SharedPreferences·파일에 남기는 곳이 없다. 장부 DB 의
+ *    좌표 칸은 콜카드가 남긴 실제 GPS 뿐이고, [ReportPlaceResolver] 의 캐시는 리포트 한 벌(인스턴스) 안에서만
+ *    산다. [RouteMapStore] 도 메모리 한 벌이라 덮어 설치하면 프로세스가 새로 떠서 비어 있다. 그래도
+ *    `GEOCODE_CACHE_VERSION` 을 올리고, 버전이 바뀐 첫 리포트 화면에서 [invalidateStaleCaches] 로 남은
+ *    캐시를 한 번 비운다.
+ *  - **진짜 원인 — 역변환 주소 확인이 안 되는 순간 사업장 fuzzy 가 그대로 남았다**: v1.1.36 은 `장호원`
+ *    같은 접미사 없는 동네 이름을 역변환 주소([addressOf])의 동네 이름과 견줬는데, 기기 역변환은
+ *    도로명·시 단위만 주거나(한국 Android Geocoder 특성) 예산([addressBudgetMillis] 4초)이 먼저 바닥난다.
+ *    그러면 [checkCandidate] 가 `UNKNOWN`(판단 보류)을 돌려 REJECTED 가 되지 않고, 이름 그대로의 질의
+ *    (`장호원`)에 섞여 온 사업장(`장호원숯불갈비` · 수원 구운동, 기준점 분당에서 18km)이 진짜
+ *    장호원읍(52km · 다음 콜 힌트 이천사동에서 15km)을 거리만으로 이겼다. 기본 후보가 모두 REJECTED
+ *    였을 때도 마지막 후보를 그대로 쓰는 `pickedRejected` 폴백이 사업장 좌표를 되돌려 놓을 수 있었다.
+ *  - 이제 (1) 접미사 없는 동네 이름은 **행정 이름 꼴 질의**(`장호원읍` — [candidatesByKind] 의 titled)의
+ *    후보를 먼저 고르고, 이름 그대로의 질의(`장호원` — plain)는 그 결과가 없을 때만 본다.
+ *    (2) 다음 콜 힌트는 **힌트 거리끼리** 견준다([PlacePick.hintPrefers]) — 장호원읍 14.8km ↔ 사업장 49.1km.
+ *    (3) 주소가 딴 곳이라고 읽힌(REJECTED) 후보는 마지막 후보여도 쓰지 않고 null 로 둔다 — 오프라인처럼
+ *    주소를 아예 못 읽은 UNKNOWN 일 때만 지금처럼 후보를 쓴다.
+ *    (4) 캐시에 남은 접미사 없는 동네 이름 좌표도 주소가 딴 곳이면 버리고 다시 찾는다([dropStaleCache]).
  *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
@@ -267,7 +290,8 @@ class ReportPlaceResolver(
         if (cache.containsKey(key)) {
             val hit = cache[key]
             // v1.1.35 (Rule C) — 도로명인데 주소에 그 도로가 없다고 확인된 캐시는 지우고 다시 찾는다
-            if (hit == null || !dropStaleRoadCache(key, hit)) return hit
+            // v1.1.37 — 접미사 없는 동네 이름(장호원)이 주소가 딴 곳으로 확인된 캐시도 마찬가지
+            if (hit == null || !dropStaleCache(key, hit)) return hit
         }
         val point = fromMySpots(key) ?: fromBuiltIn(key) ?: geocodeSmart(key, fareWon = 0, hint = null, ref = nowPoint())
         return remember(key, point)
@@ -281,8 +305,9 @@ class ReportPlaceResolver(
      * 그래도 같은 화면 안에서 저장 콜밭·다른 경로로 먼저 굳은 이천/아산 좌표가 다시 나오지 않도록,
      * 도로명 지명은 캐시에서 꺼낼 때 한 번 더 주소로 견준다. 주소를 못 읽었으면(UNKNOWN) 그대로 둔다.
      */
-    private fun dropStaleRoadCache(key: String, point: GeoPoint): Boolean {
-        if (!PlacePick.isRoadName(key)) return false
+    private fun dropStaleCache(key: String, point: GeoPoint): Boolean {
+        // v1.1.37 — 도로명뿐 아니라 접미사 없는 동네 이름(`장호원`)도 주소가 딴 곳이면 버린다
+        if (!PlacePick.isRoadName(key) && !PlacePick.isBareTownName(key)) return false
         if (checkCandidate(key, point) != PlaceCheck.REJECTED) return false
         cache.remove(key)
         return true
@@ -528,6 +553,41 @@ class ReportPlaceResolver(
     }
 
     /**
+     * 접미사 없이 쓴 동네 이름(`장호원`)의 후보를 **질의 꼴**로 나눠 모은다 (v1.1.37).
+     *
+     * - `titled` — 이름에 행정 접미사를 붙이거나 시·군을 나눠 만든 질의(`장호원읍`·`장호원동`·`여주 가남읍`)
+     *   결과. 질의 자체가 행정구역 이름 꼴이다.
+     * - `plain` — 사용자가 쓴 이름 그대로의 질의(`장호원`). 같은 글자가 든 사업장
+     *   (`장호원숯불갈비` · 수원 구운동)이 fuzzy 로 섞여 들어와, 기준점에 가깝다는 이유로 진짜 읍을 이긴다.
+     *
+     * 실기기 제보(2026-12-22)에서 v1.1.36 은 이 둘을 한 더미로 두고 가장 가까운 후보를 골랐다 —
+     * 주소 확인(역변환)이 UNKNOWN 으로 돌아오면 사업장 fuzzy 가 그대로 남았다. 이제 [doGeocode] 는
+     * `titled` 를 먼저 보고, `plain` 은 `titled` 후보가 없을 때만 본다.
+     *
+     * @return (titled, plain) — 같은 좌표는 먼저 담긴 쪽이 이긴다
+     */
+    private fun candidatesByKind(
+        name: String,
+        ref: GeoPoint?
+    ): Pair<List<PlacePick.Candidate>, List<PlacePick.Candidate>> {
+        val titled = LinkedHashMap<String, PlacePick.Candidate>()
+        val plain = LinkedHashMap<String, PlacePick.Candidate>()
+        fun add(out: MutableMap<String, PlacePick.Candidate>, list: List<Pair<Double, Double>>) {
+            list.forEach { (lat, lng) ->
+                if (PlacePick.plausible(lat, lng)) out.putIfAbsent("$lat,$lng", PlacePick.Candidate(lat, lng))
+            }
+        }
+        val bare = name.trim()
+        PlacePick.nameVariants(name).forEach { variant ->
+            if (variant.trim() == bare) add(plain, lookup(variant, ref)) else add(titled, lookup(variant, ref))
+        }
+        PlacePick.regionSplits(name).forEach { split ->
+            PlacePick.splitQueries(split).forEach { q -> add(titled, lookup(q, ref)) }
+        }
+        return titled.values.toList() to plain.values.toList()
+    }
+
+    /**
      * 장부에 짧게 적힌 지명(`화정동`)을 **콜카드가 읽힌 원문**(`경기 고양 덕양구 화정동`)으로 넓힌다 (v1.1.8).
      *
      * 원문이 없거나, 짧은 지명을 담고 있지 않으면(다른 콜을 읽은 줄) `null` — 부르는 쪽이 장부 글자를 쓴다.
@@ -573,7 +633,7 @@ class ReportPlaceResolver(
         if (cache.containsKey(key)) {
             val hit = cache[key]
             // v1.1.35 (Rule C) — 도로명인데 주소에 그 도로가 없다고 확인된 캐시는 지우고 다시 찾는다
-            if (hit == null || !dropStaleRoadCache(key, hit)) return hit
+            if (hit == null || !dropStaleCache(key, hit)) return hit
         }
         val point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
@@ -599,7 +659,7 @@ class ReportPlaceResolver(
         val key = name?.trim().orEmpty()
         val point = cache[key]
         // v1.1.35 (Rule C) — 캐시에 남은 도로명 좌표가 주소의 도로 이름과 다르면 버린다
-        if (point != null && dropStaleRoadCache(key, point)) return null
+        if (point != null && dropStaleCache(key, point)) return null
         return point
     }
 
@@ -1114,13 +1174,43 @@ class ReportPlaceResolver(
 
         val roadName = PlacePick.isRoadName(name)
         // v1.1.36 — 역변환 주소로 견줄 수 있는 지명: 도로명 · 접미사 없는 동네 이름(`장호원` = 장호원읍)
-        val checkable = roadName || PlacePick.isBareTownName(name)
+        val bareTown = !roadName && PlacePick.isBareTownName(name)
+        val checkable = roadName || bareTown
 
         // 1·2차 — 기준점 박스 + 전국 후보 10개 (접미사 생략 지명·붙여 쓴 시군 지명은 나눈 이름도 함께)
-        val base = candidatesOf(name, ref)
-        var picked = pick(base)
+        //  v1.1.37 — 접미사 없는 동네 이름은 **행정 이름 꼴 질의**(`장호원읍`·`여주 가남읍` — titled)를 먼저 보고,
+        //  이름 그대로의 질의(`장호원` — plain)는 titled 결과가 없을 때만 본다. 사업장 fuzzy
+        //  (`장호원숯불갈비` · 수원 구운동)는 주로 plain 질의에 섞여 오고, 주소 확인(역변환)이 UNKNOWN 으로
+        //  돌아오면 그것이 기준점에 가까운 이유로 진짜 장호원읍을 이기는 직접 원인이었다.
+        val titledBase: List<PlacePick.Candidate>
+        val plainBase: List<PlacePick.Candidate>
+        if (bareTown) {
+            val kinds = candidatesByKind(name, ref)
+            titledBase = kinds.first
+            plainBase = kinds.second
+        } else {
+            titledBase = emptyList()
+            plainBase = candidatesOf(name, ref)
+        }
+        val base = (titledBase + plainBase).distinctBy { it.lat to it.lng }
+        fun isTitled(point: GeoPoint): Boolean =
+            titledBase.any { it.lat == point.lat && it.lng == point.lng }
+        // titled 후보가 남아 있을 때는 그 안에서 먼저 고른다 — fuzzy 가 섞인 plain 을 먼저 보지 않는다
+        fun pickRemaining(remaining: List<PlacePick.Candidate>): GeoPoint? =
+            if (bareTown) {
+                pick(remaining.filter { c -> titledBase.any { it.lat == c.lat && it.lng == c.lng } })
+                    ?: pick(remaining)
+            } else pick(remaining)
+
+        var picked: GeoPoint? = if (bareTown) {
+            pick(titledBase) ?: pick(plainBase)
+        } else {
+            pick(base)
+        }
         var pickedConfirmed = false
-        // 버린 후보뿐이어서 남긴 마지막 후보인지 — 확정으로 쓰지 않고 보완 질의를 먼저 본다 (v1.1.36)
+        // 행정 이름 꼴 질의(titled)에서 고른 후보인지 — 주소 확인이 안 돼도(UNKNOWN) fuzzy 보다 믿는다 (v1.1.37)
+        var pickedPreferred = picked != null && isTitled(picked!!)
+        // 주소가 딴 곳이라고 읽힌(REJECTED) 후보뿐이었는지 — 이제 그 후보를 그대로 쓰지 않는다 (v1.1.37)
         var pickedRejected = false
         // v1.1.35 (Rule B) — **기본 후보도** 역변환 주소로 확인한다.
         //  예전에는 시·군 보완 후보·재시도만 verifiedByName 을 거쳐, 기준점(이천)에 가장 가까운
@@ -1128,17 +1218,17 @@ class ReportPlaceResolver(
         // v1.1.36 — 접미사 없는 동네 이름도 같다: `장호원` 에 대해 기기 Geocoder 가 사업장
         //  (`장호원숯불갈비` = 수원 구운동)을 가까우니 먼저 고르면, 주소의 동네 이름과 맞지 않아 버린다.
         if (checkable && picked != null) {
-            when (checkCandidate(name, picked)) {
+            when (checkCandidate(name, picked!!)) {
                 PlaceCheck.REJECTED -> {
                     // 버린 후보 대신 **주소로 확인되는** 기본 후보가 있으면 그걸 쓴다 (확인 시도는 몇 번만)
-                    val firstPick = picked
+                    val firstPick = picked!!
                     val remaining = base
                         .filter { !(it.lat == firstPick.lat && it.lng == firstPick.lng) }
                         .toMutableList()
                     var found: GeoPoint? = null
                     var tries = 0
                     while (remaining.isNotEmpty() && tries < ROAD_CHECK_TRIES) {
-                        val next = pick(remaining) ?: break
+                        val next = pickRemaining(remaining) ?: break
                         val check = checkCandidate(name, next)
                         if (check == PlaceCheck.REJECTED) {
                             remaining.removeAll { it.lat == next.lat && it.lng == next.lng }
@@ -1151,8 +1241,13 @@ class ReportPlaceResolver(
                     }
                     if (found != null) {
                         picked = found
+                        pickedPreferred = isTitled(found)
                     } else {
-                        // 모두 주소와 다르다 — 근거가 없으니 마지막 수단으로 그 후보를 남긴다
+                        // v1.1.37 — 주소가 딴 곳이라고 읽힌(REJECTED) 후보는 마지막 후보여도 쓰지 않는다.
+                        //  예전에는 `pickedRejected` 로 사업장 fuzzy(서수원)를 그대로 남겼다 — 주소를 아예
+                        //  못 읽은 오프라인(UNKNOWN)과는 다르다. 보완 질의·재시도로 넘긴다.
+                        picked = null
+                        pickedPreferred = false
                         pickedRejected = true
                     }
                 }
@@ -1191,10 +1286,15 @@ class ReportPlaceResolver(
                             return point
                         }
                     }
-                } else if (!pickedRejected) {
-                    pick(base + extra)?.let { point ->
-                        if (isCloserToAnchors(point, picked, ref, hint) && canOverrideByName(name, point, picked)) {
-                            return point
+                } else if (picked != null && !pickedRejected) {
+                    // v1.1.37 — 보완 후보가 주소로 확인되지 않았고(UNKNOWN) 지금 고른 후보가 행정 이름 꼴
+                    //  질의에서 나온 믿을 만한 후보면 fuzzy(plain) 로 밀어내지 않는다.
+                    val keepPreferred = bareTown && pickedPreferred && !pickedConfirmed
+                    if (!keepPreferred) {
+                        pick(base + extra)?.let { point ->
+                            if (isCloserToAnchors(point, picked, ref, hint) && canOverrideByName(name, point, picked)) {
+                                return point
+                            }
                         }
                     }
                 }
@@ -1214,7 +1314,30 @@ class ReportPlaceResolver(
         return null
     }
 
-    private companion object {
+    companion object {
+        /**
+         * **지명→좌표 규칙 버전** (v1.1.37) — 규칙이 바뀌면 올린다.
+         *
+         * 앱에 지명→좌표를 디스크에 남기는 곳은 없다(장부 DB 좌표는 콜카드 GPS 뿐). 그래도
+         * 덮어 설치 뒤 첫 리포트 화면에서 [invalidateStaleCaches] 가 이 값을 보고 한 번 비운다.
+         */
+        const val GEOCODE_CACHE_VERSION = 2
+
+        /**
+         * 지오코딩 규칙 버전이 바뀐 첫 화면에서 남아 있던 캐시를 한 번 비운다 (v1.1.37).
+         *
+         * 앱을 덮어 설치하면 프로세스가 새로 떠서 메모리 캐시([RouteMapStore] · [ReportPlaceResolver] 의
+         * 이름별 캐시)는 이미 비어 있다. 그러나 같은 프로세스 안에서 예전 규칙으로 만든 리포트가
+         * 남아 있을 수 있으니, 저장해 둔 버전([AppSettings.geocodeCacheVersion])이 다르면
+         * [RouteMapStore] 를 확실히 지우고 새 버전을 적어 둔다.
+         */
+        fun invalidateStaleCaches(context: Context) {
+            val settings = AppSettings.get(context)
+            if (settings.geocodeCacheVersion == GEOCODE_CACHE_VERSION) return
+            RouteMapStore.clear()
+            settings.geocodeCacheVersion = GEOCODE_CACHE_VERSION
+        }
+
         /** 같은 이름의 좌표가 이 안쪽이면 같은 자리로 본다 (km) — 동 하나의 폭보다 넉넉하게 */
         const val SAME_NAME_KM = 1.5
 

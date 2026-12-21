@@ -27,6 +27,8 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_EMP_PCT = "employment_insurance_pct"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_REVIEW_ASKED = "review_asked"
+        /** 지명→좌표 규칙 버전 (v1.1.37) — 올리면 앱이 들고 있던 리포트·지명 캐시를 한 번 비운다 */
+        private const val KEY_GEOCODE_CACHE_VERSION = "geocode_cache_version"
         private const val KEY_ACCESSIBILITY_GUIDE = "accessibility_guide_shown"
         private const val KEY_LAST_PLATFORM = "last_platform"
         private const val KEY_LAST_SERVICE = "last_service"
@@ -155,6 +157,14 @@ class AppSettings private constructor(context: Context) {
     var reviewAsked: Boolean
         get() = prefs.getBoolean(KEY_REVIEW_ASKED, false)
         set(value) = prefs.edit().putBoolean(KEY_REVIEW_ASKED, value).apply()
+
+    /**
+     * 마지막으로 돌린 지명→좌표 규칙 버전 ([com.youngsu.daeriledger.report.ReportPlaceResolver.GEOCODE_CACHE_VERSION]).
+     * 앱을 덮어 설치해 이 값이 달라지면 남아 있던 동선 리포트 캐시를 한 번 비운다 (v1.1.37).
+     */
+    var geocodeCacheVersion: Int
+        get() = prefs.getInt(KEY_GEOCODE_CACHE_VERSION, 0)
+        set(value) = prefs.edit().putInt(KEY_GEOCODE_CACHE_VERSION, value).apply()
 
     var lastPlatformId: String
         get() = prefs.getString(KEY_LAST_PLATFORM, "kakao") ?: "kakao"

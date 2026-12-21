@@ -179,8 +179,17 @@ android {
         //    (`PlacePick.isBareTownName` · `townMatchesName`), 기본 후보도 주소로 확인해 `REJECTED` 면 버리고 다른 후보·
         //    보완 질의(`이천시 장호원`)에서 확인된 후보를 먼저 쓴다 — 모두 주소와 다르면 마지막 후보를 그대로 쓴다
         //  · 읍·면 아래 `리` 이름(`이천사동` → `사동` ↔ 대월면 사동리)도 `PlacePick.addressHasTown` 으로 확인
-        versionCode = 77
-        versionName = "1.1.36"
+        // 대리장부 v1.1.37 — v1.1.36(77) 덮어 설치 뒤에도 12/21 동선 지도가 `장호원` → 서수원 구운동 그대로 (2026-12-22 01:52 제보)
+        //  · 앱에 디스크 지오코드 캐시는 없었다 — 그래도 `GEOCODE_CACHE_VERSION` 을 올려 첫 리포트 화면에서
+        //    `RouteMapStore` 를 한 번 비운다 (`ReportPlaceResolver.invalidateStaleCaches`)
+        //  · 원인: 기기 역변환이 도로명·시만 주거나 예산(4초)이 바닥나 `checkCandidate` 가 UNKNOWN 이 되면,
+        //    이름 그대로의 질의(`장호원`)에 섞인 사업장 fuzzy(`장호원숯불갈비` · 분당 18km)가 장호원읍(52km)을 거리로 이겼고,
+        //    기본 후보가 모두 REJECTED 여도 마지막 후보를 그대로 쓰는 `pickedRejected` 폴백이 남아 있었다
+        //  · 접미사 없는 동네 이름은 행정 이름 꼴 질의(`장호원읍`·`여주 가남읍` — titled) 후보를 먼저 고르고 plain 은 없을 때만
+        //  · 다음 콜 힌트는 힌트 거리끼리 견준다 (`PlacePick.hintPrefers` — 장호원읍 14.8km ↔ 사업장 49.1km)
+        //  · 주소로 REJECTED 된 후보는 마지막 후보여도 쓰지 않는다 — UNKNOWN(오프라인)일 때만 후보를 쓴다
+        versionCode = 78
+        versionName = "1.1.37"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
