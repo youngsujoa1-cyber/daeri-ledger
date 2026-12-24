@@ -4040,4 +4040,85 @@ class CallScreenParserTest {
         assertEquals(PaymentType.CARD, CallScreenParser.detectPayment(listOf("실수익 24,000P")))
         assertEquals(24_000, CallScreenParser.detectAmount(listOf("실수익 24,000P")))
     }
+
+    // ============================================================ v1.1.38
+    // 사용자 제보 (2026-12-24 23:45) — `"티맵인데 경유지랑목적지랑바꼈어"`
+    // 실기기 `최근 읽은 콜 화면` 18줄 원문 그대로 — 출발 주소/상호 아래 `경유지1:` 줄, 그 아래 도착 주소/상세.
+
+    private fun tmapWaypointCapture() = listOf(
+        "고객과의 만남",
+        "콜 취소",
+        "BMW 5시리즈(7세대)",
+        "|",
+        "용인시 기흥구 구갈동 361-3",
+        "오리촌",
+        "경유지1: 구갈동 엘리트빌",
+        "용인시 기흥구 신갈동 736",
+        "신흥덕 롯데캐슬 레이시티 102동",
+        "고객님과 기사님 안전 및 서비스 품질을 위한 콜 모니터링 중입니다.",
+        "실수익 23,200P",
+        "12******",
+        "고객과의 대화",
+        "받은 메시지가 없습니다.",
+        "chat",
+        "대화하기",
+        "call",
+        "전화하기"
+    )
+
+    @Test
+    fun `v1_1_38 - 티맵 경유지1 화면은 경유지를 가운데, 도착지를 맨 뒤에 읽는다`() {
+        val calls = CallScreenParser.parseAll(tmapWaypointCapture())
+        val dump = calls.joinToString { "${it.fromPlace} / ${it.viaPlace} / ${it.toPlace} = ${it.amount}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("출발지: $dump", "용인시 기흥구 구갈동 361-3", call.fromPlace)
+        assertEquals("경유지 — `경유지1:` 이름표를 뗀 이름: $dump", "구갈동 엘리트빌", call.viaPlace)
+        assertEquals("도착지 — 신갈동 주소가 도착지여야 해요: $dump", "용인시 기흥구 신갈동 736", call.toPlace)
+        assertEquals(
+            "카드 표시 순서: $dump",
+            "구갈동 → 구갈동 → 신갈동",
+            listOf(call.fromPlace, call.viaPlace, call.toPlace).joinToString(" → ") { PlaceNormalizer.shortArea(it) }
+        )
+        assertEquals("실수익 23,200P 는 기존대로 후불 역산 대상 금액: $dump", 23_200, call.amount)
+        assertEquals("후불: $dump", PaymentType.CARD, call.payment)
+        assertEquals("운행 중 배차: $dump", CallStatus.ASSIGNED, call.status)
+    }
+
+    @Test
+    fun `v1_1_38 - 경유지1·경유지2 다중 경유지도 순서대로 담는다`() {
+        val screen = listOf(
+            "용인시 기흥구 구갈동 361-3", "오리촌",
+            "경유지1: 구갈동 엘리트빌",
+            "경유지2: 신갈동 현대아파트",
+            "용인시 기흥구 신갈동 736", "신흥덕 롯데캐슬 레이시티 102동",
+            "실수익 23,200P"
+        )
+        val call = CallScreenParser.parseAll(screen).first()
+        assertEquals("용인시 기흥구 구갈동 361-3", call.fromPlace)
+        assertEquals("구갈동 엘리트빌 · 신갈동 현대아파트", call.viaPlace)
+        assertEquals("용인시 기흥구 신갈동 736", call.toPlace)
+    }
+
+    @Test
+    fun `v1_1_38 - 경유지 줄이 빠진 부분 읽기도 도착지를 잃지 않는다`() {
+        val noVia = tmapWaypointCapture().filterNot { it.startsWith("경유지") }
+        val calls = CallScreenParser.parseAll(noVia)
+        val dump = calls.joinToString { "${it.fromPlace} / ${it.viaPlace} / ${it.toPlace}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("용인시 기흥구 구갈동 361-3", call.fromPlace)
+        assertEquals("", call.viaPlace)
+        assertEquals("용인시 기흥구 신갈동 736", call.toPlace)
+    }
+
+    @Test
+    fun `v1_1_38 - 일반 경유 이름표 화면도 그대로 경유지를 읽는다`() {
+        val call = CallScreenParser.parse(
+            listOf("출발", "정자동", "경유1: 서현역", "도착", "수원역", "요금 55,000원")
+        )
+        assertEquals("정자동", call?.fromPlace)
+        assertEquals("서현역", call?.viaPlace)
+        assertEquals("수원역", call?.toPlace)
+    }
 }

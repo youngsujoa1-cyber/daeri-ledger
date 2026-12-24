@@ -2554,4 +2554,123 @@ class CallIntakeTest {
         assertEquals(50_000, outcome.call.amount)
         assertEquals("후불은 지금처럼 ÷0.8 역산해요", 62_500, outcome.ride!!.gross)
     }
+
+    // ============================================================ v1.1.38
+    // 사용자 2026-12-24 23:45~23:47 제보 — 티맵 대리 `경유지1:` 콜 1건(29,000원 · 실수익 23,200P · 후불)이
+    // `오늘 운행` 에 3건으로 들어갔다 (`23:41 구갈동→신갈동`, `23:41 구갈동→신갈동→구갈동`, `23:46 구갈동→신갈동`).
+
+    /** 실기기 `최근 읽은 콜 화면` 18줄 원문 그대로 (23:45:12 · 23:47:00 두 번 같은 18줄) */
+    private fun tmapWaypointCapture() = listOf(
+        "고객과의 만남",
+        "콜 취소",
+        "BMW 5시리즈(7세대)",
+        "|",
+        "용인시 기흥구 구갈동 361-3",
+        "오리촌",
+        "경유지1: 구갈동 엘리트빌",
+        "용인시 기흥구 신갈동 736",
+        "신흥덕 롯데캐슬 레이시티 102동",
+        "고객님과 기사님 안전 및 서비스 품질을 위한 콜 모니터링 중입니다.",
+        "실수익 23,200P",
+        "12******",
+        "고객과의 대화",
+        "받은 메시지가 없습니다.",
+        "chat",
+        "대화하기",
+        "call",
+        "전화하기"
+    )
+
+    @Test
+    fun `v1_1_38 - 티맵 경유지 콜이 경유지 유무가 다른 화면으로 세 번 읽혀도 한 건이다`() {
+        settings.autoEntryEnabled = true
+        val full = tmapWaypointCapture()
+        val noVia = full.filterNot { it.startsWith("경유지") }
+        val t0 = 1_700_000_000_000L
+        val label = "TMAP 대리 기사님"
+
+        // ① 23:41 경유지 줄이 빠진 화면 — 먼저 `구갈동 → 신갈동` 으로 들어간다
+        val first = intake.handleScreen(tmap, noVia, now = t0, appLabel = label)!!
+        assertTrue(first.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        val rideId = first.ride!!.id
+        assertEquals(29_000, first.ride!!.gross)
+
+        // ② 20초 뒤 `경유지1:` 이 붙은 같은 화면 — 새 줄·새 기록 없이 경유지를 합친다
+        val second = intake.handleScreen(tmap, full, now = t0 + 20_000L, appLabel = label)!!
+        assertFalse("경유지가 붙었다고 새 줄을 만들면 안 돼요", second.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        val merged = store.byId(first.call.id)!!
+        assertEquals("경유지가 기존 줄에 합쳐져야 해요", "구갈동 엘리트빌", merged.viaPlace)
+        assertEquals("도착지가 신갈동이어야 해요", "용인시 기흥구 신갈동 736", merged.toPlace)
+        val mergedRide = repo.rideById(rideId)!!
+        assertEquals("장부 카드도 구갈동", "구갈동", mergedRide.fromPlace)
+        assertEquals("장부 카드 경유지 구갈동", "구갈동", mergedRide.viaPlace)
+        assertEquals("장부 카드 도착지 신갈동", "신갈동", mergedRide.toPlace)
+        assertEquals(29_000, mergedRide.gross)
+        assertEquals(23_200, mergedRide.net)
+        assertEquals(PaymentType.CARD, mergedRide.payment)
+
+        // ③ 5분 10초 뒤 같은 18줄이 다시 읽혀도, ④ 6분 뒤 경유지 빠진 화면이 다시 읽혀도 한 건 그대로
+        val third = intake.handleScreen(tmap, full, now = t0 + 5 * 60_000L + 10_000L, appLabel = label)!!
+        assertFalse(third.storedNew)
+        val fourth = intake.handleScreen(tmap, noVia, now = t0 + 6 * 60_000L, appLabel = label)!!
+        assertFalse("6분 뒤 재인식이 새 건을 만들면 안 돼요", fourth.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        assertEquals("경유지는 그대로 남아야 해요", "구갈동 엘리트빌", store.byId(first.call.id)!!.viaPlace)
+        assertEquals(rideId, repo.rideById(rideId)!!.id)
+        assertEquals("구갈동", repo.rideById(rideId)!!.viaPlace)
+    }
+
+    @Test
+    fun `v1_1_38 - 경유지와 도착지가 뒤바뀌어 저장된 줄도 다시 읽으면 제경로로 고친다`() {
+        val t0 = 1_700_000_000_000L
+        // v1.1.37 이 23:41 에 저장했던 잘못된 줄 — via 에 신갈동, to 에 `경유지1:` 경유지가 들어갔다
+        val wrongId = store.insert(
+            SeenCall(
+                capturedAt = t0,
+                programId = "tmap",
+                programLabel = "티맵 대리",
+                fromPlace = "용인시 기흥구 구갈동 361-3",
+                viaPlace = "용인시 기흥구 신갈동 736",
+                toPlace = "경유지1: 구갈동 엘리트빌",
+                amount = 23_200,
+                payment = PaymentType.CARD,
+                status = CallStatus.ASSIGNED
+            )
+        )
+        val outcome = intake.handleScreen(
+            tmap, tmapWaypointCapture(), now = t0 + 5 * 60_000L, appLabel = "TMAP 대리 기사님"
+        )!!
+        assertFalse("같은 콜인데 새 줄이 또 생겼어요", outcome.storedNew)
+        assertEquals(1, store.count())
+        val fixed = store.byId(wrongId)!!
+        assertEquals("용인시 기흥구 구갈동 361-3", fixed.fromPlace)
+        assertEquals("구갈동 엘리트빌", fixed.viaPlace)
+        assertEquals("용인시 기흥구 신갈동 736", fixed.toPlace)
+    }
+
+    @Test
+    fun `v1_1_38 - 티맵 경유지 콜을 두 번 저장하지 않고 경유지까지 장부에 한 번만 들어간다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_700_100_000_000L
+        val label = "TMAP 대리 기사님"
+        // 경유지와 도착지 순서가 바뀐 18줄 화면이 연속으로 두 번 — 한 건만 저장된다
+        val a = intake.handleScreen(tmap, tmapWaypointCapture(), now = t0, appLabel = label)!!
+        val b = intake.handleScreen(tmap, tmapWaypointCapture(), now = t0 + 30_000L, appLabel = label)!!
+        assertTrue(a.storedNew)
+        assertFalse(b.storedNew)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        val ride = repo.rideById(a.ride!!.id)!!
+        assertEquals("구갈동", ride.fromPlace)
+        assertEquals("구갈동", ride.viaPlace)
+        assertEquals("신갈동", ride.toPlace)
+        assertEquals(29_000, ride.gross)
+        assertEquals(23_200, ride.net)
+        assertEquals(PaymentType.CARD, ride.payment)
+    }
 }

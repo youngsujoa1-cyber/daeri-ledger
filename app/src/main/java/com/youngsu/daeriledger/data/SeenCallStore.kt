@@ -142,6 +142,21 @@ class SeenCallStore(context: Context) {
         const val WAYPOINT_SPLIT_WINDOW_MS = 5 * 60_000L
 
         /**
+         * **경유지 유무·순서만 다르게 읽힌 같은 콜**을 한 줄로 묶는 시간 창 (10분, v1.1.38).
+         *
+         * 실기기 제보(2026-12-24 23:41~23:47, 티맵 대리): `29,000원`(실수익 23,200P) 콜 하나가
+         * `구갈동 → 신갈동` · `구갈동 → 신갈동 → 구갈동` · 다시 `구갈동 → 신갈동` 으로 세 번 잡혀
+         * `오늘 운행` 에 3건이 들어갔다. 화면의 같은 18줄이 5~6분 뒤 다시 읽히면 기존
+         * [VIA_CALL_WINDOW_MS](5분)·[WAYPOINT_SPLIT_WINDOW_MS](5분) 창을 넘겨 다른 중복 규칙에 걸리지 않았다.
+         *
+         * 같은 프로그램·같은 금액·**잡은 콜**이고 출발지 동이 같으며, 출발·경유·도착에서 찾은
+         * 동네 묶음이 같으면(경유지가 빠졌거나 도착지 자리에 들어가도 같은 두 동네) 같은 콜로 보고
+         * 더 나은 경로(경유지가 있고 도착지가 출발지와 다른 쪽)를 골라 한 줄로 합친다.
+         * 창이 짧고 동네 묶음이 같아야 하므로, 진짜 다른 콜([청담동→기안동] ↔ [청담동→갈현동])은 묶이지 않는다.
+         */
+        const val WAYPOINT_VARIANT_WINDOW_MS = 10 * 60_000L
+
+        /**
          * **앞서 저장된 구간이 콜 조건·옵션 낱말이었을 때** 한 줄로 묶는 시간 창 (5분, v1.1.6).
          *
          * 실기기 제보(2026-12-13 16:45·16:46 `52727`, 로지): 배차 상세의 조건 칩이
@@ -424,7 +439,14 @@ class SeenCallStore(context: Context) {
          */
         newViaBadge: Boolean = false
     ): SeenCall? {
-        // 0. **경유콜이 화면마다 다른 구간으로 읽혔다** (v1.0.68) — 도착지 칸에 경유지가 들어와
+        // 0. **경유지 유무·순서만 다르게 읽힌 같은 콜** (v1.1.38 — 티맵 `경유지1:` 화면)
+        //   `구갈동 → 신갈동` ↔ `구갈동 → 구갈동 → 신갈동` ↔ `구갈동 → 신갈동 → 구갈동`
+        //   화면을 다시 읽어 5~6분 뒤 들어와도 한 줄로 합치고 더 나은 경로(경유지 포함)를 남긴다.
+        //   같은 순간(2분)·같은 도착지 규칙보다 먼저 봐야 경유지가 빠진 기존 줄도 제경로로 고친다
+        if (newStatus.isDriven) {
+            findWaypointVariantTwin(programId, fromPlace, viaPlace, toPlace, amount, now)?.let { return it }
+        }
+        // 0-0-1. **경유콜이 화면마다 다른 구간으로 읽혔다** (v1.0.68) — 도착지 칸에 경유지가 들어와
         //   `석촌동 → 성곡동` 처럼 같은 콜이 다른 구간으로 또 들어오는 것을 한 줄로 합친다
         findViaRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now, newRaw, newViaBadge)
             ?.let { return it }
@@ -820,6 +842,105 @@ class SeenCallStore(context: Context) {
     private fun sameDetailOrBareArea(stored: String, incoming: String): Boolean {
         if (!hasConcreteDetail(stored, incoming)) return PlaceNormalizer.samePlace(stored, incoming)
         return PlaceNormalizer.sameDetailPlace(stored, incoming)
+    }
+
+    /**
+     * **경유지 유무·순서만 다르게 읽힌 같은 콜** — [WAYPOINT_VARIANT_WINDOW_MS](10분) 안 (v1.1.38).
+     *
+     * 실기기(2026-12-24 23:41~23:47, 티맵 대리)에서 `29,000원` 콜 하나가
+     * `구갈동 → 신갈동`(경유지 빠짐) · `구갈동 → 신갈동 → 구갈동`(경유지·도착지 뒤바뀜) ·
+     * 다시 `구갈동 → 신갈동` 으로 세 번 들어왔다. 같은 화면을 5~6분 뒤 다시 읽은 것은
+     * 5분짜리 경유콜 창을 넘기고, 목록 글자가 화면마다 달라 24시간 상세 주소 견줌에도 빗나갔다.
+     *
+     * 조건(모두 만족):
+     * - 10분 안 · 같은 프로그램 · 같은 금액 · **잡은 콜**
+     * - 출발지 동([PlaceNormalizer.dongOf])이 같다
+     * - from·via·to 에서 찾은 **동네 묶음이 같고 두 곳 이상**이다 — 경유지가 빠지거나 도착지 자리에 들어가도
+     *   같은 두 동네가 나온다 (`{구갈동, 신갈동}`)
+     *
+     * 돌려주는 줄은 더 나은 경로를 고른 사본이다([routeQuality]) — 경유지가 있는 쪽, 도착지 동이 출발지 동과
+     * 다른 쪽. [CallIntake] 가 그 경로로 저장하고 이미 장부에 들어간 기록도 고친다.
+     */
+    private fun findWaypointVariantTwin(
+        programId: String,
+        fromPlace: String,
+        viaPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long
+    ): SeenCall? {
+        if (amount <= 0 || fromPlace.isBlank() || toPlace.isBlank()) return null
+        val incomingTowns = routeTowns(fromPlace, viaPlace, toPlace)
+        if (incomingTowns.size < 2) return null
+        val incomingOrigin = originTown(fromPlace, viaPlace, toPlace) ?: return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - WAYPOINT_VARIANT_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                // 경유지가 한쪽에라도 보일 때만 묶는다 — 경유지 없는 같은 동·다른 건물의 진짜 재운행은 건드리지 않는다
+                val storedVia = call.viaPlace.isNotBlank() || hasViaLabelText(call.fromPlace) ||
+                    hasViaLabelText(call.viaPlace) || hasViaLabelText(call.toPlace)
+                val incomingVia = viaPlace.isNotBlank() || hasViaLabelText(fromPlace) ||
+                    hasViaLabelText(viaPlace) || hasViaLabelText(toPlace)
+                if (!storedVia && !incomingVia) continue
+                if (routeTowns(call.fromPlace, call.viaPlace, call.toPlace) != incomingTowns) continue
+                if (originTown(call.fromPlace, call.viaPlace, call.toPlace) != incomingOrigin) continue
+                val storedQ = routeQuality(call.fromPlace, call.viaPlace, call.toPlace)
+                val incomingQ = routeQuality(fromPlace, viaPlace, toPlace)
+                val useIncoming = incomingQ > storedQ ||
+                    (incomingQ == storedQ && viaPlace.isNotBlank() && call.viaPlace.isBlank())
+                return if (useIncoming) {
+                    call.copy(fromPlace = fromPlace, viaPlace = viaPlace, toPlace = toPlace)
+                } else {
+                    call
+                }
+            }
+        }
+        return null
+    }
+
+    /** from·via·to 에서 찾은 동네 이름 묶음 — 비어 있거나 못 찾은 칸은 뺀다 (v1.1.38) */
+    private fun routeTowns(fromPlace: String, viaPlace: String, toPlace: String): Set<String> =
+        listOf(fromPlace, viaPlace, toPlace)
+            .map { PlaceNormalizer.dongOf(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+    /** 출발지로 볼 동네 — from→via→to 순서로 처음 찾히는 동 (v1.1.38) */
+    private fun originTown(fromPlace: String, viaPlace: String, toPlace: String): String? =
+        listOf(fromPlace, viaPlace, toPlace)
+            .map { PlaceNormalizer.dongOf(it) }
+            .firstOrNull { it.isNotEmpty() }
+
+    /** 경유지 이름표가 붙은 글자 — `경유지1: 구갈동 엘리트빌` (v1.1.38) */
+    private val VIA_LABEL_TEXT = Regex("""(?:^|\s)(?:경유지|경유)\s*\d*\s*[:：)]""")
+
+    /** 글자에 경유지 이름표가 붙었는지 (v1.1.38) */
+    private fun hasViaLabelText(text: String): Boolean = VIA_LABEL_TEXT.containsMatchIn(text)
+
+    /**
+     * 경로 글자의 품질 점수 (v1.1.38) — 같은 콜의 여러 읽기 중 더 나은 경로를 고른다.
+     *
+     * - 경유지가 있으면 +3 (경유지를 잃은 읽기보다 자세하다)
+     * - 출발지와 도착지 동이 다르면 +3, 같으면 −2 (도착지 자리에 경유지가 들어간 뒤바뀐 읽기)
+     * - `경유지1:` 이름표가 장소에 남아 있으면 −5 (잘못 읽힌 흔적)
+     */
+    private fun routeQuality(fromPlace: String, viaPlace: String, toPlace: String): Int {
+        var score = 0
+        if (fromPlace.isNotBlank() && toPlace.isNotBlank() && fromPlace != toPlace) score += 2
+        if (viaPlace.isNotBlank()) score += 3
+        if (VIA_LABEL_TEXT.containsMatchIn(fromPlace) || VIA_LABEL_TEXT.containsMatchIn(toPlace)) score -= 5
+        val fromTown = PlaceNormalizer.dongOf(fromPlace)
+        val toTown = PlaceNormalizer.dongOf(toPlace)
+        if (fromTown.isNotEmpty() && toTown.isNotEmpty()) {
+            if (fromTown != toTown) score += 3 else if (viaPlace.isBlank()) score -= 2
+        }
+        return score
     }
 
     /**

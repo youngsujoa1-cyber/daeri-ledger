@@ -174,6 +174,21 @@ object CallScreenParser {
     /** 경유지 이름표 */
     private val VIA_LABELS = listOf("경유지", "경유")
 
+    /**
+     * 번호가 붙은 경유지 이름표 줄 (v1.1.38) — 티맵 대리 `경유지1: 구갈동 엘리트빌`.
+     * `경유지1:` 은 숫자 때문에 [LABEL_INLINE] 의 이름표에 걸리지 않아 도착지로 읽히곤 했다.
+     */
+    private val VIA_LINE = Regex("""^\s*(?:경유지|경유)\s*(?:(\d+)\s*[:：)]?|[:：)])\s*(.*)$""")
+
+    /** 번호가 붙은 경유지 한 줄 — `경유지1 …` (v1.1.38) */
+    private val VIA_NUMBERED_LINE = Regex("""^\s*(?:경유지|경유)\s*\d+\s*[:：)]?\s*(.+)$""")
+
+    /** 이름표만 있는 경유지 줄 — `경유지1` · `경유지` (v1.1.38) */
+    private val VIA_LABEL_ONLY = Regex("""^\s*(?:경유지|경유)\s*\d*\s*$""")
+
+    /** 장소 앞에 붙은 번호 경유지 이름표 — `경유지1: 구갈동 엘리트빌` → `구갈동 엘리트빌` (v1.1.38) */
+    private val VIA_NUMBERED_PREFIX = Regex("""^\s*(?:경유지|경유)\s*\d+\s*[:：)]\s*""")
+
     private val ALL_LABELS = (FROM_LABELS + TO_LABELS + VIA_LABELS).toSet()
 
     /** 콜 카드에 늘 있는 수락/받기 단추 */
@@ -747,6 +762,10 @@ object CallScreenParser {
             val labels = labelRoute(lines)
             if (labels != null) drafts.add(Draft(labels.route, labels.start, labels.end))
         }
+        // 2-1-1) **이름표가 붙은 경유지 줄이 있는 배차 화면** (v1.1.38 — 티맵 대리 `경유지1: …`)
+        //   `출발 주소 / 상호 / 경유지1: … / 도착 주소 / 상세` 순서를 from·via·to 로 바로 읽는다.
+        //   이 규칙이 없으면 blockDrafts 가 `경유지1: …` 을 도착지로, 도착 주소를 상세로 읽어 뒤바뀐다.
+        if (drafts.isEmpty()) drafts.addAll(waypointDrafts(lines))
         // 2-1) 표 머리 `출발지 | 도착지 | 요금` 아래 한 줄이 한 건인 목록 — 칸을 순서대로 읽는다.
         //     `오더` 탭도 `출발지 | 도착지` 머리를 쓰므로, 오더 목록일 때는 쓰지 않는다 (v1.0.38)
         //     `요금` 머리가 있는 표는 아래 0)에서 행 단위로 읽는다 (v1.0.39)
@@ -2373,6 +2392,18 @@ object CallScreenParser {
         for (i in lines.indices) {
             val line = clean(lines[i])
 
+            // 번호가 붙은 경유지 줄(`경유지1: 구갈동 엘리트빌`) — 여러 경유지를 ` · ` 로 잇는다 (v1.1.38)
+            val numberedVia = VIA_NUMBERED_LINE.matchEntire(line)
+            if (numberedVia != null) {
+                val value = cleanPlace(numberedVia.groupValues[1])
+                if (isPlaceLike(value)) {
+                    via = appendVia(via, value)
+                    if (start < 0) start = i
+                    if (to.isBlank()) end = i
+                }
+                continue
+            }
+
             // `출발: 강남역` 처럼 한 줄에 이름표와 값이 같이 있는 경우
             val inline = LABEL_INLINE.matchEntire(line)
             if (inline != null) {
@@ -2382,8 +2413,8 @@ object CallScreenParser {
                     label in FROM_LABELS && from.isBlank() && isPlaceLike(value) -> {
                         from = value; if (start < 0) start = i; end = i
                     }
-                    label in VIA_LABELS && via.isBlank() && isPlaceLike(value) -> {
-                        via = value; if (start < 0) start = i; end = i
+                    label in VIA_LABELS && isPlaceLike(value) -> {
+                        via = appendVia(via, value); if (start < 0) start = i; end = i
                     }
                     label in TO_LABELS && to.isBlank() && isPlaceLike(value) -> {
                         to = value; if (start < 0) start = i; end = i
@@ -2402,8 +2433,8 @@ object CallScreenParser {
                     prefixed in FROM_LABELS && from.isBlank() && isPlaceLike(value) -> {
                         from = value; if (start < 0) start = i; end = i
                     }
-                    prefixed in VIA_LABELS && via.isBlank() && isPlaceLike(value) -> {
-                        via = value; if (start < 0) start = i; end = i
+                    prefixed in VIA_LABELS && isPlaceLike(value) -> {
+                        via = appendVia(via, value); if (start < 0) start = i; end = i
                     }
                     prefixed in TO_LABELS && to.isBlank() && isPlaceLike(value) -> {
                         to = value; if (start < 0) start = i; end = i
@@ -2418,8 +2449,8 @@ object CallScreenParser {
                 line in FROM_LABELS && from.isBlank() -> {
                     from = value; if (start < 0) start = i
                 }
-                line in VIA_LABELS && via.isBlank() -> {
-                    via = value; if (start < 0) start = i
+                line in VIA_LABELS -> {
+                    via = appendVia(via, value); if (start < 0) start = i
                 }
                 line in TO_LABELS && to.isBlank() -> {
                     to = value; end = i + 1
@@ -2429,6 +2460,108 @@ object CallScreenParser {
         if (from.isBlank() || to.isBlank() || from == to) return null
         if (start < 0 || end < start) return null
         return LabelRoute(Route(from, via, to), start, end)
+    }
+
+    /** 경유지들을 ` · ` 로 이어 담는다 — 같은 값이 두 번 들어오면 한 번만 (v1.1.38) */
+    private fun appendVia(existing: String, value: String): String {
+        if (value.isBlank()) return existing
+        if (existing.isBlank()) return value
+        if (existing.split(" · ").contains(value)) return existing
+        return "$existing · $value"
+    }
+
+    /**
+     * **이름표가 붙은 경유지 줄이 있는 배차 화면** (v1.1.38 — 티맵 대리 `고객과의 만남`).
+     *
+     * 실기기 캡처(2026-12-24 23:45, `com.tmapmobility.drive.driver`) 18줄:
+     * `용인시 기흥구 구갈동 361-3` / `오리촌` / `경유지1: 구갈동 엘리트빌` / `용인시 기흥구 신갈동 736` / `신흥덕 롯데캐슬 레이시티 102동`
+     * 처럼 출발지 주소·상호(2줄) 아래에 `경유지1:` 줄, 그 아래 도착지 주소·상세(2줄)가 이어진다.
+     * `경유지1:` 는 숫자 때문에 [LABEL_INLINE] 에 걸리지 않았고, [blockDrafts] 의 3줄 블록이
+     * `경유지1: 구갈동 엘리트빌` 을 도착지로, `용인시 기흥구 신갈동 736` 을 상세 주소로 읽어
+     * **경유지와 도착지가 뒤바뀌었다** (`구갈동 → 신갈동 → 구갈동`).
+     *
+     * 이 규칙은 경유지 줄을 먼저 떼어 `from = 출발 주소`, `via = 경유지`, `to = 도착 주소` 로 만든다.
+     * `경유지1:`·`경유지2:` 가 연달아 있으면 ` · ` 로 이어 다중 경유지로 담는다.
+     */
+    private fun waypointDrafts(lines: List<String>): List<Draft> {
+        val out = ArrayList<Draft>()
+        var i = 0
+        while (i < lines.size && out.size < MAX_CARDS) {
+            val firstLine = clean(lines[i])
+            if (viaValueOf(firstLine) == null && !VIA_LABEL_ONLY.matches(firstLine)) {
+                i++
+                continue
+            }
+            val vias = ArrayList<String>()
+            var last = i
+            var j = i
+            while (j < lines.size) {
+                val text = clean(lines[j])
+                val value = viaValueOf(text)
+                if (value == null && !VIA_LABEL_ONLY.matches(text)) break
+                if (value != null) {
+                    if (value.isNotEmpty() && value !in vias) vias.add(value)
+                } else if (j + 1 < lines.size) {
+                    // 이름표만 있는 줄(`경유지1`) — 다음 줄이 경유지 이름이다
+                    val next = cleanPlace(lines[j + 1])
+                    if (next.isNotBlank() && viaValueOf(clean(lines[j + 1])) == null && isPlaceLike(next)) {
+                        if (next !in vias) vias.add(next)
+                        j++
+                    }
+                }
+                last = j
+                j++
+            }
+            if (vias.isNotEmpty()) {
+                val fromBlock = placeBlockBefore(lines, i)
+                val toBlock = placeBlockAfter(lines, last)
+                val fromIdx = fromBlock.firstOrNull { looksLikeAddress(cleanPlace(lines[it])) } ?: fromBlock.firstOrNull()
+                val toIdx = toBlock.firstOrNull { looksLikeAddress(cleanPlace(lines[it])) } ?: toBlock.firstOrNull()
+                if (fromIdx != null && toIdx != null) {
+                    val from = cleanPlace(lines[fromIdx])
+                    val to = cleanPlace(lines[toIdx])
+                    if (isPlaceLike(from) && isPlaceLike(to) && from != to) {
+                        out.add(Draft(Route(from, vias.joinToString(" · "), to), fromIdx, toBlock.last()))
+                    }
+                }
+            }
+            i = last + 1
+        }
+        return out
+    }
+
+    /** 줄이 경유지 이름표 줄이면 그 값(빈 값일 수 있다)을, 아니면 null (v1.1.38) */
+    private fun viaValueOf(line: String): String? {
+        val match = VIA_LINE.matchEntire(line) ?: return null
+        return cleanPlace(match.groupValues[2])
+    }
+
+    /** [at] 바로 위로 이어진 장소 같은 줄들 — 위에서 아래 순서 (v1.1.38) */
+    private fun placeBlockBefore(lines: List<String>, at: Int): List<Int> {
+        val out = ArrayList<Int>()
+        var k = at - 1
+        while (k >= 0 && out.size < 4) {
+            val text = clean(lines[k])
+            if (viaValueOf(text) != null || VIA_LABEL_ONLY.matches(text)) break
+            if (!isPlaceLike(cleanPlace(lines[k]))) break
+            out.add(0, k)
+            k--
+        }
+        return out
+    }
+
+    /** [at] 바로 아래로 이어진 장소 같은 줄들 — 위에서 아래 순서 (v1.1.38) */
+    private fun placeBlockAfter(lines: List<String>, at: Int): List<Int> {
+        val out = ArrayList<Int>()
+        var k = at + 1
+        while (k < lines.size && out.size < 4) {
+            val text = clean(lines[k])
+            if (viaValueOf(text) != null || VIA_LABEL_ONLY.matches(text)) break
+            if (!isPlaceLike(cleanPlace(lines[k]))) break
+            out.add(k)
+            k++
+        }
+        return out
     }
 
     /**
@@ -3248,6 +3381,8 @@ object CallScreenParser {
     /** 장소 글자에서 이름표·요금 꼬리표·거리(`약 3.2km`)·인원(`(2명)`)을 떼어 낸다 */
     private fun cleanPlace(text: String): String {
         var value = clean(text)
+        // 번호가 붙은 경유지 이름표 제거 (v1.1.38) — `경유지1: 구갈동 엘리트빌` → `구갈동 엘리트빌`
+        value = VIA_NUMBERED_PREFIX.replace(value, "").trim()
         // 앞에 붙은 이름표 제거: "출발 강남역", "도착지: 역삼동"
         for (label in ALL_LABELS) {
             if (value.startsWith("$label ") || value.startsWith("$label:")) {
