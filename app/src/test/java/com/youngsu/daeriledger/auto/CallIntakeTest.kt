@@ -2673,4 +2673,92 @@ class CallIntakeTest {
         assertEquals(23_200, ride.net)
         assertEquals(PaymentType.CARD, ride.payment)
     }
+
+    // ============================================================ v1.1.39
+    // 사용자 2026-12-25 21:32 제보 — 처음 뜼 요약 카드(`정자동 킨스타워 → 수원시 영통구 망포동 488`, 경유지 없음) 뒤
+    // 30초 뒤 배차 화면(`경유지1: 죽전동` 둥줄 경유지)를 읽었는데도 `오늘 운행` 카드가 `정자동 → 망포동` 으로 남았다.
+
+    /** 배차 전 요약 카드 — 출발 `정자동 킨스타워`, 경유지 없음, 도착 `수원시 영통구 망포동 488`, 실수익 40,000P */
+    private fun tmapSummaryCard() = listOf(
+        "티맵 대리 기사님",
+        "콜 취소",
+        "정자동 킨스타워 → 수원시 영통구 망포동 488",
+        "실수익 40,000P"
+    )
+
+    /** 실기기 티맵 배차 화면 17줄 원문 그대로 (2026-12-25 21:34) */
+    private fun tmapDeathJeonWaypointCapture() = listOf(
+        "출발지로 이동",
+        "콜 취소",
+        "티맵콜",
+        "르노(삼성) 그랑 콜레오스 하... | 14******",
+        "고객과의 대화",
+        "받은 메시지가 없습니다.",
+        "대화하기",
+        "전화하기",
+        "성남시 분당구 정자동 25-1",
+        "킨스타워",
+        "경유지1: 죽전동",
+        "e편한세상죽전프리미어포레아파트",
+        "수원시 영통구 망포동 488",
+        "망포늘푸른벽산아파트 112동",
+        "지도로 위치보기",
+        "실수익 40,000P",
+        "고객에게 도착알림"
+    )
+
+    @Test
+    fun `v1_1_39 - 요약 카드 뒤 죽전동 경유지 배차 화면이 오면 경유지까지 한 건으로 들어간다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_700_200_000_000L
+        val label = "TMAP 대리 기사님"
+
+        // ① 21:32 요약 카드 — 경유지 없이 먼저 잡힌다 (떴던 콜)
+        val first = intake.handleScreen(tmap, tmapSummaryCard(), now = t0, appLabel = label)!!
+        assertTrue(first.storedNew)
+        assertEquals(CallStatus.DROPPED, first.call.status)
+        assertEquals("정자동 킨스타워", first.call.fromPlace)
+        assertEquals("", first.call.viaPlace)
+        assertEquals("수원시 영통구 망포동 488", first.call.toPlace)
+        assertEquals(1, store.count())
+        assertEquals("배차 전에는 장부에 들어가지 않는다", 0, repo.counts().first)
+
+        // ② 30초 뒤 `경유지1: 죽전동` 배차 화면 — 새 줄 없이 기존 줄을 올리고 경유지를 채운다
+        val second = intake.handleScreen(tmap, tmapDeathJeonWaypointCapture(), now = t0 + 30_000L, appLabel = label)!!
+        assertFalse("같은 콜인데 새 줄이 또 생겼어요", second.storedNew)
+        assertEquals(1, store.count())
+        assertEquals("장부에는 한 건만", 1, repo.counts().first)
+
+        val merged = store.byId(first.call.id)!!
+        assertEquals(CallStatus.ASSIGNED, merged.status)
+        assertEquals("경유지가 기존 줄에 합쳐져야 해요", "죽전동 e편한세상죽전프리미어포레아파트", merged.viaPlace)
+        assertEquals("도착지는 망포동 주소 그대로", "수원시 영통구 망포동 488", merged.toPlace)
+
+        val ride = repo.rideById(second.ride!!.id)!!
+        assertEquals("정자동", ride.fromPlace)
+        assertTrue("경유지에 죽전동: ${ride.viaPlace}", ride.viaPlace.contains("죽전동"))
+        assertEquals("망포동", ride.toPlace)
+        assertEquals(50_000, ride.gross)
+        assertEquals(40_000, ride.net)
+        assertEquals(PaymentType.CARD, ride.payment)
+    }
+
+    @Test
+    fun `v1_1_39 - 이미 들어간 경유지가 있는 줄은 경유지 없는 화면을 다시 읽어도 경유지를 지우지 않는다`() {
+        val t0 = 1_700_300_000_000L
+        val label = "TMAP 대리 기사님"
+        val full = tmapDeathJeonWaypointCapture()
+        val noVia = full.filterNot { it.startsWith("경유지") }.filterNot { it.startsWith("e편한세상") }
+
+        val first = intake.handleScreen(tmap, full, now = t0, appLabel = label)!!
+        assertTrue(first.storedNew)
+        val via = store.byId(first.call.id)!!.viaPlace
+        assertTrue("경유지에 죽전동: $via", via.contains("죽전동"))
+
+        // 경유지 줄이 빠진 화면이 30초 뒤 다시 읽혀도 경유지는 남는다
+        val second = intake.handleScreen(tmap, noVia, now = t0 + 30_000L, appLabel = label)!!
+        assertFalse(second.storedNew)
+        assertEquals(1, store.count())
+        assertEquals("경유지를 빈 값으로 객체 쓰지 않는다", via, store.byId(first.call.id)!!.viaPlace)
+    }
 }

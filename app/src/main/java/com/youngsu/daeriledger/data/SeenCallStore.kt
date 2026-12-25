@@ -485,7 +485,7 @@ class SeenCallStore(context: Context) {
         // 7. 같은 도착지·같은 금액 (2시간) — 출발지 표기만 달라진 같은 콜의 화면 전환 (v1.0.55 · v1.0.64)
         //    상세(잡은 콜) 화면에서 출발지가 다르게 읽힌 경우만 본다 — 스쳐간 떴던 콜끼리 묶지 않는다
         if (newStatus.isDriven) {
-            findSameDestinationTwin(programId, fromPlace, toPlace, amount, now)?.let { return it }
+            findSameDestinationTwin(programId, fromPlace, toPlace, amount, now, viaPlace)?.let { return it }
         }
         val since = now - maxOf(windowMs, SAME_ROUTE_WINDOW_MS)
         var mergeCandidate: SeenCall? = null
@@ -1012,7 +1012,9 @@ class SeenCallStore(context: Context) {
         fromPlace: String,
         toPlace: String,
         amount: Int,
-        now: Long
+        now: Long,
+        /** 새로 읽힌 화면의 경유지 — 기존 줄에 비어 있을 때만 채운다 (v1.1.39) */
+        viaPlace: String = ""
     ): SeenCall? {
         if (amount <= 0 || toPlace.isBlank()) return null
         db.query(
@@ -1031,10 +1033,23 @@ class SeenCallStore(context: Context) {
                 if (differentTown) continue
                 // 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 이 줄의 차단은 이미 풀렸다
                 if (call.status.isDriven && hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)) continue
-                return call
+                // v1.1.39 — 요약 카드처럼 경유지 없이 먼저 잡힌 줄에 새 화면에서 읽힌 경유지를 합쳐 돌려준다
+                return withMergedVia(call, viaPlace)
             }
         }
         return null
+    }
+
+    /**
+     * 기존 줄의 경유지가 비어 있고 새로 읽힌 화면에 경유지가 있으면 그 값을 채운 사본을 돌려준다 (v1.1.39).
+     *
+     * 실기기 제보(2026-12-25 21:32): 요약 카드(`정자동 킨스타워 → 수원시 영통구 망포동 488`, 경유지 없음)가 먼저
+     * 저장된 뒤 배차 화면(`경유지1: 죽전동`)을 읽었는데, 중복 판정이 **경유지가 빈 옛 줄을 그대로** 돌려주어
+     * `죽전동` 이 통째로 버려졌다. 이미 들어 있는 경유지는 새 화면에 없거나 짧더라도 지우지 않는다.
+     */
+    private fun withMergedVia(call: SeenCall, viaPlace: String): SeenCall {
+        if (call.viaPlace.isNotBlank() || viaPlace.isBlank()) return call
+        return call.copy(viaPlace = viaPlace)
     }
 
     /**

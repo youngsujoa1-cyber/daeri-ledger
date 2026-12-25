@@ -193,6 +193,15 @@ class CallIntake(
             // v1.0.69 — **결제 칸이 없는 화면**(목록·배차 표)으로 다시 읽었을 때는 먼저 읽은 값을 지우지 않는다
             //  (`후불` 이라고 적힌 배차 상세를 본 뒤 결제 칸이 없는 목록을 다시 읽어도 현금으로 뒤집히지 않게)
             val nextPayment = if (parsed.paymentKnown) parsed.payment else duplicate.payment
+            // v1.1.39 — 처음 읽은 줄(요약 카드)에 없던 경유지가 새 화면(`경유지1: 죽전동` 배차 화면)에서 읽히면
+            //  기존 줄의 빈 경유지를 채운다. 이미 들어 있는 경유지는 새 화면에 없거나 짧더라도 지우지 않는다.
+            //  (중복 규칙이 경유지 빈 옛 줄을 돌려준 경우에도 여기서 `죽전동` 을 잃지 않는다)
+            val mergedVia = if (parsed.viaPlace.isNotBlank() && duplicate.viaPlace.isBlank()) {
+                parsed.viaPlace
+            } else {
+                duplicate.viaPlace
+            }
+            val routeBase = if (mergedVia != duplicate.viaPlace) duplicate.copy(viaPlace = mergedVia) else duplicate
             // v1.1.1 — 배차·운행 완료 시각을 한 번만 남겨 운행 시간을 계산할 근거로 쓴다
             val nextAssignedAt = duplicate.assignedAt.takeIf { it > 0L }
                 ?: if (nextStatus.isDriven) now else 0L
@@ -232,14 +241,15 @@ class CallIntake(
             }
             // v1.0.68 — 경유콜이 화면마다 다르게 읽혀 구간이 보태졌으면 그 줄의 경로도 바로 고친다
             //  (`석촌동 → 성곡동` 으로 들어온 같은 65,000원 콜이 `석촌동 → 성곡동 → 안산원시동` 으로 정리된다)
+            // v1.1.39 — 새 화면에서 읽힌 경유지([mergedVia])까지 반영하고, 장부 기록 보정도 그 사본으로 한다
             val routeRepaired = store.updateRouteIfChanged(
-                duplicate.id, duplicate.fromPlace, duplicate.viaPlace, duplicate.toPlace
+                routeBase.id, routeBase.fromPlace, routeBase.viaPlace, routeBase.toPlace
             )
-            if (routeRepaired) repaired = repairEnteredRide(duplicate) || repaired
+            if (routeRepaired) repaired = repairEnteredRide(routeBase) || repaired
             // v1.0.69 — 결제 방식이 새로 확인됐으면 **이미 장부에 들어간 기록**도 같이 고친다
             //  (목록·배차 표에서 `현금` 기본값으로 먼저 들어간 콜이 상세 화면에서 `후불`로 확인된 경우)
             if (nextPayment != duplicate.payment) {
-                repaired = repairEnteredPayment(duplicate.copy(payment = nextPayment)) || repaired
+                repaired = repairEnteredPayment(routeBase.copy(payment = nextPayment)) || repaired
             }
             // v1.1.1 — 운행을 마친 콜이면 배차→완료 사이 시간을 계산해 **이미 장부에 들어간 기록**의
             //  운행 시간을 채운다(적어 둔 값이 있으면 그대로 둔다). 계산이 안 되면 아무것도 안 한다
@@ -250,7 +260,7 @@ class CallIntake(
             // 상태가 앞으로 갔으면(배차 → 운행 완료) 무시했던 콜도 다시 확인 대상으로 올린다
             val reopened = duplicate.dismissed && nextStatus != duplicate.status
             if (reopened) store.markDismissed(duplicate.id, false)
-            call = duplicate.copy(
+            call = routeBase.copy(
                 status = nextStatus,
                 amount = nextAmount,
                 payment = nextPayment,
