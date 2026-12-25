@@ -954,6 +954,11 @@ object CallScreenParser {
                 else -> statusFor(statusText, allowDetail = tabbedDetailCard)
             }
             val paymentRead = readPayment(paymentTexts)
+            // v1.1.40 — 티맵 현금 콜에 보너스(지원금)가 붙어 `실수익` 이 현금 × 0.8 보다 크면
+            //  실수익 금액을 수수료 차감 후 금액으로 보고 저장한다 (readPayment 가 후불로 판정한다).
+            //  예) `고객에게 받을 현금 48,000원` + `실수익 42,400P (보너스 포함)` → 42,400 저장 → ÷0.8 = 53,000원
+            val bonusNet = tmapBonusNetAmount(paymentTexts)
+            val finalAmount = bonusNet ?: amount
             // v1.1.1 — 예약 콜은 배차 화면에 떠 있어도 **지금 넣지 않는다** — 손님을 만나 `운행시작`
             //  으로 바뀔 때(또는 예약 시각이 지난 뒤) 장부에 들어간다. 그전에는 `떴던 콜` 로만 남는다.
             val reservedAhead = status.isDriven && isReservedAhead(draft.ownLines.ifEmpty { window })
@@ -984,7 +989,7 @@ object CallScreenParser {
                     fromPlace = from,
                     viaPlace = draft.route.via,
                     toPlace = to,
-                    amount = amount,
+                    amount = finalAmount,
                     payment = paymentRead.type,
                     paymentKnown = paymentRead.marked,
                     status = finalStatus,
@@ -2920,6 +2925,8 @@ object CallScreenParser {
     fun detectAmount(texts: List<String>): Int {
         val lines = texts.map { clean(it) }
         if (lines.isEmpty()) return 0
+        // v1.1.40 — 티맵 현금 콜의 보너스 화면은 현금이 아니라 실수익 금액이 요금이다
+        tmapBonusNetAmount(texts)?.let { return it }
         val anchors = routeAnchorIndices(lines)
 
         var nearScore = -1
@@ -3012,8 +3019,12 @@ object CallScreenParser {
     /**
      * 도로명·지번 주소 끝의 숫자 — `수원평동로100`, `성내동 404-24`.
      * 이것을 요금(`100` → 100,000원)으로 읽으면 안 된다 (v1.0.38 실기기 로지 배차 표).
+     *
+     * **v1.1.40** — `리`·`읍`·`면`·`가` 도 주소 꼬리표다. 읍·면 아래 리 이름 끝 번지
+     * (`금왕읍/무극리 93`, 2026-12-26 01:03 콜마너 제보)가 `93,000원` 으로 읽혔고,
+     * 그 값이 구간 가까이(score 60) 있어서 떨어진 진짜 요금 `60,000원`(score 100)을 눌렀다.
      */
-    private val ROAD_NUMBER = Regex("""[가-힣]\s*(?:로|길|동)\s*\d""")
+    private val ROAD_NUMBER = Regex("""[가-힣]\s*(?:로|길|동|리|읍|면|가)\s*\d""")
 
     private fun bareIntTokens(text: String, nearRoute: Boolean): List<Money> {
         val out = ArrayList<Money>(2)
@@ -3334,6 +3345,9 @@ object CallScreenParser {
                 }
             }
         }
+        // v1.1.40 — 티맵 현금 콜에 보너스(지원금)가 붙어 실수익이 현금 × 0.8 보다 크면
+        //  실수익 금액이 수수료 차감 후 금액이므로 후불(÷0.8 역산)으로 본다
+        val bonusNet = tmapBonusNetAmount(texts)
         return PaymentRead(
             type = when {
                 // **`현금 0원` 은 언제나 후불이다 (v1.1.21 — 사용자 재확인).**
@@ -3342,6 +3356,8 @@ object CallScreenParser {
                 //  다른 `현금 …원` 줄이 있어도 이 규칙이 이긴다 (사용자: `"후불인데현금잡힘"`,
                 //  `"현금 0원은 무조건 후불"`).
                 zeroCash -> PaymentType.CARD
+                // v1.1.40 — 티맵 현금 + 보너스 화면: 실수익 금액(수수료 차감 후)이 이긴다
+                bonusNet != null -> PaymentType.CARD
                 // 현금 칸에 0원보다 큰 금액이 적혀 있으면 현금이다 — `예상 후불요금` 이 함께 있어도 현금이 이긴다
                 cashPaid -> PaymentType.CASH
                 // `예상 후불요금 : 35,000원` 이 0원보다 크게 적힌 화면은 **후불**이다 (v1.0.69)
@@ -3421,6 +3437,85 @@ object CallScreenParser {
 
     /** `현금` 이름표 바로 밑줄의 금액 — `0원` · `35,000원` · `0` */
     private val CASH_AMOUNT_NEXT_LINE = Regex("""^(\d[\d,]*)\s*원?$""")
+
+    // ------------------------------------------------------------- 티맵 보너스 (v1.1.40)
+
+    /** `고객에게 받을 현금 48,000원` — 현금으로 받을 금액 (v1.1.40) */
+    private val CASH_TO_RECEIVE = Regex("""받을\s*현금\s*[:：]?\s*(\d[\d,]*)""")
+
+    /** `실수익 42,400P (보너스 포함)` — 실수익 이름표 뒤 금액 (v1.1.40) */
+    private val NET_EARNINGS_AMOUNT = Regex("""(?:실수익|실수령)\s*[:：]?\s*(\d[\d,]*)""")
+
+    /** 이름표 줄과 금액 줄이 나뉜 `실수익` · `받을 현금` 의 아랫줄 — `42,400P` · `48,000원` */
+    private val AMOUNT_ONLY_NEXT = Regex("""^(\d[\d,]*)\s*(?:원|포인트|[Pp])?(?:\s*\(.*\))?$""")
+
+    /** 티맵 보너스 화면의 꼬리표 — `(보너스 포함)` */
+    private const val BONUS_WORD = "보너스"
+
+    /** 정상 현금 콜(`현금 × 0.8`)과 가르는 여유 — 반올림으로는 넘지 않는 값 (v1.1.40) */
+    private const val BONUS_TOLERANCE = 100
+
+    /**
+     * **티맵 현금 콜에 붙은 보너스(지원금) — v1.1.40** (실기기 2026-12-26 00:41 제보).
+     *
+     * 화면: `고객에게 받을 현금 48,000원` / `실수익 42,400P (보너스 포함)`.
+     * 48,000원에서 수수료 20%를 떼면 실수익이 38,400원이어야 하는데, 티맵이 지원금 4,000원을 더해
+     * `실수익 42,400P` 로 적는다. v1.1.33 규칙은 현금 금액이 있으면 무조건 현금이 이겨서
+     * 이 보너스 4,000원이 장부에서 사라졌다 (48,000원 총매출 · 실수익 36,816원).
+     *
+     * 그래서 **현금 금액과 `실수익` 금액이 함께 있고**,
+     *  · `실수익` 줄(또는 바로 위·아래 줄)에 `보너스` 가 있거나
+     *  · 실수익 > 현금 × 0.8 + 100
+     * 이면 실수익 금액을 **수수료 차감 후 금액**으로 본다 — 42,400 ÷ 0.8 = 53,000원(총매출),
+     * 수수료 10,600원, 순수익 42,400원(보험 전).
+     *
+     * 일반 현금 콜(`고객에게 받을 현금 29,000원` + `실수익 23,200P`, 23,200 == 29,000 × 0.8)은
+     * 지금까지처럼 현금 29,000원 그대로다 (v1.1.33).
+     *
+     * @return 실수익 금액 — 보너스가 붙은 화면이 아니면 null
+     */
+    private fun tmapBonusNetAmount(texts: List<String>): Int? {
+        val lines = texts.map { clean(it) }
+        if (lines.isEmpty()) return null
+        // 1) 현금으로 받을 금액 — `고객에게 받을 현금 48,000원`
+        var cash = 0
+        for (i in lines.indices) {
+            val line = lines[i]
+            CASH_TO_RECEIVE.find(line)?.let { m ->
+                m.groupValues[1].replace(",", "").toIntOrNull()?.let { if (it > 0) cash = it }
+            }
+            if (cash <= 0 && line.contains("받을 현금")) {
+                AMOUNT_ONLY_NEXT.find(lines.getOrNull(i + 1)?.trim().orEmpty())?.let { m ->
+                    m.groupValues[1].replace(",", "").toIntOrNull()?.let { if (it > 0) cash = it }
+                }
+            }
+            if (cash > 0) break
+        }
+        if (cash <= 0) return null
+        // 2) `실수익 42,400P` — 수수료 차감 후 금액
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (NET_LABELS.none { line.contains(it) }) continue
+            var net = 0
+            var valueIndex = i
+            NET_EARNINGS_AMOUNT.find(line)?.let { m ->
+                net = m.groupValues[1].replace(",", "").toIntOrNull() ?: 0
+            }
+            if (net <= 0) {
+                AMOUNT_ONLY_NEXT.find(lines.getOrNull(i + 1)?.trim().orEmpty())?.let { m ->
+                    net = m.groupValues[1].replace(",", "").toIntOrNull() ?: 0
+                    valueIndex = i + 1
+                }
+            }
+            if (net !in MIN_AMOUNT..MAX_AMOUNT) continue
+            val bonusNear = (maxOf(0, valueIndex - 1)..minOf(lines.size - 1, valueIndex + 1))
+                .any { lines[it].contains(BONUS_WORD) }
+            if (bonusNear || net > Math.round(cash * 0.8) + BONUS_TOLERANCE) return net
+            // 실수익 줄은 있지만 보너스가 아니다 — 일반 현금 콜(v1.1.33) 그대로 둔다
+            return null
+        }
+        return null
+    }
 
     // ------------------------------------------------------------- 정리
 

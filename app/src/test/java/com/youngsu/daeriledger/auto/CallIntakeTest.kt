@@ -2761,4 +2761,71 @@ class CallIntakeTest {
         assertEquals(1, store.count())
         assertEquals("경유지를 빈 값으로 객체 쓰지 않는다", via, store.byId(first.call.id)!!.viaPlace)
     }
+
+    // ============================================================ v1.1.40
+    // 사용자 2026-12-26 00:41 제보 — 티맵 현금 콜 `고객에게 받을 현금 48,000원` + `실수익 42,400P (보너스 포함)`
+    //  · v1.1.33 규칙(현금이 이긴다)으로는 48,000원 총매출 · 실수익 36,816원으로 저장돼 지원금 4,000원이 사라졌다.
+    //  · 실수익 42,400원이 수수료 차감 후 금액 → 42,400 ÷ 0.8 = 53,000원 총매출 · 수수료 10,600원 · 순수익 42,400원(보험 전)
+
+    @Test
+    fun `v1_1_40 - 티맵 보너스 현금 콜은 총매출 53,000원 · 순수익 42,400원으로 장부에 들어간다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            tmap,
+            listOf(
+                "고객센터", "운행중", "신고하기",
+                "오산시 원동 805-1", "원동청구아파트",
+                "안성시 대덕면 466-9", "신화원룸",
+                "티맵으로 길안내",
+                "고객에게 받을 현금 48,000원", "실수익 42,400P (보너스 포함)", "운행완료"
+            ),
+            now = 55_000_000L,
+            appLabel = "TMAP 대리 기사님"
+        )!!
+        assertEquals("tmap", outcome.call.programId)
+        assertEquals("실수익 42,400 을 저장해요", 42_400, outcome.call.amount)
+        assertEquals("보너스 화면은 후불(÷0.8 역산)로 봐요", PaymentType.CARD, outcome.call.payment)
+        assertTrue("출발지는 원동이어야 해요: ${outcome.call.fromPlace}", outcome.call.fromPlace.contains("원동"))
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals("42,400 ÷ 0.8 = 53,000원", 53_000, ride.gross)
+        assertEquals("수수료 20% = 10,600원", 10_600, ride.feeAmount)
+        assertEquals("보험 전 순수익 42,400원", 42_400, ride.net)
+        assertEquals("대덕면", ride.toPlace)
+    }
+
+    // ---- v1.1.40 (2) 콜마너 번지 숫자 오인 — 2026-12-26 01:03 제보 (`충북 음성군 금왕읍` / `금왕읍/무극리 93`)
+    //  번지 `93` 이 `93,000원` 으로 장부에 들어갔다 (01:03 가사동 → 금왕읍 93,000원 · 실수익 70,163원).
+
+    @Test
+    fun `v1_1_40 - 콜마너 금왕읍 무극리 93 상세 화면은 60,000원 현금으로 장부에 들어간다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen(
+            "com.callmanerdriver2sharp1",
+            listOf(
+                "고객전화", "상황실",
+                "지사명", "카카오T대리(카카오T대리)",
+                "고객명", "***",
+                "출발지", "경기 안성시 가사동", "(제휴)보개농업협동조합",
+                "도착지", "충북 음성군 금왕읍", "금왕읍/무극리 93",
+                "출도", "경로거리 : 43.6km", "(예상소요시간 : 36분)",
+                "적요", "/",
+                "요금", "60,000원 (예상 수익금: 47,436원)",
+                "현금", "60000원",
+                "입금합계", "합계 : 0원",
+                "차감합계", "합계 : 12,564원", "예상 운행수수료 : 12,000원", "예상 고용보험료 : 261원", "예상 산재보험료 : 303원",
+                "고객위치", "출도경로", "길안내", "배차 취소", "도착 알림"
+            ),
+            now = 56_000_000L,
+            appLabel = "콜마너"
+        )!!
+        assertEquals("colmaner", outcome.call.programId)
+        assertEquals("번지 93 이 아니라 요금 60,000원이에요", 60_000, outcome.call.amount)
+        assertEquals("현금 60000원", PaymentType.CASH, outcome.call.payment)
+        assertTrue("출발지는 가사동: ${outcome.call.fromPlace}", outcome.call.fromPlace.contains("가사동"))
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals("현금 60,000원을 그대로 총매출로 써요 (÷0.8 역산 없음)", 60_000, ride.gross)
+        assertEquals("수수료 20% = 12,000원", 12_000, ride.feeAmount)
+        assertEquals(PaymentType.CASH, ride.payment)
+        assertEquals("금왕읍", ride.toPlace)
+    }
 }

@@ -102,4 +102,39 @@ class PayoutTest {
         assertEquals(6_000, ride.fee)
         assertEquals(24_000, ride.net)
     }
+
+    @Test
+    fun `v1_1_40 - 티맵 보너스 실수익 42,400원은 총매출 53,000원 · 보험 전 순수익 42,400원이다`() {
+        // 2026-12-26 00:41 제보 — `고객에게 받을 현금 48,000원` / `실수익 42,400P (보너스 포함)`.
+        //  화면의 현금 48,000원을 그대로 총매출로 잡으면 티맵 지원금 4,000원이 사라진다.
+        //  실수익 42,400원을 수수료 차감 후 금액으로 보면 42,400 ÷ 0.8 = 53,000원이다.
+        val bonus = Payout.calculate(
+            input = 42_400,
+            tip = 0,
+            feePercent = 20.0,
+            tipFeePercent = 20.0,
+            insurancePerCall = 0,
+            employmentInsurancePercent = 0.0,
+            netShown = Payout.netShownFor("tmap", true, PaymentType.CARD)
+        )
+        assertEquals(53_000, bonus.gross)
+        assertEquals(10_600, bonus.fee)
+        assertEquals(42_400, bonus.net)
+        // 현금 48,000원이 그대로 총매출이 되던 예전 저장값이 아니다
+        assertTrue(bonus.gross != 48_000)
+        // 보험 3.3% 를 떼면 총매출·수수료는 그대로고 보험 1,749원 · 순수익 40,651원
+        val taxed = Payout.calculate(
+            input = 42_400,
+            tip = 0,
+            feePercent = 20.0,
+            tipFeePercent = 20.0,
+            insurancePerCall = 0,
+            employmentInsurancePercent = 3.3,
+            netShown = Payout.netShownFor("tmap", true, PaymentType.CARD)
+        )
+        assertEquals(53_000, taxed.gross)
+        assertEquals(10_600, taxed.fee)
+        assertEquals(1_749, taxed.insurance)
+        assertEquals(40_651, taxed.net)
+    }
 }

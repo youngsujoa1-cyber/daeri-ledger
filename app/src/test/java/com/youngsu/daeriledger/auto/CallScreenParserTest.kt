@@ -4233,4 +4233,214 @@ class CallScreenParserTest {
         assertEquals("용인시 기흥구 신갈동 736", call.toPlace)
         assertEquals(23_200, call.amount)
     }
+
+    // ============================================================ v1.1.40
+    // 사용자 2026-12-26 00:41 제보 — 티맵 대리 현금 콜 `고객에게 받을 현금 48,000원` +
+    // `실수익 42,400P (보너스 포함)`. 48,000 × 0.8 = 38,400이어야 할 실수익에 티맵 지원금 4,000이 붙어
+    // 42,400P → 42,400 ÷ 0.8 = 53,000원콜 (충매출 53,000 · 수수료 10,600 · 순수익 42,400 보험 전).
+
+    /** 실기기 티맵 대리 운행중 화면 그대로 (00:41 오산 원동 → 안성 대덕면 캡처) */
+    private fun tmapBonusCashScreen(netLine: String = "실수익 42,400P (보너스 포함)") = listOf(
+        "고객센터", "운행중", "신고하기",
+        "오산시 원동 805-1", "원동청구아파트",
+        "안성시 대덕면 466-9", "신화원룸",
+        "티맵으로 길안내",
+        "고객에게 받을 현금 48,000원", netLine, "운행완료"
+    )
+
+    /** 티맵 계산 조건 — 수수료 20%, 보험 전 순수익을 보려고 고용·산재 0% */
+    private fun tmapBonusTerms() = AutoRideBuilder.Terms(
+        programId = "tmap",
+        feePercent = 20.0,
+        tipFeePercent = 20.0,
+        insurancePerCall = 1_500,
+        employmentPercent = 0.0,
+        netShown = true
+    )
+
+    @Test
+    fun `v1_1_40 - 티맵 현금 48,000원 + 실수익 42,400P 보너스 포함 화면은 총매출 53,000원이다`() {
+        val calls = CallScreenParser.parseAll(tmapBonusCashScreen())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}/${it.payment}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertTrue("출발지는 원동이어야 해요: $dump", call.fromPlace.contains("원동"))
+        assertTrue("도착지는 대덕면이어야 해요: $dump", call.toPlace.contains("대덕면"))
+        assertEquals("실수익 42,400 을 수수료 차감 후 금액으로 저장해요: $dump", 42_400, call.amount)
+        assertEquals("보너스 화면은 후불(÷0.8 역산)로 봐요: $dump", PaymentType.CARD, call.payment)
+        assertTrue("운행 중 화면은 잡은 콜이에요: $dump", call.status.isDriven)
+
+        val ride = AutoRideBuilder.build(
+            terms = tmapBonusTerms(),
+            amount = call.amount,
+            capturedAt = 1_700_000_000_000L,
+            fromPlace = call.fromPlace,
+            viaPlace = call.viaPlace,
+            toPlace = call.toPlace,
+            cutoffHour = 12,
+            payment = call.payment
+        )
+        assertEquals("42,400 ÷ 0.8 = 53,000원", 53_000, ride.gross)
+        assertEquals("수수료 20% = 10,600원", 10_600, ride.feeAmount)
+        assertEquals("보험 전 순수익 42,400원", 42_400, ride.net)
+    }
+
+    @Test
+    fun `v1_1_40 - 보너스 문구가 없어도 실수익이 현금×0_8 보다 크면 총매출 53,000원이다`() {
+        // `(보너스 포함)` 이 없어도 42,400 > 38,400 → 실수익 기준으로 역산한다
+        val call = CallScreenParser.parseAll(tmapBonusCashScreen(netLine = "실수익 42,400P")).first()
+        assertEquals(42_400, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+        val ride = AutoRideBuilder.build(
+            terms = tmapBonusTerms(),
+            amount = call.amount,
+            capturedAt = 1_700_000_000_000L,
+            fromPlace = call.fromPlace,
+            viaPlace = call.viaPlace,
+            toPlace = call.toPlace,
+            cutoffHour = 12,
+            payment = call.payment
+        )
+        assertEquals(53_000, ride.gross)
+        assertEquals(10_600, ride.feeAmount)
+        assertEquals(42_400, ride.net)
+    }
+
+    @Test
+    fun `v1_1_40 - 일반 티맵 현금 콜 29,000원 + 실수익 23,200P 는 지금처럼 29,000원 현금이다`() {
+        // 23,200 == 29,000 × 0.8 → 보너스가 아니다 — v1.1.33 규칙 그대로
+        val call = CallScreenParser.parseAll(tmapCashScreen()).first()
+        val dump = "${call.routeLabel}=${call.amount}/${call.payment}"
+        assertEquals("현금 금액 그대로여야 해요: $dump", 29_000, call.amount)
+        assertEquals("현금 표시는 현금이에요: $dump", PaymentType.CASH, call.payment)
+        val ride = AutoRideBuilder.build(
+            terms = tmapBonusTerms(),
+            amount = call.amount,
+            capturedAt = 1_700_000_000_000L,
+            fromPlace = call.fromPlace,
+            viaPlace = call.viaPlace,
+            toPlace = call.toPlace,
+            cutoffHour = 12,
+            payment = call.payment
+        )
+        assertEquals("현금은 역산하지 않아요", 29_000, ride.gross)
+        assertEquals(5_800, ride.feeAmount)
+        assertEquals(23_200, ride.net)
+    }
+
+    @Test
+    fun `v1_1_40 - 일반 티맵 후불 실수익 24,000P 는 지금처럼 총매출 30,000원이다`() {
+        val call = CallScreenParser.parse(
+            listOf(
+                "출발지로 이동", "콜 취소",
+                "수원시 영통구 이의동 1308-3", "몽의종삼플랫폼",
+                "강남구 논현동 265-10", "BLESS HOME",
+                "지도로 위치보기", "실수익 24,000P", "고객에게 도착알림"
+            )
+        )!!
+        assertEquals(24_000, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+        val ride = AutoRideBuilder.build(
+            terms = tmapBonusTerms(),
+            amount = call.amount,
+            capturedAt = 1_700_000_000_000L,
+            fromPlace = call.fromPlace,
+            viaPlace = call.viaPlace,
+            toPlace = call.toPlace,
+            cutoffHour = 12,
+            payment = call.payment
+        )
+        assertEquals(30_000, ride.gross)
+        assertEquals(6_000, ride.feeAmount)
+        assertEquals(24_000, ride.net)
+    }
+
+    @Test
+    fun `v1_1_40 - detectAmount 와 detectPayment 도 보너스 화면을 실수익 기준으로 읽는다`() {
+        val lines = listOf("고객에게 받을 현금 48,000원", "실수익 42,400P (보너스 포함)")
+        assertEquals(42_400, CallScreenParser.detectAmount(lines))
+        assertEquals(PaymentType.CARD, CallScreenParser.detectPayment(lines))
+        // 보너스가 없는 현금 화면은 종전 그대로
+        val normal = listOf("고객에게 받을 현금 29,000원", "실수익 23,200P")
+        assertEquals(29_000, CallScreenParser.detectAmount(normal))
+        assertEquals(PaymentType.CASH, CallScreenParser.detectPayment(normal))
+    }
+
+    // ---- v1.1.40 (2) 콜마너 번지 숫자 오인 — 2026-12-26 01:03 제보 (`충북 음성군 금왕읍` / `금왕읍/무극리 93`)
+    //  번지 `93` 이 `93,000원` 으로 읽혔다. ROAD_NUMBER 가 `로|길|동` 만 보고 `리|읍|면|가` 를 놓쳐,
+    //  구간 가까이의 93,000(score 60) 이 떨어진 진짜 요금 `60,000원`(score 100)을 눌렀다.
+
+    /** 실기기 콜마너 운행 내역 초록 카드 원문 그대로 (2026-12-26 01:03:19) */
+    private fun callmanerGreenCardScreen() = listOf(
+        "2026-12-26 01:03:19",
+        "출발지", "(제휴)보개농업협동조합",
+        "도착지", "금왕읍/무극리 93",
+        "요금", "60K",
+        "운행 상태", "기사도착전", "도착알림"
+    )
+
+    /** 실기기 콜마너 배차 상세 원문 그대로 (2026-12-26 01:08, 지사명 카카오T대리) */
+    private fun callmanerKakaoDetailScreen() = listOf(
+        "고객전화", "상황실",
+        "지사명", "카카오T대리(카카오T대리)",
+        "고객명", "***",
+        "출발지", "경기 안성시 가사동", "(제휴)보개농업협동조합",
+        "도착지", "충북 음성군 금왕읍", "금왕읍/무극리 93",
+        "출도", "경로거리 : 43.6km", "(예상소요시간 : 36분)",
+        "적요", "/",
+        "요금", "60,000원 (예상 수익금: 47,436원)",
+        "현금", "60000원",
+        "입금합계", "합계 : 0원",
+        "차감합계", "합계 : 12,564원", "예상 운행수수료 : 12,000원", "예상 고용보험료 : 261원", "예상 산재보험료 : 303원",
+        "고객위치", "출도경로", "길안내", "배차 취소", "도착 알림"
+    )
+
+    @Test
+    fun `v1_1_40 - 콜마너 초록 카드의 번지 93 은 요금이 아니라 60K 60,000원이다`() {
+        val calls = CallScreenParser.parseAll(callmanerGreenCardScreen())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}/${it.payment}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("번지 93 이 아니라 요금 60K = 60,000원이에요: $dump", 60_000, call.amount)
+        assertTrue("93,000원이 되면 안 돼요: $dump", call.amount != 93_000)
+        assertTrue("도착지에 무극리 93 이 있어야 해요: $dump", call.toPlace.contains("무극리"))
+        assertEquals("현금: $dump", PaymentType.CASH, call.payment)
+        assertTrue("기사도착전 도착알림은 잡은 콜이에요: $dump", call.status.isDriven)
+    }
+
+    @Test
+    fun `v1_1_40 - 콜마너 상세 금왕읍 무극리 93 화면은 60,000원 현금이고 역산하지 않는다`() {
+        val calls = CallScreenParser.parseAll(callmanerKakaoDetailScreen())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.status.id}/${it.amount}/${it.payment}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("번지 93 이 아니라 요금 60,000원이에요: $dump", 60_000, call.amount)
+        assertTrue("93,000원이 되면 안 돼요: $dump", call.amount != 93_000)
+        assertEquals("현금 60000원: $dump", PaymentType.CASH, call.payment)
+        assertTrue("출발지 가사동: $dump", call.fromPlace.contains("가사동"))
+        assertTrue("도착지 금왕읍: $dump", call.toPlace.contains("금왕읍"))
+        assertEquals("배차(잡은 콜): $dump", CallStatus.ASSIGNED, call.status)
+
+        // 콜마너는 총매출 플랫폼 — 현금 콜 60,000원을 그대로 총매출로 쓰고 ÷0.8 역산하지 않는다
+        val ride = AutoRideBuilder.build(
+            terms = AutoRideBuilder.Terms(
+                programId = "colmaner",
+                feePercent = 20.0,
+                tipFeePercent = 20.0,
+                insurancePerCall = 1_500,
+                employmentPercent = 0.0,
+                netShown = false
+            ),
+            amount = call.amount,
+            capturedAt = 1_700_000_000_000L,
+            fromPlace = call.fromPlace,
+            viaPlace = call.viaPlace,
+            toPlace = call.toPlace,
+            cutoffHour = 12,
+            payment = call.payment
+        )
+        assertEquals("60,000원을 그대로 총매출로 — 75,000원으로 역산하지 않아요", 60_000, ride.gross)
+        assertEquals("수수료 20% = 12,000원", 12_000, ride.feeAmount)
+        assertEquals("60,000 − 12,000 − 보험 1,500 = 46,500원", 46_500, ride.net)
+    }
 }
