@@ -1,5 +1,6 @@
 package com.youngsu.daeriledger.auto
 
+import com.youngsu.daeriledger.data.CallExternalKey
 import com.youngsu.daeriledger.data.CallStatus
 import com.youngsu.daeriledger.data.PaymentType
 import com.youngsu.daeriledger.data.PlaceNormalizer
@@ -42,6 +43,14 @@ data class ParsedCall(
      * [com.youngsu.daeriledger.data.SeenCallStore] 의 경유콜 병합에도 함께 넘긴다.
      */
     val hasViaBadge: Boolean = false,
+    /**
+     * **콜 고유 번호 토큰** — 같은 콜을 시간 창과 무관하게 가려내는 열쇠 (v1.1.44).
+     *
+     * 로지 `상세완료정보`·`상세배차정보` 의 `발주사 이용개시번호`·`오더번호`(`logi:launch:…`·`logi:order:…`),
+     * 콜마너 상세의 `운행번호`·`카카오 ID`(`cm:ride:…`·`cm:kakao:…`). 없으면 빈 글자다.
+     * 여러 토큰은 [CallExternalKey.SEPARATOR] 로 이어 둔다.
+     */
+    val externalKey: String = "",
     /** 읽어 낸 글자들 — 저장·디버깅용 */
     val rawTexts: List<String> = emptyList()
 ) {
@@ -902,6 +911,9 @@ object CallScreenParser {
         //  — 금액만 적힌 줄([MONEY_ONLY])만 머리로 본다
         val firstCardAt = drafts.minOf { it.start }
         val headerLimit = if (drafts.size > 1) firstCardAt else 0
+        // v1.1.44 — 한 건짜리 상세 화면에 `운행번호`(콜마너)가 적혀 있으면 그 번호를 이 콜의 고유 열쇠로 남긴다.
+        //  여러 카드가 뜬 목록 화면에서는 어느 카드의 번호인지 알 수 없으므로 붙이지 않는다
+        val screenExternalKey = if (drafts.size == 1) screenExternalKey(lines) else ""
 
         val out = ArrayList<ParsedCall>(drafts.size)
         drafts.take(MAX_CARDS).forEach { draft ->
@@ -1003,6 +1015,7 @@ object CallScreenParser {
                     hasViaBadge = PlaceNormalizer.hasViaBadge(from) ||
                         PlaceNormalizer.hasViaBadge(to) ||
                         PlaceNormalizer.hasViaBadge(cardTexts.joinToString(" · ")),
+                    externalKey = screenExternalKey,
                     rawTexts = cardTexts
                 )
             )
@@ -1056,8 +1069,75 @@ object CallScreenParser {
             // 경유콜 배지(`경)석촌동[노랑통닭]`, `경유/정자동…`)는 cleanPlace 가 떼어 내므로 **원문**에서 먼저 판정한다 (v1.1.15 · v1.1.41)
             hasViaBadge = PlaceNormalizer.hasViaBadge(fields.fromPlace) ||
                 PlaceNormalizer.hasViaBadge(fields.toPlace) || via.isNotBlank(),
+            // v1.1.44 — `발주사 이용개시번호`·`오더번호` 를 같은 콜의 고유 열쇠로 남긴다 (둘 다 있으면 둘 다)
+            externalKey = CallExternalKey.logi(fields.orderNo, fields.clientOrderNo),
             rawTexts = fields.rawLines
         )
+    }
+
+    // ------------------------------------------------------------- 고유 번호 열쇠 (v1.1.44)
+
+    /**
+     * 한 건짜리 상세 화면에서 **콜 고유 번호**를 찾는다 — 지금은 콜마너 `운행번호`(v1.1.44).
+     *
+     * 로지 상세는 [logiDetailCall] 이 `발주사 이용개시번호`·`오더번호` 로 따로 열쇠를 만들어 이 길을 타지 않는다.
+     */
+    private fun screenExternalKey(lines: List<String>): String = colmanerExternalKey(lines)
+
+    /** 콜마너 상세의 `운행번호` 이름표 */
+    private val TRIP_NUMBER_LABEL = "운행번호"
+
+    /** `운행번호` 값의 앞자리 숫자 — `198050332:An(카카오 ID:507618352)` → `198050332` */
+    private val TRIP_NUMBER_HEAD = Regex("""^\s*(\d{5,})""")
+
+    /** `운행번호` 괄호 안 `카카오 ID` — `카카오 ID:507618352` */
+    private val TRIP_KAKAO_ID = Regex("""카카오\s*ID\s*[:：]?\s*(\d{4,})""", RegexOption.IGNORE_CASE)
+
+    /** `운행번호` 값 다음 줄에서 멈추는 다른 칸·단추 — 값이 두 줄로 접혔을 때만 뒤를 덧붙인다 */
+    private val TRIP_NUMBER_STOP = setOf(
+        "고객위치", "출도경로", "길안내", "고객전화", "상황실", "상황실연락처", "적요", "요금", "현금",
+        "입금합계", "차감합계", "접수시간", "배차시간", "운행상태", "운행 상태", "배차 취소", "배차취소",
+        "도착알림", "도착 알림", "운행시작", "운행 시작"
+    )
+
+    /**
+     * **콜마너 상세 화면의 `운행번호` 를 고유 열쇠로** (v1.1.44).
+     *
+     * 실기기 캡처 `55086`(2026-12-27 05:31): `운행번호` / `198050332:An(카카오` / `ID:507618352)` —
+     * 값이 두 줄로 접혀서 온다. 앞자리 숫자(`198050332`)를 `cm:ride:198050332` 로, 괄호 안
+     * `카카오 ID`(`507618352`)를 보조 열쇠 `cm:kakao:507618352` 로 묶어 저장한다.
+     * 이름표와 값이 한 줄에 붙어 오는 화면(`운행번호 198050332:An(…)`)도 읽는다.
+     */
+    private fun colmanerExternalKey(lines: List<String>): String {
+        val at = lines.indexOfFirst { line ->
+            // 이름표만 있는 줄(`운행번호`)·콜론 붙임(`운행번호: …`)·띄어쓰기 붙임(`운행번호 198050332:…`) 모두
+            clean(line).replace(" ", "").startsWith(TRIP_NUMBER_LABEL)
+        }
+        if (at < 0) return ""
+        val value = buildString {
+            // 이름표와 값이 한 줄에 붙어 있으면 그 뒷부분부터
+            val head = clean(lines[at])
+            if (head != TRIP_NUMBER_LABEL && head != "운행 번호") {
+                val labelAt = head.indexOf(TRIP_NUMBER_LABEL)
+                if (labelAt >= 0) append(head.substring(labelAt + TRIP_NUMBER_LABEL.length).trimStart(' ', ':', '：'))
+            }
+            var taken = 0
+            var i = at + 1
+            while (i < lines.size && taken < 2) {
+                val line = clean(lines[i])
+                i++
+                if (line.isEmpty()) continue
+                val compact = line.replace(" ", "")
+                if (compact in TRIP_NUMBER_STOP || isButtonLabelLine(line)) break
+                if (isNotEmpty()) append(' ')
+                append(line)
+                taken++
+            }
+        }.trim()
+        if (value.isEmpty()) return ""
+        val ride = TRIP_NUMBER_HEAD.find(value)?.groupValues?.get(1)
+        val kakao = TRIP_KAKAO_ID.find(value)?.groupValues?.get(1)
+        return CallExternalKey.colmaner(ride, kakao)
     }
 
     /** 발주사·적요에 적히는 **굿서비스** 이름 — 현금 표기가 없으면 후불 (v1.1.15 — 사용자 지시) */
@@ -1296,6 +1376,16 @@ object CallScreenParser {
             lines.any { clean(it) in ACCEPT_WORDS }
         return !hasCallField
     }
+
+    /**
+     * 이 화면이 **공지사항·이벤트 안내 창 하나**인지 — 진단용 `최근 읽은 콜 화면` 스냅샷에도 남기지 않는다 (v1.1.44).
+     *
+     * 실기기 캡처 `55082`·`55084`(2026-12-27 05:26, 카카오T 대리): `공지사항` / `12/23 연말 이벤트 진행 안내`
+     * 본문이 마지막으로 읽은 화면을 덮어, 사용자가 `최근 읽은 콜 화면` 으로 콜 화면을 볼 수 없었다.
+     * 공지 창은 콜 화면이 아니므로 ([isNoticeScreen]) [CallCaptureService] 가 이 스냅샷 기록을 건너뛴다.
+     * 콜 목록 사이에 공지 배너가 끼어 콜 카드 글자가 함께 보이는 화면은 공지 전용이 아니므로 그대로 남긴다.
+     */
+    fun isNoticeOnlyScreen(texts: List<String>): Boolean = isNoticeScreen(normalize(texts))
 
     /**
      * **로지 수입·과거 오더 조회 화면의 탭** (v1.0.73 — 실기기 2026-12-09 로지 D3 캡처).

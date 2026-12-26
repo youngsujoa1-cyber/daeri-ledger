@@ -2868,4 +2868,279 @@ class CallIntakeTest {
         assertEquals("수수료 20% = 8,000원", 8_000, ride.feeAmount)
         assertEquals(PaymentType.CASH, ride.payment)
     }
+
+    // ============================================================ v1.1.44 — 고유 번호로 중복 차단
+    // 실기기 제보 (2026-12-27 05:24~05:31): 01:17 로지 `금촌동 → 법원읍`(40,000원) 상세완료정보를
+    // 05:22 에 다시 열었더니, 2시간 창과 다른 콜(02:58)이 지난 상태라 주소 글자 비교로 넘어가 같은 콜이
+    // 05:22 로 한 번 더 입력됐다. 사용자가 빨간 동그라미로 짚은 화면의 고유 번호:
+    //  · 로지 `발주사 이용개시번호 92201490447` (캡처 `55088`)
+    //  · 콜마너 `운행번호 198050332:An(카카오 ID:507618352)` (캡처 `55086`)
+
+    /** `55088` — 로지 `상세완료정보` 한 화면 (`발주사 이용개시번호` · `오더번호` 포함) */
+    private fun logiCompleteOf0117(
+        destination: String = "경기 파주시 법원읍)파주법원읍웅담리웅담초교/",
+        launchNo: String? = "92201490447",
+        orderNo: String? = "1355900111",
+        fare: String = "40000원",
+        origin: String = "금촌동봉마담살롱",
+        originDetail: String = "상세:경기 파주시 금촌동 960-7 봉마담쌀롱"
+    ): List<String> {
+        val lines = ArrayList<String>()
+        lines += listOf("상세완료정보", "상황실", "070-8949-0208", "전화", "성심대리(이코노미) 더원드라이브")
+        if (launchNo != null) lines += listOf("발주사 이용개시번호", launchNo)
+        lines += listOf("요금", fare, "서명", "입금액", "8000원", "고객", "일반 일반", "메모", "적요")
+        lines += "[성심대리(이코노미) 070-8949-0208 01:16] {카드40,000/종료10분후자동충전}"
+        lines += listOf("고객과의 거리: 52197미터", "전화 먼저! 안전운행!", "전화", "000-0000-5569", "전화2")
+        lines += listOf("출발지", origin, originDetail)
+        lines += listOf("도착지", destination)
+        lines += listOf("고객ID", "5569")
+        if (orderNo != null) lines += listOf("오더번호", orderNo)
+        lines += listOf("경로 안내", "출발지 지도", "특이사항입력", "갱신", "닫기")
+        return lines
+    }
+
+    /** `55086` — 콜마너 상세 (`운행번호 198050332:An(카카오 ID:507618352)` · 37,000원 후불) */
+    private fun colmanerDetailOf0258(
+        destination: String = "법원읍웅담초교",
+        fare: String = "37,000원 (수익금:27,676원)",
+        tripNo: List<String>? = listOf("운행번호", "198050332:An(카카오", "ID:507618352)")
+    ): List<String> {
+        val lines = ArrayList<String>()
+        lines += listOf("위치 : 정자동 파빌리온골프장 잔액 : 24,000원", "고객전화", "상황실")
+        lines += listOf("출발지", "경기 파주시 금촌동", "금촌동봉마담살롱")
+        lines += listOf("도착지", "경기 파주시 법원읍", destination)
+        lines += listOf("적요", "{후불37K|완료오전09시입금}/", "요금", fare, "현금", "0원")
+        lines += listOf("입금합계", "합계 : 37,000원", "후불요금 : 37,000원")
+        lines += listOf(
+            "차감합계", "합계 : 9,324원", "운행수수료 : 7,400원", "고용보험료 : 161원",
+            "건당보험료 : 1,576원", "산재보험료 : 187원"
+        )
+        lines += listOf("상황실 연락처", "16448830", "접수시간", "2026-12-27 오전02:58:52")
+        lines += listOf("배차시간", "2026-12-27 오전02:58:54")
+        if (tripNo != null) lines += tripNo
+        lines += listOf("고객위치", "출도경로", "길안내")
+        return lines
+    }
+
+    private val colmanerPkg = "com.callmanerdriver2sharp1"
+
+    @Test
+    fun `v1_1_44 - 로지 01시17분 콜을 05시22분에 다시 열어도 같은 발주사 이용개시번호면 중복 입력되지 않는다`() {
+        settings.autoEntryEnabled = true
+        val t0117 = 1_767_000_000_000L
+        val first = intake.handleScreen(roji, logiCompleteOf0117(), now = t0117)!!
+        assertTrue(first.storedNew)
+        assertEquals(CallStatus.COMPLETED, first.call.status)
+        assertEquals("logi:launch:92201490447|logi:order:1355900111", first.call.externalKey)
+        assertEquals("장부에 01:17 한 건", 1, repo.counts().first)
+
+        // 02:58 — 그 사이 다른 콜(콜마너 37,000원)을 잡았다
+        val second = intake.handleScreen(
+            colmanerPkg, colmanerDetailOf0258(), now = t0117 + 101 * 60_000L, appLabel = "콜마너"
+        )!!
+        assertTrue(second.storedNew)
+        assertEquals("colmaner", second.call.programId)
+        assertEquals("장부에 01:17 · 02:58 두 건", 2, repo.counts().first)
+        assertEquals(2, store.count())
+
+        // 05:22 — 4시간 5분 뒤, 같은 발주사 이용개시번호. 오더번호 칸은 화면에 없고 도착지 표기도 조금 다르다
+        val t0522 = t0117 + 4 * 60 * 60_000L + 5 * 60_000L
+        // 번호가 없을 때의 기존 규칙으로는 못 잡는 상황임을 먼저 확인한다
+        assertNull(
+            "기존 규칙만으로는 4시간 뒤 변형 표기를 놓쳐야 이 테스트가 의미 있다",
+            store.findRecentDuplicate(
+                "roji", "금촌동봉마담살롱", "경기 파주시 법원읍)법원읍 웅담초등학교 정문", 40_000, t0522,
+                newStatus = CallStatus.COMPLETED
+            )
+        )
+        val again = intake.handleScreen(
+            roji,
+            logiCompleteOf0117(destination = "경기 파주시 법원읍)법원읍 웅담초등학교 정문", orderNo = null),
+            now = t0522
+        )!!
+        assertFalse("같은 발주사 이용개시번호인데 새 콜로 들어갔어요", again.storedNew)
+        assertEquals(first.call.id, again.call.id)
+        assertEquals("새 줄이 생기면 안 돼요", 2, store.count())
+        assertEquals("장부에도 01:17 · 02:58 두 건 그대로", 2, repo.counts().first)
+        assertEquals("처음 읽은 금액을 지킨다", 40_000, again.call.amount)
+        assertEquals(CallStatus.COMPLETED, again.call.status)
+        assertEquals(
+            "기존 고유 번호는 빈 값으로 덮이지 않는다",
+            "logi:launch:92201490447|logi:order:1355900111",
+            store.byId(first.call.id)!!.externalKey
+        )
+    }
+
+    @Test
+    fun `v1_1_44 - 발주사 이용개시번호가 없어도 같은 오더번호면 4시간 뒤 다시 열린 같은 콜을 막는다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_100_000_000L
+        val first = intake.handleScreen(roji, logiCompleteOf0117(), now = t0)!!
+        val later = t0 + 4 * 60 * 60_000L + 5 * 60_000L
+        val again = intake.handleScreen(
+            roji,
+            logiCompleteOf0117(
+                destination = "경기 파주시 법원읍)법원읍 웅담초등학교 정문",
+                launchNo = null,
+                orderNo = "1355900111"
+            ),
+            now = later
+        )!!
+        assertFalse("같은 오더번호인데 새 콜로 들어갔어요", again.storedNew)
+        assertEquals(first.call.id, again.call.id)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        assertEquals("logi:order:1355900111", store.byId(first.call.id)!!.externalKey.substringAfter("|"))
+    }
+
+    @Test
+    fun `v1_1_44 - 같은 발주사 이용개시번호면 도착지와 요금이 달라도 같은 콜로 막는다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_200_000_000L
+        val first = intake.handleScreen(roji, logiCompleteOf0117(), now = t0)!!
+        val later = t0 + 5 * 60 * 60_000L
+        val again = intake.handleScreen(
+            roji,
+            logiCompleteOf0117(
+                destination = "경기 파주시 법원읍)웅담초교 앞 정류장",
+                launchNo = "92201490447",
+                orderNo = null,
+                fare = "45000원"
+            ),
+            now = later
+        )!!
+        assertFalse("같은 발주사 이용개시번호인데 요금이 달라 새 콜로 들어갔어요", again.storedNew)
+        assertEquals("처음 읽은 40,000원을 지킨다", 40_000, again.call.amount)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        assertEquals(40_000, repo.rideById(first.ride!!.id)!!.gross)
+    }
+
+    @Test
+    fun `v1_1_44 - 고유 번호가 다르면 같은 동·같은 요금이어도 새 콜로 통과한다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_300_000_000L
+        val first = intake.handleScreen(roji, logiCompleteOf0117(), now = t0)!!
+        assertTrue(first.storedNew)
+        val later = t0 + 4 * 60 * 60_000L + 5 * 60_000L
+        val second = intake.handleScreen(
+            roji,
+            logiCompleteOf0117(
+                destination = "경기 파주시 법원읍)웅담초교 앞 정류장",
+                launchNo = "92201490555",
+                orderNo = "1355900222"
+            ),
+            now = later
+        )!!
+        assertTrue("다른 고유 번호의 새 콜을 같은 콜로 막았어요", second.storedNew)
+        assertEquals(2, store.count())
+        assertEquals("같은 동·같은 요금이어도 새 운행으로 장부에 들어간다", 2, repo.counts().first)
+        assertEquals("92201490555", store.byId(second.call.id)!!.externalKey.substringAfter("logi:launch:").substringBefore("|"))
+    }
+
+    @Test
+    fun `v1_1_44 - 콜마너 운행번호를 고유 번호로 저장하고 같은 운행번호 재열람을 막는다`() {
+        settings.autoEntryEnabled = true
+        val t0258 = 1_767_400_000_000L
+        val first = intake.handleScreen(colmanerPkg, colmanerDetailOf0258(), now = t0258, appLabel = "콜마너")!!
+        assertTrue(first.storedNew)
+        assertEquals("colmaner", first.call.programId)
+        assertEquals(37_000, first.call.amount)
+        assertEquals(CallStatus.ASSIGNED, first.call.status)
+        assertEquals(PaymentType.CARD, first.call.payment)
+        assertEquals("cm:ride:198050332|cm:kakao:507618352", first.call.externalKey)
+        assertEquals(1, repo.counts().first)
+
+        // 4시간 5분 뒤 같은 운행번호 — 도착지 표기와 요금 글자가 조금 다르다
+        val later = t0258 + 4 * 60 * 60_000L + 5 * 60_000L
+        val again = intake.handleScreen(
+            colmanerPkg,
+            colmanerDetailOf0258(destination = "웅담초등학교 정문", fare = "38,000원 (수익금:28,444원)"),
+            now = later,
+            appLabel = "콜마너"
+        )!!
+        assertFalse("같은 운행번호인데 새 콜로 들어갔어요", again.storedNew)
+        assertEquals(first.call.id, again.call.id)
+        assertEquals(37_000, again.call.amount)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+    }
+
+    @Test
+    fun `v1_1_44 - 콜마너는 운행번호만 또는 카카오 ID만 겹쳐도 중복을 막는다`() {
+        settings.autoEntryEnabled = true
+        val t0258 = 1_767_600_000_000L
+        val first = intake.handleScreen(colmanerPkg, colmanerDetailOf0258(), now = t0258, appLabel = "콜마너")!!
+        assertTrue(first.storedNew)
+        assertEquals("cm:ride:198050332|cm:kakao:507618352", first.call.externalKey)
+
+        // 4시간 뒤 — 운행번호 앞자리 숫자만 남은 재열람 (점·주소도 다르다)
+        val later = t0258 + 4 * 60 * 60_000L
+        val rideOnly = colmanerDetailOf0258(
+            destination = "웅담초등학교 정문", fare = "38,000원 (수익금:28,444원)",
+            tripNo = listOf("운행번호", "198050332")
+        )
+        // 4시간 뒤 — 운행번호가 아니라 괄호 안 카카오 ID 만 보이는 재열람
+        val kakaoOnly = colmanerDetailOf0258(
+            destination = "웅담초등학교 정문", fare = "38,000원 (수익금:28,444원)",
+            tripNo = listOf("운행번호", "An(카카오 ID:507618352)")
+        )
+        // 고유 번호가 없을 때의 기존 규칙으로는 못 잡는 상황임을 먼저 확인한다
+        assertNull(
+            store.findRecentDuplicate(
+                "colmaner", "금촌동봉마담살롱", "법원읍 웅담초등학교 정문", 38_000, later,
+                newStatus = CallStatus.ASSIGNED
+            )
+        )
+        val againRide = intake.handleScreen(colmanerPkg, rideOnly, now = later, appLabel = "콜마너")!!
+        assertFalse("운행번호만 겹쳤는데 새 콜로 들어갔어요", againRide.storedNew)
+        assertEquals(first.call.id, againRide.call.id)
+        val againKakao = intake.handleScreen(colmanerPkg, kakaoOnly, now = later + 60_000L, appLabel = "콜마너")!!
+        assertFalse("카카오 ID 만 겹쳤는데 새 콜로 들어갔어요", againKakao.storedNew)
+        assertEquals(first.call.id, againKakao.call.id)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        assertEquals(37_000, againKakao.call.amount)
+    }
+
+    @Test
+    fun `v1_1_44 - 로지 상단과 하단이 따로 들어와도 두 번호를 모두 들고 같은 콜로 합쳐진다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_700_000_000L
+        val full = logiCompleteOf0117()
+        val splitAt = full.indexOf("출발지")
+        val top = full.take(splitAt) // 발주사 이용개시번호만 보임 (요금·적요)
+        val bottom = full.drop(splitAt) // 오더번호만 보임 (출발지·도착지·오더번호)
+        assertNull("상단만으로는 지명이 없어 콜이 아닙니다", intake.handleScreen(roji, top, now = t0))
+        val result = intake.handleScreen(roji, bottom, now = t0 + 2_000L)!!
+        assertTrue(result.storedNew)
+        assertEquals("logi:launch:92201490447|logi:order:1355900111", result.call.externalKey)
+        assertEquals(
+            "두 번호를 모두 저장한다",
+            "logi:launch:92201490447|logi:order:1355900111",
+            store.byId(result.call.id)!!.externalKey
+        )
+    }
+
+    @Test
+    fun `v1_1_44 - 고유 번호가 있는 줄은 번호 없는 화면을 다시 읽어도 번호를 잃지 않는다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_500_000_000L
+        val first = intake.handleScreen(roji, logiCompleteOf0117(), now = t0)!!
+        // 30초 뒤, 번호 없이 구간·요금만 적힌 요약 카드 — 같은 콜을 다시 읽은 것이다
+        val summary = listOf(
+            "로지D2", "금촌동봉마담살롱 → 경기 파주시 법원읍)파주법원읍웅담리웅담초교/",
+            "예상요금 40,000원", "운행 완료"
+        )
+        val again = intake.handleScreen(roji, summary, now = t0 + 30_000L)
+        assertNotNull(again)
+        assertFalse("같은 콜인데 새 줄이 생겼어요", again!!.storedNew)
+        assertEquals(first.call.id, again.call.id)
+        assertEquals(
+            "번호가 없는 화면으로 다시 읽어도 기존 고유 번호를 지킨다",
+            "logi:launch:92201490447|logi:order:1355900111",
+            store.byId(first.call.id)!!.externalKey
+        )
+        assertEquals(1, store.count())
+    }
 }

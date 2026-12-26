@@ -163,7 +163,7 @@ class LedgerSyncDbTest {
         assertEquals(listOf(30, 30, 30), rides.map { it.durationMinutes })
 
         val opened = LedgerDb(context).readableDatabase
-        assertEquals(10, opened.version)
+        assertEquals(11, opened.version)
         // sync_id 는 줄마다 다른 UUID 모양으로 채워진다
         val ids = ArrayList<String>()
         val updated = ArrayList<Long>()
@@ -375,7 +375,7 @@ class LedgerSyncDbTest {
         assertTrue(p.syncId.isNotBlank())
         assertEquals(p.ride.id, saved.id)
         assertTrue(p.origin.isNotBlank())
-        assertEquals(10, LedgerDb(context).readableDatabase.version)
+        assertEquals(11, LedgerDb(context).readableDatabase.version)
 
         repo.markRideSynced(p.syncId, p.updatedAt)
         assertTrue(repo.pendingRides().isEmpty())

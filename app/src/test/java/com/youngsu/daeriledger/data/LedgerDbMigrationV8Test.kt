@@ -228,11 +228,11 @@ class LedgerDbMigrationV8Test {
     }
 
     @Test
-    fun `DB 버전은 10 이고 운행·떴던 콜 칸이 문서와 같다`() {
+    fun `DB 버전은 11 이고 운행·떴던 콜 칸이 문서와 같다`() {
         val db = LedgerDb(context)
         val opened = db.writableDatabase
-        // v1.1.26 — 투폰·쓰리폰 묶기(DB v10)로 9 → 10
-        assertEquals(10, opened.version)
+        // v1.1.26 — 투폰·쓰리폰 묶기(DB v10)로 9 → 10, v1.1.44 — 콜 고유 번호(DB v11)로 10 → 11
+        assertEquals(11, opened.version)
         val columns = ArrayList<String>()
         opened.rawQuery("PRAGMA table_info(rides)", null).use { c ->
             while (c.moveToNext()) columns.add(c.getString(c.getColumnIndexOrThrow("name")))
@@ -250,5 +250,7 @@ class LedgerDbMigrationV8Test {
         assertTrue("at_lat" in seen)
         assertTrue("at_lng" in seen)
         assertTrue("distance_m" in seen)
+        // v1.1.44 — 콜 고유 번호 토큰
+        assertTrue("external_key" in seen)
     }
 }

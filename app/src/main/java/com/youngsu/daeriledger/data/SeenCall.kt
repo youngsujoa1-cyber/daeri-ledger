@@ -70,7 +70,14 @@ data class SeenCall(
      * 1 이상 = 화면에 보여 줄 거리. 계산은 워커 스레드에서만 하고
      * ([com.youngsu.daeriledger.data.SeenCallDistance]) 화면은 저장값만 읽는다.
      */
-    val distanceM: Int? = null
+    val distanceM: Int? = null,
+    /**
+     * **콜 고유 번호 토큰** — 같은 콜을 시간 창과 무관하게 가리키는 열쇠 (v1.1.44).
+     *
+     * 로지 `발주사 이용개시번호`(`logi:launch:…`)·`오더번호`(`logi:order:…`), 콜마너 `운행번호`(`cm:ride:…`)
+     * ·`카카오 ID`(`cm:kakao:…`). 여러 토큰은 [CallExternalKey.SEPARATOR] 로 잇는다. 모르면 빈 글자다.
+     */
+    val externalKey: String = ""
 ) {
     /**
      * 잡은 콜인데 아직 장부에 넣지 않은 상태 — **확인 후 등록** 모드에서 목록 위쪽에 뜬다.

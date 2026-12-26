@@ -299,8 +299,12 @@ class CallCaptureService : AccessibilityService() {
                 android.util.Log.d("CallCapture", "${group.packageName} · 창 ${group.windowId} · ${group.texts.size}줄")
             }
 
-            // 진단용 — 마지막으로 읽은 화면 한 장만 메모리에 남긴다 (설정 화면 `최근 읽은 콜 화면 보기`)
-            runCatching { CallScreenLog.record(group.packageName, label, group.texts, now) }
+            // 진단용 — 마지막으로 읽은 화면 한 창만 메모리에 남긴다 (설정 화면 `최근 읽은 콜 화면 보기`)
+            // v1.1.44 — 공지사항·이벤트 안내 전용 창은 콜 화면이 아니라 이 스냅샷도 넘기지 않는다.
+            //  (2026-12-27 05:26 카카오T 대리 `공지사항` / `연말 이벤트 진행 안내` 창이 마지막 화면을 덮었다)
+            if (!CallScreenParser.isNoticeOnlyScreen(group.texts)) {
+                runCatching { CallScreenLog.record(group.packageName, label, group.texts, now) }
+            }
 
             // **창마다 따로** 파싱한다 (v1.0.39) — 로지 3단 분할은 `오더` 창과 `배차` 창이 함께 떠 있다.
             // 창 글자를 한 줄로 합쳐 넘기면 `오더` 창의 `탐색`·`자동배차` 가 `배차` 창의 표 행을

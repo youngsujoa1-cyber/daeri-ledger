@@ -161,7 +161,9 @@ class CallIntake(
             newStatus = parsed.status,
             viaPlace = parsed.viaPlace,
             newRaw = parsed.snippet,
-            newViaBadge = parsed.hasViaBadge
+            newViaBadge = parsed.hasViaBadge,
+            // v1.1.44 — 고유 번호(발주사 이용개시번호·오더번호·운행번호)가 겹치면 시간 창과 무관하게 같은 콜
+            newExternalKey = parsed.externalKey
         )
 
         // v1.1.1 — 배차·완료 화면을 읽은 순간의 **마지막 알려진 위치**를 장부 좌표로 남긴다.
@@ -260,6 +262,13 @@ class CallIntake(
             // 상태가 앞으로 갔으면(배차 → 운행 완료) 무시했던 콜도 다시 확인 대상으로 올린다
             val reopened = duplicate.dismissed && nextStatus != duplicate.status
             if (reopened) store.markDismissed(duplicate.id, false)
+            // v1.1.44 — 이번 화면에서 고유 번호를 새로 읽었으면 그 줄에 보탠다 —
+            //  기존 번호는 지우지 않고, 빈 값이 들어와도 덮어쓰지 않는다
+            val nextExternalKey = if (parsed.externalKey.isNotBlank()) {
+                store.mergeExternalKey(duplicate.id, parsed.externalKey)
+            } else {
+                duplicate.externalKey
+            }
             call = routeBase.copy(
                 status = nextStatus,
                 amount = nextAmount,
@@ -273,7 +282,8 @@ class CallIntake(
                 toLat = nextToGps?.first,
                 toLng = nextToGps?.second,
                 atLat = nextAt?.first,
-                atLng = nextAt?.second
+                atLng = nextAt?.second,
+                externalKey = nextExternalKey
             )
             storedNew = false
             statusChanged = changed
@@ -303,7 +313,8 @@ class CallIntake(
                         packageName = packageName,
                         autoEntered = true,
                         rideId = existing.id,
-                        rawSnippet = parsed.snippet
+                        rawSnippet = parsed.snippet,
+                        externalKey = parsed.externalKey
                     )
                     return CardResult(Outcome(call = ghost, storedNew = false, ride = existing), priority = 4)
                 }
@@ -334,7 +345,9 @@ class CallIntake(
                 toLng = gps?.takeIf { parsed.status == CallStatus.COMPLETED }?.second,
                 // v1.1.19 — 콜이 떴던 순간의 내 위치(거리 표시 기준). 화면 상태와 무관하게 그대로 남긴다
                 atLat = fix?.first,
-                atLng = fix?.second
+                atLng = fix?.second,
+                // v1.1.44 — 화면에 콜 고유 번호가 있으면 그대로 들고 있는다 (같은 콜 중복 차단의 열쇠)
+                externalKey = parsed.externalKey
             )
             val id = store.insert(call)
             call = call.copy(id = id)

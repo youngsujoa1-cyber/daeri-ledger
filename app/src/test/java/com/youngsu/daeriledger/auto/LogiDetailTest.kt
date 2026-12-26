@@ -594,4 +594,82 @@ class LogiDetailTest {
         assertEquals("역삼동", PlaceNormalizer.shortArea(call.toPlace))
         assertTrue(call.hasViaBadge)
     }
+
+    // ============================================================ v1.1.44 — 발주사 이용개시번호 (고유 번호)
+    // 실기기 캡처 `55088` (2026-12-27 05:31, 로지 `상세완료정보`):
+    //  `발주사 이용개시번호` / `92201490447` — 사용자가 빨간 동그라미로 짚어 준 콜 고유 번호.
+
+    /** `55088` 화면 글자 — 상단에 `발주사 이용개시번호`, 하단에 `출발지`·`도착지`·`오더번호` 가 함께 보인다 */
+    private val complete55088 = listOf(
+        "상세완료정보", "상황실", "070-8949-0208", "전화", "성심대리(이코노미) 더원드라이브",
+        "발주사 이용개시번호", "92201490447", "요금", "40000원", "서명", "입금액", "8000원",
+        "고객", "일반 일반", "메모", "적요",
+        "[성심대리(이코노미) 070-8949-0208 01:16] {카드40,000/종료10분후자동충전}",
+        "고객과의 거리: 52197미터", "전화", "000-0000-5569", "전화2",
+        "출발지", "금촌동봉마담살롱", "상세:경기 파주시 금촌동 960-7 봉담쌀롱",
+        "도착지", "경기 파주시 법원읍)파주법원읍웅담리웅담초교/",
+        "고객ID", "5569", "오더번호", "1355900111",
+        "특이사항입력", "경로 안내", "출발지 지도", "갱신", "닫기"
+    )
+
+    @Test
+    fun `v1_1_44 - 발주사 이용개시번호를 한 줄 이름표에서 읽고 고유 번호 열쇠로 묶는다`() {
+        val fields = LogiDetailParser.read(complete55088)!!
+        assertEquals("92201490447", fields.clientOrderNo)
+        assertEquals("1355900111", fields.orderNo)
+
+        val call = CallScreenParser.parseAll(complete55088).single()
+        assertEquals(40_000, call.amount)
+        assertEquals(CallStatus.COMPLETED, call.status)
+        assertEquals("logi:launch:92201490447|logi:order:1355900111", call.externalKey)
+    }
+
+    @Test
+    fun `v1_1_44 - 발주사 이용개시번호를 두 줄 이름표와 한 줄 붙임으로 와도 읽는다`() {
+        val at = complete55088.indexOf("발주사 이용개시번호")
+        // 두 줄 이름표 — 화면에서 좁은 이름표 칸이 `발주사` / `이용개시번호` 로 접힌 모양
+        val twoLine = complete55088.take(at) + listOf("발주사", "이용개시번호", "92201490447") + complete55088.drop(at + 2)
+        assertEquals("92201490447", LogiDetailParser.read(twoLine)!!.clientOrderNo)
+
+        // 이름표와 값이 한 줄에 붙은 모양
+        val inline = complete55088.take(at) + listOf("발주사 이용개시번호: 92201490447") + complete55088.drop(at + 2)
+        assertEquals("92201490447", LogiDetailParser.read(inline)!!.clientOrderNo)
+        assertEquals(
+            "logi:launch:92201490447|logi:order:1355900111",
+            CallScreenParser.parseAll(twoLine).single().externalKey
+        )
+        assertEquals(
+            "logi:launch:92201490447|logi:order:1355900111",
+            CallScreenParser.parseAll(inline).single().externalKey
+        )
+    }
+
+    @Test
+    fun `v1_1_44 - 상단·하단을 이어 붙일 때도 발주사 이용개시번호가 남는다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi6"
+        val top = complete55088.take(complete55088.indexOf("출발지"))
+        val bottom = complete55088.drop(complete55088.indexOf("출발지"))
+        assertNull("상단만으로는 지명이 없어 콜이 아닙니다", hold.resolve(roji, LogiDetailParser.read(top)!!, 1_000L))
+        val merged = hold.resolve(roji, LogiDetailParser.read(bottom)!!, 2_000L)
+        assertNotNull("상시간·하단을 잇지 못했어요", merged)
+        assertEquals("92201490447", merged!!.clientOrderNo)
+        assertEquals("1355900111", merged.orderNo)
+        assertEquals(
+            "logi:launch:92201490447|logi:order:1355900111",
+            CallScreenParser.logiDetailCall(merged)!!.externalKey
+        )
+    }
+
+    @Test
+    fun `v1_1_44 - 발주사 이용개시번호가 다르면 같은 요금의 화면을 같은 콜로 잇지 않는다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi6"
+        hold.resolve(roji, LogiDetailParser.read(complete55088)!!, 1_000L)
+        // 2분 뒤 다른 발주사 이용개시번호의 상단 — 같은 구간·요금이라도 다른 콜이다
+        val otherTop = complete55088.take(complete55088.indexOf("출발지"))
+            .map { if (it == "92201490447") "92201490555" else it }
+        val next = hold.resolve(roji, LogiDetailParser.read(otherTop)!!, 120_000L)
+        assertNull("번호가 다른 새 콜의 상단에 앞 콜의 지명을 물려주면 안 됩니다", next)
+    }
 }

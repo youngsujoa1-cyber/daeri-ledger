@@ -1276,4 +1276,167 @@ class SeenCallStoreTest {
         assertEquals("거리를 채울 줄은 하나뿐이어야 해요", 1, needing.size)
         assertEquals(pending, needing.first().id)
     }
+
+    // ============================================================ v1.1.44 — 고유 번호(external_key)
+
+    @Test
+    fun `v1_1_44 - 같은 프로그램의 같은 고유 번호는 시간 창 없이 같은 콜로 찾는다`() {
+        val t = 1_767_000_000_000L
+        val id = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "roji", programLabel = "로지D2",
+                fromPlace = "금촌동봉마담살롱", toPlace = "경기 파주시 법원읍)파주법원읍웅담리웅담초교/",
+                amount = 40_000, status = CallStatus.COMPLETED,
+                externalKey = "logi:launch:92201490447|logi:order:1355900111"
+            )
+        )
+        // 4시간 5분 뒤 — 글자·주소·요금이 모두 달라도 번호가 겹치면 같은 콜이다
+        val later = t + 4 * 60 * 60_000L + 5 * 60_000L
+        assertNull(
+            "고유 번호가 없는 규칙(기존 24시간·2시간)으로는 못 잡아야 이 테스트가 의미 있다",
+            store.findRecentDuplicate(
+                "roji", "금촌동 다른집", "법원읍 다른곳", 45_000, later, newStatus = CallStatus.COMPLETED
+            )
+        )
+        val twin = store.findRecentDuplicate(
+            "roji", "금촌동 다른집", "법원읍 다른곳", 45_000, later,
+            newStatus = CallStatus.COMPLETED, newExternalKey = "logi:launch:92201490447"
+        )
+        assertNotNull("같은 발주사 이용개시번호인데 못 찾았어요", twin)
+        assertEquals(id, twin!!.id)
+        assertEquals("logi:launch:92201490447|logi:order:1355900111", twin.externalKey)
+
+        // 다른 프로그램이면 같은 토큰이라도 다른 콜이다
+        assertNull(
+            store.findRecentDuplicate(
+                "kakao", "금촌동 다른집", "법원읍 다른곳", 45_000, later,
+                newStatus = CallStatus.COMPLETED, newExternalKey = "logi:launch:92201490447"
+            )
+        )
+        // 다른 번호면 이 규칙으로는 잡지 않는다
+        assertNull(
+            store.findRecentDuplicate(
+                "roji", "금촌동 다른집", "법원읍 다른곳", 45_000, later,
+                newStatus = CallStatus.COMPLETED, newExternalKey = "logi:launch:92201499999"
+            )
+        )
+    }
+
+    @Test
+    fun `v1_1_44 - 오더번호 토큰 하나만 겹쳐도 30일 뒤라도 같은 콜로 찾는다`() {
+        val t = 1_767_100_000_000L
+        val roji = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "roji", fromPlace = "금촌동봉마담살롱",
+                toPlace = "법원읍", amount = 40_000, status = CallStatus.COMPLETED,
+                externalKey = "logi:launch:92201490447|logi:order:1355900111"
+            )
+        )
+        // 캡처 30일 뒤 — 새 화면에는 오더번호 한 토큰만 보인다
+        val later = t + 30L * 24 * 60 * 60_000L
+        val byOrder = store.findRecentDuplicate(
+            "roji", "다른동", "다른읍", 50_000, later,
+            newStatus = CallStatus.COMPLETED, newExternalKey = "logi:order:1355900111"
+        )
+        assertNotNull("오더번호가 겹치는데 못 찾았어요", byOrder)
+        assertEquals(roji, byOrder!!.id)
+
+        // 콜마너 운행번호 · 카카오 ID 도 같은 규칙이다
+        val cm = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "colmaner", fromPlace = "금촌동", toPlace = "법원읍",
+                amount = 37_000, status = CallStatus.ASSIGNED,
+                externalKey = "cm:ride:198050332|cm:kakao:507618352"
+            )
+        )
+        val byKakao = store.findRecentDuplicate(
+            "colmaner", "다른동", "다른읍", 20_000, t + 6 * 60 * 60_000L,
+            newStatus = CallStatus.COMPLETED, newExternalKey = "cm:kakao:507618352"
+        )
+        assertEquals(cm, byKakao!!.id)
+        val byRide = store.findRecentDuplicate(
+            "colmaner", "다른동", "다른읍", 20_000, t + 6 * 60 * 60_000L,
+            newStatus = CallStatus.COMPLETED, newExternalKey = "cm:ride:198050332"
+        )
+        assertEquals(cm, byRide!!.id)
+        // 번지 같은 짧은 숫자·다른 번호는 매칭하지 않는다
+        assertNull(
+            store.findRecentDuplicate(
+                "colmaner", "다른동", "다른읍", 20_000, t + 6 * 60 * 60_000L,
+                newStatus = CallStatus.COMPLETED, newExternalKey = "cm:ride:198050333"
+            )
+        )
+    }
+
+    @Test
+    fun `v1_1_44 - 번호가 하나만 저장된 줄도 그 번호가 다시 오면 같은 콜로 찾는다`() {
+        val t = 1_767_200_000_000L
+        val later = t + 6 * 60 * 60_000L
+        val launchOnly = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "roji", fromPlace = "금촌동", toPlace = "법원읍",
+                amount = 40_000, status = CallStatus.COMPLETED, externalKey = "logi:launch:92201490447"
+            )
+        )
+        val byLaunch = store.findRecentDuplicate(
+            "roji", "다른동", "다른읍", 10_000, later,
+            newStatus = CallStatus.COMPLETED, newExternalKey = "logi:launch:92201490447"
+        )
+        assertEquals(launchOnly, byLaunch!!.id)
+
+        val kakaoOnly = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "colmaner", fromPlace = "금촌동", toPlace = "법원읍",
+                amount = 37_000, status = CallStatus.ASSIGNED, externalKey = "cm:kakao:507618352"
+            )
+        )
+        assertEquals(
+            kakaoOnly,
+            store.findRecentDuplicate(
+                "colmaner", "다른동", "다른읍", 10_000, later,
+                newStatus = CallStatus.COMPLETED, newExternalKey = "cm:kakao:507618352"
+            )!!.id
+        )
+        val rideOnly = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "colmaner", fromPlace = "수내동", toPlace = "판교동",
+                amount = 25_000, status = CallStatus.ASSIGNED, externalKey = "cm:ride:198050999"
+            )
+        )
+        assertEquals(
+            rideOnly,
+            store.findRecentDuplicate(
+                "colmaner", "다른동", "다른읍", 10_000, later,
+                newStatus = CallStatus.COMPLETED, newExternalKey = "cm:ride:198050999"
+            )!!.id
+        )
+    }
+
+    @Test
+    fun `v1_1_44 - 빈 값이 들어와도 기존 고유 번호를 덮지 않고 새 토큰만 보탠다`() {
+        val id = store.insert(
+            SeenCall(
+                capturedAt = 1_000L, programId = "roji", fromPlace = "금촌동", toPlace = "법원읍",
+                amount = 40_000, status = CallStatus.ASSIGNED, externalKey = "logi:launch:92201490447"
+            )
+        )
+        // 빈 값으로 씻어도 번호는 그대로
+        assertEquals("logi:launch:92201490447", store.mergeExternalKey(id, ""))
+        assertEquals("logi:launch:92201490447", store.byId(id)!!.externalKey)
+        // 새 토큰은 기존 토큰 뒤에 보탠다
+        assertEquals(
+            "logi:launch:92201490447|logi:order:1355900111",
+            store.mergeExternalKey(id, "logi:order:1355900111")
+        )
+        // 상태를 올려도 번호는 그대로 남는다
+        store.updateStatus(id, CallStatus.COMPLETED, atMillis = 2_000L)
+        val saved = store.byId(id)!!
+        assertEquals(CallStatus.COMPLETED, saved.status)
+        assertEquals("logi:launch:92201490447|logi:order:1355900111", saved.externalKey)
+        // 같은 번호를 다시 보태도 중복 토큰이 생기지 않는다
+        assertEquals(
+            "logi:launch:92201490447|logi:order:1355900111",
+            store.mergeExternalKey(id, "logi:launch:92201490447")
+        )
+    }
 }

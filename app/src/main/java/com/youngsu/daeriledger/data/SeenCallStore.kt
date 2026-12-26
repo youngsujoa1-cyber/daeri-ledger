@@ -437,8 +437,20 @@ class SeenCallStore(context: Context) {
          * 새로 읽힌 콜의 원문(300자로 잘리기 전)에 `경)` 배지가 있었는지 (v1.0.70).
          * [newRaw] 가 300자에서 잘려도 경유콜임을 알 수 있게 파서가 미리 판정해 넘긴다.
          */
-        newViaBadge: Boolean = false
+        newViaBadge: Boolean = false,
+        /**
+         * 새로 읽힌 콜의 **고유 번호 토큰** — 로지 `발주사 이용개시번호`·`오더번호`, 콜마너 `운행번호` (v1.1.44).
+         * 비어 있지 않고 이미 잡은 콜의 번호와 하나라도 겹치면 시간 창과 무관하게 같은 콜이다.
+         */
+        newExternalKey: String = ""
     ): SeenCall? {
+        // 0-00. **고유 번호가 같은 잡은 콜** (v1.1.44) — 시간 창·주소·요금과 무관하게 같은 콜이다.
+        //   실기기 제보: 01:17 로지 `금촌동 → 법원읍`(40,000원) 상세완료정보를 4시간 뒤 05:22 에 다시 열어
+        //   같은 `발주사 이용개시번호`(92201490447)가 보였는데도 주소 글자 차이로 새 콜이 들어갔다.
+        //   고유 번호는 콜 하나에 한 번만 붙으므로 이 검사를 모든 시간 창 규칙보다 먼저 본다.
+        if (newExternalKey.isNotBlank()) {
+            findExternalKeyTwin(programId, newExternalKey)?.let { return it }
+        }
         // 0. **경유지 유무·순서만 다르게 읽힌 같은 콜** (v1.1.38 — 티맵 `경유지1:` 화면)
         //   `구갈동 → 신갈동` ↔ `구갈동 → 구갈동 → 신갈동` ↔ `구갈동 → 신갈동 → 구갈동`
         //   화면을 다시 읽어 5~6분 뒤 들어와도 한 줄로 합치고 더 나은 경로(경유지 포함)를 남긴다.
@@ -515,6 +527,51 @@ class SeenCallStore(context: Context) {
             }
         }
         return routeTwin ?: mergeCandidate ?: findPlaceTwin(programId, fromPlace, toPlace, amount, now)
+    }
+
+    /**
+     * **고유 번호가 겹치는 콜** — 같은 프로그램에서 `external_key` 토큰이 하나라도 같으면 같은 콜 (v1.1.44).
+     *
+     * **시간 창을 두지 않는다.** 오더번호·발주사 이용개시번호·운행번호는 콜 하나에 한 번만 붙으므로
+     * 며칠 뒤에 같은 화면을 다시 열어도, 주소 글자·요금·시각이 달라져도 같은 콜이다.
+     *
+     * 다만 조회는 가볍다 — `seen_calls` 는 잡은 콜 10건·떴은 콜 100건으로 짤려 있고(합쳐도 110줄),
+     * 그중 같은 `program_id` 이면서 번호가 있는 줄만 읽는다. 별도 시간 조건·인덱스 없이도 즉시 끝난다.
+     *
+     * 잡은 콜(`status.isDriven`)뿐 아니라 아직 배차 전인 줄(`떴은 콜`)이 같은 번호를 갖고 있으면
+     * 그것도 같은 콜로 돌려준다 — [CallIntake] 가 그 줄을 배차·완료로 올린다(새 줄을 만들지 않는다).
+     */
+    private fun findExternalKeyTwin(programId: String, incomingKey: String): SeenCall? {
+        if (incomingKey.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_EXTERNAL_KEY} != ''",
+            arrayOf(programId),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (CallExternalKey.overlaps(call.externalKey, incomingKey)) return call
+            }
+        }
+        return null
+    }
+
+    /**
+     * 줄의 **고유 번호**(`external_key`)를 보탠다 — 기존 번호는 지우지 않고 새 토큰만 더한다 (v1.1.44).
+     *
+     * 상단 화면에서 `발주사 이용개시번호`만으로 잡힌 줄이 뒤에 온 화면에서 `오더번호`까지 보이면
+     * 두 토큰을 다 들고 있게 한다. **빈 값이 들어와도 기존 번호를 덮어쓰지 않는다.**
+     *
+     * @return 보탠 뒤의 키 (바뀐 게 없으면 저장하지 않고 기존 키 그대로)
+     */
+    fun mergeExternalKey(id: Long, incoming: String): String {
+        val current = byId(id)?.externalKey.orEmpty()
+        val merged = CallExternalKey.merge(current, incoming)
+        if (merged == current) return current
+        val v = ContentValues().apply { put(LedgerDb.C_EXTERNAL_KEY, merged) }
+        db.update(LedgerDb.T_SEEN_CALLS, v, "${LedgerDb.C_ID} = ?", arrayOf(id.toString()))
+        return merged
     }
 
     /**
@@ -1476,6 +1533,8 @@ class SeenCallStore(context: Context) {
         put(LedgerDb.C_RAW, call.rawSnippet)
         put(LedgerDb.C_ASSIGNED_AT, call.assignedAt)
         put(LedgerDb.C_COMPLETED_AT, call.completedAt)
+        // v1.1.44 — 콜 고유 번호 토큰 (로지 `발주사 이용개시번호`·`오더번호`, 콜마너 `운행번호`)
+        put(LedgerDb.C_EXTERNAL_KEY, call.externalKey)
         // v1.1.1 — 배차·완료 시점의 실제 GPS (있을 때만)
         if (call.fromLat == null) putNull(LedgerDb.C_FROM_LAT) else put(LedgerDb.C_FROM_LAT, call.fromLat)
         if (call.fromLng == null) putNull(LedgerDb.C_FROM_LNG) else put(LedgerDb.C_FROM_LNG, call.fromLng)
@@ -1575,8 +1634,17 @@ class SeenCallStore(context: Context) {
         // v1.1.19 — 콜이 떴던 순간의 내 위치·출발지까지 거리. 예전에 모은 줄은 null(모름)로 읽힌다
         atLat = getDoubleOrNull(LedgerDb.C_AT_LAT),
         atLng = getDoubleOrNull(LedgerDb.C_AT_LNG),
-        distanceM = getIntOrNull(LedgerDb.C_DISTANCE_M)
+        distanceM = getIntOrNull(LedgerDb.C_DISTANCE_M),
+        // v1.1.44 — 콜 고유 번호. 예전에 모은 줄·번호를 못 읽은 화면은 빈 글자
+        externalKey = getStringOrEmpty(LedgerDb.C_EXTERNAL_KEY)
     )
+
+    /** 칸이 없거나 NULL 이면 빈 글자 — 업그레이드 중간 상태에도 읽기가 깨지지 않게 */
+    private fun Cursor.getStringOrEmpty(column: String): String {
+        val index = getColumnIndex(column)
+        if (index < 0) return ""
+        return if (isNull(index)) "" else (getString(index) ?: "")
+    }
 
     private fun Cursor.getIntOrNull(column: String): Int? {
         val index = getColumnIndexOrThrow(column)

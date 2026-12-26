@@ -4523,4 +4523,71 @@ class CallScreenParserTest {
         assertEquals("무극리", PlaceNormalizer.shortArea(call.toPlace))
         assertEquals("콜마너 상호가 업협동 으로 잘리면 안 돼요", "보개농업협동조합", PlaceNormalizer.shortArea(call.fromPlace))
     }
+
+    // ============================================================ v1.1.44 — 고유 번호 · 공지사항 스냅샷
+
+    /** `55086` — 콜마너 상세. `운행번호` 값이 두 줄로 접혀 온다: `198050332:An(카카오` / `ID:507618352)` */
+    private fun colmanerDetail55086() = listOf(
+        "위치 : 정자동 파빌리온골프장 잔액 : 24,000원", "고객전화", "상황실",
+        "출발지", "경기 파주시 금촌동", "금촌동봉마담살롱",
+        "도착지", "경기 파주시 법원읍", "법원읍웅담초교",
+        "적요", "{후불37K|완료오전09시입금}/",
+        "요금", "37,000원 (수익금:27,676원)", "현금", "0원",
+        "입금합계", "합계 : 37,000원", "후불요금 : 37,000원",
+        "차감합계", "합계 : 9,324원", "운행수수료 : 7,400원", "고용보험료 : 161원",
+        "건당보험료 : 1,576원", "산재보험료 : 187원",
+        "상황실 연락처", "16448830",
+        "접수시간", "2026-12-27 오전02:58:52", "배차시간", "2026-12-27 오전02:58:54",
+        "운행번호", "198050332:An(카카오", "ID:507618352)",
+        "고객위치", "출도경로", "길안내"
+    )
+
+    @Test
+    fun `v1_1_44 - 콜마너 운행번호 198050332 와 카카오 ID 507618352 를 고유 번호로 읽는다`() {
+        val call = CallScreenParser.parseAll(colmanerDetail55086()).single()
+        assertEquals(37_000, call.amount)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+        assertEquals("금촌동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("법원읍", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals("cm:ride:198050332|cm:kakao:507618352", call.externalKey)
+    }
+
+    @Test
+    fun `v1_1_44 - 운행번호가 한 줄에 붙어 오거나 없는 카드도 올바로 읽는다`() {
+        val noNumber = colmanerDetail55086()
+            .filterNot { it == "운행번호" || it == "198050332:An(카카오" || it == "ID:507618352)" }
+        val insertAt = noNumber.indexOf("고객위치")
+        // 이름표와 값이 한 줄에 붙어 오는 화면
+        val inline = noNumber.take(insertAt) + "운행번호 198050332:An(카카오 ID:507618352)" + noNumber.drop(insertAt)
+        assertEquals("cm:ride:198050332|cm:kakao:507618352", CallScreenParser.parseAll(inline).single().externalKey)
+        // 운행번호가 없는 카드
+        assertEquals("", CallScreenParser.parseAll(noNumber).single().externalKey)
+    }
+
+    @Test
+    fun `v1_1_44 - 카카오T 공지사항 창은 콜이 아니고 최근 읽은 콜 화면 스냅샷도 넘기지 않는다`() {
+        // 실기기 캡처 `55082`·`55084` (2026-12-27 05:26, 카카오T 대리 공지사항 창)의 본문 모양
+        val notice = listOf(
+            "이영수 프리미엄 기사님", "공지사항", "2026.12.23", "더보기",
+            "12/23 연말 이벤트 진행 안내",
+            "안녕하세요, 카카오 T 대리팀입니다. 어느덧 한 해의 끝자락, 크리스마스를 앞둔 연말에도 고객의 안전한 귀가를 책임져주시는 기사님들께 감사의 마음을 전하고자 연말 이벤트를 준비했습니다.",
+            "# 이벤트 일시 ▪ 12월 23일 (수) 20시 ~ 익일 01시",
+            "# 참여 대상 ▪ 이벤트 시간 내 카카오 T 대리 앱콜을 수락 후 운행 완료 하신 모든 기사님",
+            "※ 카카오 T 전화콜, 제휴콜, 제휴탁송콜 제외 ※ 예약콜의 경우 실제 이동을 시작한 시점이 기준입니다",
+            "# 이벤트 참여 방법 - 이벤트 시간 내 카카오 T 대리 앱콜 수락 후 운행 완료 1콜당 교환권 1장 제공",
+            "# 선물 리스트 ▪ 5,000P ▪ 프로단독배정권 1장",
+            "# 교환권 사용 방법 ▪ 이벤트 기간 동안 기사앱 우측 상단 메뉴 > 교환권 사용하러 가기 를 통해 교환권을 사용하실 수 있습니다.",
+            "※ 운행시작과 종료를 제시시간에 맞춰 처리해주세요. 비정상적인 운행거리 또는 운행시간일 경우 교환권이 지급되지 않을 수 있습니다.",
+            "※ 운행 중 GPS 위치정보가 제대로 전송되지 않아 교환권 발급이 되지 않는 경우가 있습니다.",
+            "﻿나의 예약", "0건", "콜 찾기 시작", "공지", "메뉴"
+        )
+        assertTrue("공지 전용 창인데 스냅샷을 넘깁니다", CallScreenParser.isNoticeOnlyScreen(notice))
+        assertTrue("공지사항을 콜로 읽었어요", CallScreenParser.parseAll(notice).isEmpty())
+        assertNull(CallScreenParser.parse(notice))
+
+        // 콜 목록 위에 공지 배너가 한 줄 끽어 든 화면은 공지 전용이 아니다 — 스냅샷도 그대로 남긴다
+        val withCall = listOf("카카오T 대리", "공지사항", "출발", "정자동", "도착", "역삼역", "예상요금 45,000원", "수락")
+        assertFalse("콜 카드가 함께 보이면 공지 전용이 아닙니다", CallScreenParser.isNoticeOnlyScreen(withCall))
+        assertNotNull(CallScreenParser.parse(withCall))
+    }
 }

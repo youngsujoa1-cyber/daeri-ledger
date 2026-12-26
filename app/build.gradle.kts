@@ -227,8 +227,15 @@ android {
         //  · ReportPlaceResolver: 예산 25초/15초로 상향, 예산 소진 null 은 캐시에 박지 않음, 역변환 예산 소진은 PlaceCheck.UNAVAILABLE 로 분리해 후보를 버리지 않음
         //  · DayReportCalc/ReportRenderer: 직전 콜의 도착지 좌표(toPoint)를 알 때만 공차 선·거리를 계산 (도착지 누락 시 출발지→다음 출발지를 공차로 오인하지 않게)
         //  · GEOCODE_CACHE_VERSION 은 3 그대로 — 규칙 변경이 아니므로 정상 좌표 캐시를 다시 날리지 않는다
-        versionCode = 84
-        versionName = "1.1.43"
+        // 대리장부 v1.1.44 — 고유 번호(로지 `발주사 이용개시번호`·`오더번호`, 콜마너 `운행번호`)로 중복 차단 (2026-12-27 05:24~05:31 제보)
+        //  · 01:17 로지 `금촌동 → 법원읍`(40,000원) 상세완료정보를 05:22 에 다시 열어 2시간 창·다른 콜 뒤에도 주소 글자 차이가 나 같은 콜이 중복 입력됨
+        //  · LogiDetailParser 가 `발주사 이용개시번호`(92201490447, 한 줄·두 줄 이름표)를 `clientOrderNo` 로 파싱해 `logi:launch:…` 토큰,
+        //    `오더번호`는 `logi:order:…` 토큰으로 묶고, 콜마너 `운행번호`(198050332:An(카카오 ID:507618352))는 `cm:ride:…`·`cm:kakao:…` 토큰으로 묶는다
+        //  · DB v11: seen_calls.external_key ADD COLUMN DEFAULT '' + 기존 raw_snippet 번호 백필 (기존 행은 그대로)
+        //  · SeenCallStore.findRecentDuplicate 가 같은 프로그램의 고유 번호 토큰이 겹치면 시간 창 없이 같은 콜로 차단, 기존 24h·2h 규칙은 그대로
+        //  · 카카오T 공지사항 전용 창은 콜로 읽지 않고 `최근 읽은 콜 화면` 진단 스냅샷도 덮지 않는다
+        versionCode = 85
+        versionName = "1.1.44"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

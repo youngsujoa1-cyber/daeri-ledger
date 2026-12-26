@@ -70,8 +70,16 @@ data class LogiDetailFields(
     val viaPlace: String = "",
     /** `도착지` 칸의 원문 — 예: `별내동)남양주별내동.남광하우스토리` */
     val toPlace: String = "",
-    /** `오더번호` — 같은 콜인지 잇는 열쇠 */
+    /** `오더번호` — 같은 콜인지 잇는 열쇠 (화면 아래쪽, 스크롤해야 보이는 자리) */
     val orderNo: String = "",
+    /**
+     * **`발주사 이용개시번호`** — 화면 위쪽(상황실·요금 옆)에 바로 보이는 콜 고유 번호 (v1.1.44).
+     *
+     * 실기기 캡처 `55088`(2026-12-27 05:31, 로지 `상세완료정보`): `발주사 이용개시번호` / `92201490447`.
+     * `오더번호` 는 아래쪽에 있어 스크롤 전에는 안 보이지만 이 번호는 상단에 있어 늘 읽힌다 —
+     * 같은 콜을 시간 창과 무관하게 가리는 열쇠가 된다 ([com.youngsu.daeriledger.data.CallExternalKey]).
+     */
+    val clientOrderNo: String = "",
     /** `고객ID` — 오더번호가 없을 때 보조 열쇠 */
     val customerId: String = "",
     /** 결제 판정에 넘길 글자 — `고객`·`메모`·`적요` 의 값 줄들 */
@@ -215,6 +223,7 @@ object LogiDetailParser {
             viaPlace = route.via,
             toPlace = placeAfter(lines, "도착지"),
             orderNo = numberAfter(lines, "오더번호"),
+            clientOrderNo = launchNumberAfter(lines),
             customerId = numberAfter(lines, "고객ID"),
             paymentTexts = paymentTexts.filter { it.isNotBlank() }.distinct(),
             rawLines = lines.take(60)
@@ -397,6 +406,48 @@ object LogiDetailParser {
             ?.ifBlank { "" }
             .orEmpty()
 
+    /**
+     * **`발주사 이용개시번호` 칸의 숫자** (v1.1.44) — `92201490447` 같은 긴 숫자.
+     *
+     * 이 칸은 이름표가 좁아 두 줄로 그려질 수 있고, 접근성 글자도 화면 모양에 따라 세 가지로 온다:
+     * 1. 한 줄 이름표: `발주사 이용개시번호` / `92201490447`
+     * 2. 이름표와 값이 붙은 한 줄: `발주사 이용개시번호 92201490447` · `발주사 이용개시번호: 92201490447`
+     * 3. 두 줄 이름표: `발주사` / `이용개시번호` / `92201490447`
+     *
+     * 어느 모양이든 번호(숫자)만 돌려주고, 없으면 빈 글자다. `요금`·`상황실` 번호처럼 짧은 숫자는
+     * 이 칸 이름표 바로 뒤에 오는 값에서만 읽으므로 섞이지 않는다.
+     */
+    private fun launchNumberAfter(lines: List<String>): String {
+        // ① 한 줄 이름표 + 다음 줄 값
+        numberAfter(lines, "발주사 이용개시번호").takeIf { it.length >= LAUNCH_MIN_DIGITS }?.let { return it }
+        // ② 이름표와 값이 붙은 한 줄 — `발주사 이용개시번호 92201490447` · `발주사 이용개시번호: 92201490447`
+        lines.firstOrNull { LAUNCH_INLINE.containsMatchIn(it) }?.let { line ->
+            LAUNCH_INLINE.find(line)?.groupValues?.get(1)?.takeIf { it.length >= LAUNCH_MIN_DIGITS }?.let { return it }
+        }
+        // ③ 두 줄로 갈라진 이름표 — `발주사` / `이용개시번호` / `92201490447`
+        val splitAt = lines.indexOfFirst { it == "발주사" }
+        if (splitAt >= 0 && lines.getOrNull(splitAt + 1)?.replace(" ", "") == "이용개시번호") {
+            digitsOfLine(lines.getOrNull(splitAt + 2)).takeIf { it.length >= LAUNCH_MIN_DIGITS }?.let { return it }
+        }
+        // ④ `이용개시번호` 만 이름표로 온 경우
+        val labelAt = lines.indexOfFirst { it.replace(" ", "") == "이용개시번호" }
+        if (labelAt >= 0) {
+            val inline = lines[labelAt].substringAfter("이용개시번호").filter { it.isDigit() }
+            if (inline.length >= LAUNCH_MIN_DIGITS) return inline
+            digitsOfLine(lines.getOrNull(labelAt + 1)).takeIf { it.length >= LAUNCH_MIN_DIGITS }?.let { return it }
+        }
+        return ""
+    }
+
+    /** 한 줄의 숫자만 남긴다 — 번호 칸 값 전용 */
+    private fun digitsOfLine(line: String?): String = line.orEmpty().filter { it.isDigit() }
+
+    /** 발주사 이용개시번호의 최소 자릿수 — 두 자리 약어·시각은 번호가 아니다 */
+    private const val LAUNCH_MIN_DIGITS = 5
+
+    /** `발주사 이용개시번호 92201490447` · `발주사 이용개시번호: 92201490447` */
+    private val LAUNCH_INLINE = Regex("""^\s*발주사\s*이용\s*개시번호\s*[:：]?\s*(\d{5,})\s*$""")
+
     /** `55000원` · `55,000원` */
     private val AMOUNT_WON = Regex("""(\d{1,3}(?:,\d{3})+|\d{4,7})\s*원""")
 
@@ -499,6 +550,11 @@ class LogiDetailHold(
 
     /** 두 화면이 **같은 콜**인지 */
     private fun sameCall(a: LogiDetailFields, b: LogiDetailFields): Boolean {
+        // ⓪ `발주사 이용개시번호`(상단)가 둘 다 있으면 그것으로 가른다 (v1.1.44) —
+        //   이 번호는 화면 위쪽에 늘 보이고 콜 하나에 한 번만 붙으므로 지명·요금보다 먼저 믿는다
+        if (a.clientOrderNo.isNotEmpty() && b.clientOrderNo.isNotEmpty()) {
+            return a.clientOrderNo == b.clientOrderNo
+        }
         // ① 오더번호가 둘 다 있으면 그것으로 가른다
         if (a.orderNo.isNotEmpty() && b.orderNo.isNotEmpty()) return a.orderNo == b.orderNo
         // ② 지명이 둘 다 있으면 동 단위로 견준다 — 다르면 다른 콜
@@ -512,8 +568,14 @@ class LogiDetailHold(
         return true
     }
 
-    /** 오더번호가 둘 다 있으면 같아야 같은 콜 — 한쪽만 있으면 보지 않는다 */
+    /**
+     * 번호가 둘 다 있으면 같아야 같은 콜 — 한쪽만 있으면 보지 않는다.
+     * `발주사 이용개시번호`(v1.1.44)도 같은 규칙으로 본다.
+     */
     private fun sameOrder(a: LogiDetailFields, b: LogiDetailFields): Boolean {
+        if (a.clientOrderNo.isNotEmpty() && b.clientOrderNo.isNotEmpty() && a.clientOrderNo != b.clientOrderNo) {
+            return false
+        }
         if (a.orderNo.isEmpty() || b.orderNo.isEmpty()) return true
         return a.orderNo == b.orderNo
     }
@@ -537,6 +599,7 @@ class LogiDetailHold(
             viaPlace = next.viaPlace.ifBlank { base.viaPlace },
             toPlace = next.toPlace.ifBlank { base.toPlace },
             orderNo = next.orderNo.ifBlank { base.orderNo },
+            clientOrderNo = next.clientOrderNo.ifBlank { base.clientOrderNo },
             customerId = next.customerId.ifBlank { base.customerId },
             paymentTexts = (base.paymentTexts + next.paymentTexts).distinct(),
             rawLines = (base.rawLines + next.rawLines).distinct().take(60)

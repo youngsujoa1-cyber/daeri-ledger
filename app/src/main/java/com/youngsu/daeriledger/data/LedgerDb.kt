@@ -33,8 +33,12 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
          *     updated_at(마지막 수정 시각, 마지막에 쓴 쪽이 이긴다)·dirty(아직 서버에 안 올린 변경)·origin(적은 기기) 칸,
          *     휴무일(off_days)에 updated_at·dirty 칸을 더하고, 지운 기록을 전파할 sync_tombstones 테이블을 만든다 (v1.1.26).
          *     예전 기록은 값이 하나도 바뀌지 않고 sync_id 만 새로 만들어 채운다 — 묶기 전까지 dirty=0 이다.
+         * v11: 떴던 콜(seen_calls)에 **콜 고유 번호(external_key)** 칸 추가 (v1.1.44) —
+         *     로지 `발주사 이용개시번호`·`오더번호`, 콜마너 `운행번호` 로 같은 콜을 시간 창과 무관하게 차단한다.
+         *     예전 줄은 `''`(번호 모름)로 남고, 이미 모아 둔 원문에서 번호를 읽을 수 있으면 그 값으로 채운다.
+         *     기존 seen_calls·rides 행은 하나도 지우거나 고치지 않는다.
          */
-        const val DB_VERSION = 10
+        const val DB_VERSION = 11
 
         const val T_RIDES = "rides"
         const val T_EXPENSES = "expenses"
@@ -97,6 +101,9 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         const val C_AT_LAT = "at_lat"
         const val C_AT_LNG = "at_lng"
         const val C_DISTANCE_M = "distance_m"
+
+        /** 떴던 콜 — **콜 고유 번호 토큰** (`logi:launch:…|logi:order:…`, `cm:ride:…`) (v11 · v1.1.44) */
+        const val C_EXTERNAL_KEY = "external_key"
 
         // ---- 투폰·쓰리폰 묶기 (v10 · v1.1.26)
         /** 기기 사이에서 같은 기록을 알아보는 고정 UUID — 한 번 만들면 바뀌지 않는다 */
@@ -222,6 +229,9 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         // v9 → v10: 투폰·쓰리폰 묶기 — 운행·지출·휴무일에 sync 칸을 더하고 지운 기록 테이블을 만든다 (v1.1.26).
         //  값은 그대로, sync_id·updated_at 만 새로 채운다. dirty=0 이라 묶기 전에는 아무것도 올라가지 않는다.
         if (oldVersion < 10) addSyncColumns(db)
+        // v10 → v11: 떴던 콜에 콜 고유 번호(external_key) 칸만 더한다 (v1.1.44).
+        //  ALTER TABLE ADD COLUMN 이라 기존 행은 그대로 남고, 새 칸만 `''` 로 채워진다.
+        if (oldVersion < 11) addSeenCallExternalKeyColumn(db)
     }
 
     /**
@@ -375,7 +385,8 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
                 $C_TO_LNG REAL,
                 $C_AT_LAT REAL,
                 $C_AT_LNG REAL,
-                $C_DISTANCE_M INTEGER
+                $C_DISTANCE_M INTEGER,
+                $C_EXTERNAL_KEY TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -385,6 +396,66 @@ class LedgerDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_V
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_seen_calls_key ON $T_SEEN_CALLS($C_PROGRAM_ID, $C_FROM, $C_TO)"
         )
+    }
+
+    /** `raw_snippet`(`… · 항목 · 항목`)에서 로지 `오더번호` · `발주사 이용개시번호` 를 찾는 규칙 (v1.1.44) */
+    private val SNIPPET_LOGI_ORDER = Regex("""오더번호\s*[·:：\s]*(\d{5,})""")
+    private val SNIPPET_LOGI_LAUNCH = Regex("""발주사\s*(?:·\s*)?이용\s*개시번호\s*[·:：\s]*(\d{5,})""")
+
+    /** `raw_snippet` 에서 콜마너 `운행번호` 앞자리 숫자와 `카카오 ID` 를 찾는 규칙 (v1.1.44) */
+    private val SNIPPET_CM_RIDE = Regex("""운행번호\s*[·:：\s]*(\d{5,})""")
+    private val SNIPPET_CM_KAKAO = Regex("""카카오\s*ID\s*[:：]?\s*(\d{4,})""", RegexOption.IGNORE_CASE)
+
+    /**
+     * v11 — 떴던 콜의 **콜 고유 번호(external_key)** 칸 (v1.1.44).
+     *
+     * `ALTER TABLE ADD COLUMN … DEFAULT ''` 라 기존 `seen_calls` 행은 하나도 지우거나 다시 쓰지 않고
+     * 새 칸만 번호 모름(`''`)으로 채워진다. 이미 모아 둔 원문(`raw_snippet`, 300자)에 번호가 보이면
+     * 그 번호로 채워 둔다 — 업데이트 직후 바로 이전 콜에도 번호 차단이 듣게 (못 읽으면 `''` 그대로).
+     */
+    private fun addSeenCallExternalKeyColumn(db: SQLiteDatabase) {
+        if (!hasTable(db, T_SEEN_CALLS)) return
+        if (!hasColumn(db, T_SEEN_CALLS, C_EXTERNAL_KEY)) {
+            db.execSQL("ALTER TABLE $T_SEEN_CALLS ADD COLUMN $C_EXTERNAL_KEY TEXT NOT NULL DEFAULT ''")
+        }
+        backfillSeenCallExternalKeys(db)
+    }
+
+    /** 예전 `seen_calls.raw_snippet` 에서 고유 번호를 읽어 `external_key` 를 채운다 (v1.1.44) */
+    private fun backfillSeenCallExternalKeys(db: SQLiteDatabase) {
+        class Row(val id: Long, val program: String, val raw: String)
+        val rows = ArrayList<Row>()
+        db.rawQuery(
+            "SELECT $C_ID, $C_PROGRAM_ID, $C_RAW FROM $T_SEEN_CALLS " +
+                "WHERE $C_EXTERNAL_KEY = '' AND $C_RAW != ''",
+            null
+        ).use { c ->
+            val idAt = c.getColumnIndexOrThrow(C_ID)
+            val programAt = c.getColumnIndexOrThrow(C_PROGRAM_ID)
+            val rawAt = c.getColumnIndexOrThrow(C_RAW)
+            while (c.moveToNext()) {
+                rows.add(Row(c.getLong(idAt), c.getString(programAt).orEmpty(), c.getString(rawAt).orEmpty()))
+            }
+        }
+        for (row in rows) {
+            val tokens = when (row.program) {
+                "roji" -> listOfNotNull(
+                    SNIPPET_LOGI_LAUNCH.find(row.raw)?.groupValues?.get(1)?.let { CallExternalKey.logiLaunch(it) },
+                    SNIPPET_LOGI_ORDER.find(row.raw)?.groupValues?.get(1)?.let { CallExternalKey.logiOrder(it) }
+                )
+                "colmaner" -> listOfNotNull(
+                    SNIPPET_CM_RIDE.find(row.raw)?.groupValues?.get(1)?.let { CallExternalKey.colmanerRide(it) },
+                    SNIPPET_CM_KAKAO.find(row.raw)?.groupValues?.get(1)?.let { CallExternalKey.colmanerKakao(it) }
+                )
+                else -> emptyList()
+            }
+            val key = CallExternalKey.join(tokens)
+            if (key.isEmpty()) continue
+            db.execSQL(
+                "UPDATE $T_SEEN_CALLS SET $C_EXTERNAL_KEY = ? WHERE $C_ID = ?",
+                arrayOf(key, row.id.toString())
+            )
+        }
     }
 
     /** 떴던 콜에 결제 수단 칸 — 이미 있으면 건너뛴다 (v1.0.55) */
