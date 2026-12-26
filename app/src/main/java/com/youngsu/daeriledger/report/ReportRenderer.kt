@@ -718,7 +718,9 @@ object ReportRenderer {
                     drawArrowHead(canvas, a, b, 0.55f, 11f * s * grow, emptyArrow)
                 }
             }
-            previousEnd = row.toPoint ?: row.viaPoint ?: row.fromPoint
+            // v1.1.43 — 도착지 좌표를 모르는 콜은 "여기서 끝났다"고 말할 수 없다 —
+            //  출발지 핀을 끝으로 삼아 다음 콜까지 긴 회색 점선을 그리면 운행이 공차로 둔갑한다 (12/26 실기기)
+            previousEnd = row.toPoint
         }
 
         // ---- 2) 유료 운행 — 손님 태운 구간 (콜 색 실선 + 화살표)

@@ -365,6 +365,36 @@ class DayReportCalcTest {
     }
 
     @Test
+    fun `도착지 좌표를 모르는 콜은 다음 콜까지 공차를 지어내지 않는다`() {
+        // v1.1.43 — 12/26 실기기(v1.1.42)에서 뒤쪽 콜의 도착지가 null 이 되자, 그 다음 콜 출발지까지의 먼 거리가
+        // `공차 이동` 으로 둔갑했다 (`콜 6건 · 운행 39.1km · 공차 71.2km`). 도착지를 모르면 공차도 모른다.
+        val points = mapOf(
+            "쌍령동" to GeoPoint(37.4090, 127.2570),
+            "길동" to GeoPoint(37.5380, 127.1400),
+            "금촌동" to GeoPoint(37.7600, 126.7800)
+        )
+        val report = DayReportCalc.build(
+            day,
+            listOf(
+                ride(LocalTime.of(22, 21), 43_000, from = "쌍령동", to = "모르는도착지"),
+                ride(LocalTime.of(23, 11), 83_000, from = "길동", to = "금촌동")
+            ),
+            pointOf = { points[it] }
+        )
+        val first = report.rows[0]
+        val second = report.rows[1]
+        assertNull("도착지 좌표가 없다", first.toPoint)
+        assertEquals("출발지 한 점뿐이라 운행 거리는 0", 0.0, first.paidKm, 0.001)
+        assertEquals("도착지를 모르는 콜 뒤의 공차는 0", 0.0, second.emptyKm, 0.001)
+        assertEquals("공차 합계도 0", 0.0, report.emptyKm, 0.001)
+        // 둘째 콜 자신의 출발→도착 운행은 그대로 센다
+        val paid = PlacePick.distanceKm(37.5380, 127.1400, 37.7600, 126.7800)
+        assertEquals(paid, second.paidKm, 0.001)
+        assertEquals(paid, report.paidKm, 0.001)
+        assertEquals("운행만 있고 공차 칸은 빠진다", "운행 " + DayReportCalc.kmText(paid), report.distanceLine())
+    }
+
+    @Test
     fun `좌표가 없으면 거리를 지어내지 않는다`() {
         val report = DayReportCalc.build(day, listOf(ride(LocalTime.of(19, 5), 28_000)))
         assertEquals(0.0, report.totalKm, 0.0)

@@ -203,7 +203,7 @@ object DayReportCalc {
         var emptyKmTotal = 0.0
         val rows = ArrayList<Row>(sorted.size)
         var previousMinute = 0L
-        /** 직전 콜이 끝난 자리 — 다음 콜까지 공차 이동 거리를 잰다 (v1.1.5) */
+        /** 직전 콜이 **도착한 자리** — 직전 콜의 도착지 좌표([Row.toPoint])를 알 때만 다음 콜까지 공차 이동 거리를 잰다 (v1.1.5 · v1.1.43) */
         var previousEnd: GeoPoint? = null
         sorted.forEachIndexed { index, ride ->
             val minute = shiftMinutes(ride.timeMillis, cutoffHour)
@@ -224,13 +224,17 @@ object DayReportCalc {
                 ?: ride.toPlace.takeIf { it.isNotBlank() }?.let(pointOf)
             // v1.1.5 — 거리: 손님 태운 구간(출발→경유→도착) 과 직전 콜 뒤 공차 이동
             val paidKm = kmAlong(listOfNotNull(fromPoint, viaPoint, toPoint))
+            // v1.1.43 — 공차 이동은 **직전 콜의 도착지 좌표를 아는 경우에만** 잰다.
+            //  도착지를 못 찾았을 때(v1.1.42 12/26 실기기 `운행 39.1km · 공차 71.2km`) 출발지 핀을 '콜이 끝난 자리'로
+            //  삼으면 다음 콜 출발지까지의 먼 거리가 공차로 둔갑한다 — 모르는 구간은 지어내지 않고 0 으로 둔다.
             val emptyStart = fromPoint ?: viaPoint ?: toPoint
             val emptyKm = if (previousEnd != null && emptyStart != null) {
                 PlacePick.distanceKm(previousEnd!!.lat, previousEnd!!.lng, emptyStart.lat, emptyStart.lng)
             } else 0.0
             paidKmTotal += paidKm
             emptyKmTotal += emptyKm
-            previousEnd = toPoint ?: viaPoint ?: fromPoint
+            // 도착지 좌표가 없으면 이 콜이 어디서 끝났는지 모른다 — 다음 콜의 공차 기준으로 삼지 않는다 (v1.1.43)
+            previousEnd = toPoint
             rows.add(
                 Row(
                     number = index + 1,

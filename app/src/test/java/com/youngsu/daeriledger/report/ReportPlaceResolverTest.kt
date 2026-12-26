@@ -1711,4 +1711,245 @@ class ReportPlaceResolverTest {
         ReportPlaceResolver.invalidateStaleCaches(context)
         assertNotNull(RouteMapStore.get(day))
     }
+
+    // ============================================================ v1.1.43 — 12/26 6콜 뒤쪽 도착지가 사라지고 `공차 71.2km`
+    // 실기기 제보(2026-12-27 04:12, `attachments/2026-12-27/55075`): v1.1.42 덮어 설치 뒤 12/26 동선 지도가
+    // `콜 6건 · 운행 39.1km · 공차 71.2km · 총 110.3km`. ① 정자동은 분당으로 갔는데 ③~⑥번 도착지가 통째로 사라졌다.
+    //  · 출발지(쌍령동·길동·금촌동·문산읍)는 콜카드 GPS 로 바로 풀리고, GPS 가 없는 도착지(명일동·파주읍·법원읍…)는
+    //    지오코딩을 타는데 v1.1.42 의 동 이름 확인·`상세:` 폴백이 앞쪽 콜에서 조회를 늘려 6초 예산이 먼저 바닥났다.
+    //  · 예산에 막혀 시도조차 못 한 `null` 을 `remember(key, null)` 로 캐시에 확정했다.
+    //  · 역변환 4초 예산이 바닥나면 checkCandidate 가 UNKNOWN 을 돌려주고 strictTown 이 그 정상 후보까지 REJECTED 로 버렸다.
+
+    /** 12/26 콜의 각 자리 (동선 지도 핀 기준) */
+    private val ssangnyeong = GeoPoint(37.4090, 127.2570)   // 경기 광주시 쌍령동
+    private val myeongil = GeoPoint(37.5510, 127.1450)      // 서울 강동구 명일동
+    private val gildong = GeoPoint(37.5380, 127.1400)       // 서울 강동구 길동
+    private val pajuEup = GeoPoint(37.832530, 126.817290)   // 경기 파주시 파주읍
+    private val geumchon = GeoPoint(37.7600, 126.7800)      // 경기 파주시 금촌동
+    private val beobwon = GeoPoint(37.8830, 126.8770)       // 경기 파주시 법원읍
+    private val munsan = GeoPoint(37.8550, 126.7850)        // 경기 파주시 문산읍
+    private val ilsan = GeoPoint(37.6580, 126.7700)         // 경기 고양시 일산동 (6번째 콜 도착지)
+
+    private fun v1143Reverse(lat: Double, lng: Double): String? = when {
+        PlacePick.distanceKm(lat, lng, seoulWrong.lat, seoulWrong.lng) < 1.0 ->
+            "대한민국 서울특별시 용산구 한강대로 405"
+        PlacePick.distanceKm(lat, lng, baekgung.lat, baekgung.lng) < 1.0 ->
+            "경기도 성남시 분당구 정자동 159-1 백궁프라자1차"
+        PlacePick.distanceKm(lat, lng, yeoksam.lat, yeoksam.lng) < 1.5 -> "서울특별시 강남구 역삼동 123"
+        PlacePick.distanceKm(lat, lng, ssangnyeong.lat, ssangnyeong.lng) < 1.5 -> "경기도 광주시 쌍령동 1"
+        PlacePick.distanceKm(lat, lng, myeongil.lat, myeongil.lng) < 1.5 -> "서울특별시 강동구 명일동 1"
+        PlacePick.distanceKm(lat, lng, gildong.lat, gildong.lng) < 1.5 -> "서울특별시 강동구 길동 1"
+        PlacePick.distanceKm(lat, lng, pajuEup.lat, pajuEup.lng) < 1.5 -> "경기도 파주시 파주읍 파주리 1"
+        PlacePick.distanceKm(lat, lng, geumchon.lat, geumchon.lng) < 1.5 -> "경기도 파주시 금촌동 1"
+        PlacePick.distanceKm(lat, lng, beobwon.lat, beobwon.lng) < 1.5 -> "경기도 파주시 법원읍 1"
+        PlacePick.distanceKm(lat, lng, munsan.lat, munsan.lng) < 1.5 -> "경기도 파주시 문산읍 1"
+        PlacePick.distanceKm(lat, lng, ilsan.lat, ilsan.lng) < 1.5 -> "경기도 고양시 일산동구 일산동 1"
+        else -> null
+    }
+
+    private fun v1143Region(lat: Double, lng: Double): String = when {
+        PlacePick.distanceKm(lat, lng, yeoksam.lat, yeoksam.lng) < 5.0 -> "서울특별시 강남구"
+        PlacePick.distanceKm(lat, lng, gildong.lat, gildong.lng) < 5.0 -> "서울특별시 강동구"
+        PlacePick.distanceKm(lat, lng, ssangnyeong.lat, ssangnyeong.lng) < 5.0 -> "광주시"
+        PlacePick.distanceKm(lat, lng, baekgung.lat, baekgung.lng) < 5.0 -> "성남시 분당구"
+        PlacePick.distanceKm(lat, lng, geumchon.lat, geumchon.lng) < 10.0 -> "파주시"
+        PlacePick.distanceKm(lat, lng, munsan.lat, munsan.lng) < 10.0 -> "파주시"
+        PlacePick.distanceKm(lat, lng, beobwon.lat, beobwon.lng) < 5.0 -> "파주시"
+        PlacePick.distanceKm(lat, lng, pajuEup.lat, pajuEup.lng) < 5.0 -> "파주시"
+        PlacePick.distanceKm(lat, lng, ilsan.lat, ilsan.lng) < 5.0 -> "고양시 일산동구"
+        else -> "서울특별시"
+    }
+
+    @Test
+    fun `12월 26일 6콜 - 지오코딩이 6초 넘게 느려도 뒤쪽 도착지까지 모두 채워지고 공차로 오인되지 않는다`() {
+        // 가짜 시계 — lookup·reverse·regionOf 한 번에 350ms 씩 흐른다 (옛 6초 예산이면 뒤쪽 콜이 끊긴다)
+        var now = 0L
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = ilsan,
+            callPlaces = mapOf(
+                101L to RideCallPlaces(
+                    from = "경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차",
+                    to = "서울 강남구 역삼동)역삼아이파크207동"
+                )
+            ),
+            lookup = { query, _ ->
+                now += 350
+                val tight = query.replace(" ", "")
+                when {
+                    // 긴 건물 이름은 기기 Geocoder 가 서울 도심 fuzzy 를 돌려준다 (v1.1.42 에서 고친 것)
+                    tight.contains("백궁") -> listOf(seoulWrong.lat to seoulWrong.lng)
+                    tight.contains("성남시") && tight.contains("정자동") && tight.contains("159-1") ->
+                        listOf(baekgung.lat to baekgung.lng)
+                    tight.contains("역삼") -> listOf(yeoksam.lat to yeoksam.lng)
+                    tight.contains("쌍령") -> listOf(ssangnyeong.lat to ssangnyeong.lng)
+                    tight.contains("명일") -> listOf(myeongil.lat to myeongil.lng)
+                    tight.contains("길동") -> listOf(gildong.lat to gildong.lng)
+                    tight.contains("파주읍") || tight == "파주" -> listOf(pajuEup.lat to pajuEup.lng)
+                    tight.contains("금촌") -> listOf(geumchon.lat to geumchon.lng)
+                    tight.contains("법원") -> listOf(beobwon.lat to beobwon.lng)
+                    tight.contains("문산") -> listOf(munsan.lat to munsan.lng)
+                    tight.contains("일산") -> listOf(ilsan.lat to ilsan.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng ->
+                now += 350
+                v1143Reverse(lat, lng)
+            },
+            regionOf = { lat, lng ->
+                now += 350
+                v1143Region(lat, lng)
+            },
+            clock = { now }
+        )
+        val rides = listOf(
+            ride(101L, 0, from = "정자동", to = "역삼", gross = 40_000, toGps = yeoksam),
+            // ② 역삼동 — 티맵 콜이라 배차 순간 GPS 가 있다 (콜밭 `용인 역삼동주민센터` 가 가로채지 않도록도)
+            ride(102L, 40, from = "역삼동", to = "쌍령동", gross = 55_000, fromGps = yeoksam),
+            ride(103L, 80, from = "쌍령동", to = "명일동", gross = 43_000),
+            ride(104L, 140, from = "길동", to = "파주읍", gross = 83_000, fromGps = gildong),
+            ride(105L, 250, from = "금촌동", to = "법원읍", gross = 40_000, fromGps = geumchon),
+            ride(106L, 310, from = "문산읍", to = "일산동", gross = 45_000, fromGps = munsan)
+        )
+        resolver.prime(rides, cutoffHour = 12)
+        assertTrue(
+            "이 시나리오는 옛 6초 예산을 넘겨야 의미가 있다 — 흐른 시간 ${now}ms",
+            now >= 6_000L
+        )
+
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 26),
+            rides = rides,
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        assertEquals(6, report.rows.size)
+        report.rows.forEachIndexed { i, row ->
+            assertNotNull("${i + 1}번 콜(${row.from})의 출발지 좌표가 없다", row.fromPoint)
+            assertNotNull("${i + 1}번 콜(${row.from} → ${row.to})의 도착지 좌표가 없다", row.toPoint)
+            assertTrue("${i + 1}번 콜의 운행 거리가 잡혀야 한다 (${row.paidKm}km)", row.paidKm > 10.0)
+        }
+        // 뒤쪽 도착지들이 실제 자리에 찍혔는지 — 하나라도 null 이면 핀·유료 실선이 사라진다
+        val to1 = report.rows[1].toPoint!!   // 쌍령동
+        val to2 = report.rows[2].toPoint!!   // 명일동
+        val to3 = report.rows[3].toPoint!!   // 파주읍
+        val to4 = report.rows[4].toPoint!!   // 법원읍
+        val to5 = report.rows[5].toPoint!!   // 일산동
+        assertTrue("② 도착지 쌍령동", PlacePick.distanceKm(to1.lat, to1.lng, ssangnyeong.lat, ssangnyeong.lng) < 1.5)
+        assertTrue("③ 도착지 명일동", PlacePick.distanceKm(to2.lat, to2.lng, myeongil.lat, myeongil.lng) < 1.5)
+        assertTrue("④ 도착지 파주읍", PlacePick.distanceKm(to3.lat, to3.lng, pajuEup.lat, pajuEup.lng) < 1.5)
+        assertTrue("⑤ 도착지 법원읍", PlacePick.distanceKm(to4.lat, to4.lng, beobwon.lat, beobwon.lng) < 1.5)
+        assertTrue("⑥ 도착지 일산동", PlacePick.distanceKm(to5.lat, to5.lng, ilsan.lat, ilsan.lng) < 1.5)
+        // 운행 합계 — 뒤쪽 도착지가 빠지면 39.1km 에서 끊긴다
+        assertTrue("운행 거리가 6콜 모두 합친 값이어야 한다 (${report.paidKm}km)", report.paidKm > 120.0)
+        // 공차는 '직전 콜 도착지 → 이 콜 출발지' 로만 잰다 — 출발지→다음 출발지가 아니다
+        assertEquals("② 도착(쌍령동) → ③ 출발(쌍령동) 은 같은 자리", 0.0, report.rows[2].emptyKm, 0.05)
+        val emptyMyeongilToGildong = PlacePick.distanceKm(myeongil.lat, myeongil.lng, gildong.lat, gildong.lng)
+        assertEquals(
+            "③ 도착(명일동) → ④ 출발(길동) 공차",
+            emptyMyeongilToGildong, report.rows[3].emptyKm, 0.5
+        )
+        assertTrue(
+            "공차 합계가 71.2km 처럼 부풀면 안 된다 (${report.emptyKm}km)",
+            report.emptyKm < 30.0
+        )
+    }
+
+    @Test
+    fun `지오코딩 예산에 막혀 못 찾은 null 은 캐시에 확정하지 않는다`() {
+        var now = 0L
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            geocodeBudgetMillis = 1_000L,
+            deviceFix = yeoksam,
+            lookup = { query, _ ->
+                now += 600L
+                when {
+                    query.contains("쌍령") -> listOf(ssangnyeong.lat to ssangnyeong.lng)
+                    query.contains("명일") -> listOf(myeongil.lat to myeongil.lng)
+                    query.contains("법원") -> listOf(beobwon.lat to beobwon.lng)
+                    query.contains("금촌") -> listOf(geumchon.lat to geumchon.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> null },
+            clock = { now }
+        )
+        // 첫 지명 — 예산 안에서 찾는다 (600ms)
+        assertNotNull(resolver.resolve("쌍령동"))
+        assertTrue(resolver.isCachedForTest("쌍령동"))
+        // 둘째 지명 — 찾기는 하지만 이 조회로 예산을 다 쓴다 (600ms + 600ms ≥ 1,000ms)
+        assertNotNull(resolver.resolve("명일동"))
+        // 셋째 지명 — 예산이 바닥나 시도조차 못 하므로 null 이지만 "없는 지명"으로 캐시에 박지 않는다
+        assertNull("흐른 시간 ${now}ms — 셋째 지명은 예산 밖이어야 한다", resolver.resolve("법원읍"))
+        assertFalse("예산에 막혀 못 찾은 실패를 캐시에 박으면 안 된다", resolver.isCachedForTest("법원읍"))
+        // prime(resolveFor) 길도 같다 — 출발지·도착지 모두 실패를 확정하지 않는다
+        val one = ride(201L, 0, from = "법원읍", to = "금촌동", gross = 40_000)
+        resolver.prime(listOf(one), cutoffHour = 12)
+        assertFalse("prime 출발지 실패도 캐시에 박지 않는다", resolver.isCachedForTest("법원읍"))
+        assertFalse("prime 도착지 실패도 캐시에 박지 않는다", resolver.isCachedForTest("금촌동"))
+
+        // 반대로 실제로 찾아 봤는데 없었던 지명은 예전처럼 기억해 다시 묻지 않는다
+        var misses = 0
+        val fresh = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = yeoksam,
+            lookup = { _, _ -> misses++; emptyList() },
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> null }
+        )
+        assertNull(fresh.resolve("없는지명테스트동"))
+        assertTrue("실제로 찾아 봤는데 없었던 지명은 기억한다", fresh.isCachedForTest("없는지명테스트동"))
+        val before = misses
+        assertNull(fresh.resolve("없는지명테스트동"))
+        assertEquals("캐시된 실패는 다시 묻지 않는다", before, misses)
+    }
+
+    @Test
+    fun `역변환 예산이 바닥나도 동 이름이 박힌 긴 지명의 정상 후보를 버리지 않는다`() {
+        // v1.1.42 는 역변환 예산이 바닥나면 checkCandidate 가 UNKNOWN 을 돌려 strictTown 이 REJECTED 로 바꿨다 —
+        // 이제는 PlaceCheck.UNAVAILABLE 로 따로 표시해 "읽지 못했다"와 "다른 동네"를 가른다.
+        var now = 0L
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = seoulWrong,
+            lookup = { query, _ ->
+                if (query.trim() == "명일동106-6") {
+                    // 기준점(서울 도심)에 가까운 엉뚱한 후보를 먼저, 진짜 명일동을 뒤에
+                    listOf(seoulWrong.lat to seoulWrong.lng, myeongil.lat to myeongil.lng)
+                } else {
+                    emptyList()
+                }
+            },
+            reverse = { lat, lng ->
+                now += 400   // 역변환 한 번이 예산(300ms)을 넘겨 버린다
+                v1143Reverse(lat, lng)
+            },
+            regionOf = { _, _ ->
+                now += 400
+                null
+            },
+            addressBudgetMillis = 300L,
+            clock = { now }
+        )
+        val point = resolver.resolve("명일동106-6") ?: error("정상 후보 명일동을 버리면 안 된다")
+        val toRight = PlacePick.distanceKm(point.lat, point.lng, myeongil.lat, myeongil.lng)
+        assertTrue("명일동이어야 한다 (${toRight}km · ${point.lat}/${point.lng})", toRight < 1.5)
+        val toWrong = PlacePick.distanceKm(point.lat, point.lng, seoulWrong.lat, seoulWrong.lng)
+        assertTrue("서울 도심 fuzzy 가 찍히면 안 된다 (${toWrong}km)", toWrong > 15.0)
+    }
+
+    @Test
+    fun `v1_1_43 - 지오코딩 예산은 25초 이상, 캐시 버전은 올리지 않는다`() {
+        assertTrue(ReportPlaceResolver.GEOCODE_BUDGET_MILLIS >= 25_000L)
+        assertTrue(ReportPlaceResolver.ADDRESS_BUDGET_MILLIS >= 10_000L)
+        assertEquals("규칙 변경이 아니므로 정상 좌표 캐시를 다시 날리지 않는다", 3, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
+    }
 }

@@ -179,12 +179,29 @@ import com.youngsu.daeriledger.settings.AppSettings
  *    주소를 아예 못 읽은 UNKNOWN 일 때만 지금처럼 후보를 쓴다.
  *    (4) 캐시에 남은 접미사 없는 동네 이름 좌표도 주소가 딴 곳이면 버리고 다시 찾는다([dropStaleCache]).
  *
+ * ## 12/26 실기기 제보 — v1.1.42 뒤 ③~⑥번 도착지가 통째로 사라지고 `공차 71.2km` (v1.1.43)
+ * 사용자 제보(2026-12-27 04:12, `attachments/2026-12-27/55075`): v1.1.42 를 덮어 설치한 뒤 12/26 동선 지도가
+ * `콜 6건 · 운행 39.1km · 공차 71.2km · 총 110.3km` 로 바뀌었다 — ① `정자동` 은 분당으로 제대로 갔는데
+ * ③ `쌍령동` → 명일동 · ④ `길동` → 파주읍 · ⑤ `금촌동` → 법원읍 · ⑥ `문산읍` → 도착지 의 **도착지 핀과 유료 실선이
+ * 사라지고**, 그 자리가 회색 `공차 이동` 점선으로 이어졌다. 원인은 세 가지가 겹친 것이다:
+ *  1. 지오코딩 시간 예산이 **6초**뿐이었다([GEOCODE_BUDGET_MILLIS]). 출발지는 콜카드가 남긴 GPS 로 바로 풀리지만,
+ *     GPS 가 없는 도착지(`명일동`·`파주읍`·`법원읍`…)는 지오코딩을 타야 하는데, v1.1.42 의 동 이름 확인
+ *     ([embeddedTown] · [strictTown])과 `상세:` 폴백이 앞쪽 콜에서 조회를 늘려 예산이 뒤쪽 도착지에 닿기 전에 바닥났다.
+ *  2. 예산이 바닥나 **시도조차 못 한** 지명의 `null` 을 `remember(key, null)` 로 캐시에 확정해 버렸다.
+ *  3. 역변환 예산([ADDRESS_BUDGET_MILLIS] 4초)이 바닥나면 [checkCandidate] 가 `UNKNOWN` 을 돌려주는데,
+ *     동 이름이 박힌 긴 지명의 확인([strictTown])이 그 `UNKNOWN` 을 `REJECTED` 로 바꿔 정상 후보까지 버렸다.
+ *
+ * 이제 (1) 두 예산을 늘리고(지오코딩 25초 · 역변환 15초 — 리포트는 워커 스레드라 화면은 멈추지 않는다),
+ * (2) 예산에 막혀 못 찾은 `null` 은 캐시에 박지 않으며(재시도·다른 경로 허용),
+ * (3) 역변환 예산 소진은 `UNKNOWN` 과 다른 [PlaceCheck.UNAVAILABLE] 로 돌려 정상 후보를 버리지 않는다.
+ * 규칙을 바꾸지 않았으므로 [GEOCODE_CACHE_VERSION] 은 올리지 않는다 — 정상 좌표 캐시는 유지한다.
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
     private val context: Context,
     private val mySpots: List<MySpot>,
-    private val geocodeBudgetMillis: Long = 6_000L,
+    private val geocodeBudgetMillis: Long = GEOCODE_BUDGET_MILLIS,
     /**
      * 좌표 → **시·군 이름** (v1.1.22) — 이웃 정류지의 행정 이름을 붙여 지명을 다시 물을 때 쓴다.
      * 기본은 기기 `Geocoder` 역변환([SpotLocator.geocodeRegion]). 테스트는 정해진 시·군을 넣는다.
@@ -231,11 +248,24 @@ class ReportPlaceResolver(
      */
     private val reverse: (lat: Double, lng: Double) -> String? = { lat, lng ->
         runCatching { SpotLocator.addressOf(context, lat, lng) }.getOrNull()
-    }
+    },
+    /**
+     * 역변환(주소·시·군) 조회 예산 (ms, v1.1.43 — 생성자로 빼 테스트가 예산 소진을 그대로 흉내 낼 수 있게).
+     * 기본값은 [ADDRESS_BUDGET_MILLIS] 15초 — 앞 지오코딩 예산과 따로 센다.
+     */
+    private val addressBudgetMillis: Long = ADDRESS_BUDGET_MILLIS,
+    /** 시간 재기 — 테스트가 지오코딩·역변환이 느린 상황을 그대로 흉내 낼 수 있게 시계를 바꿔 끼운다 (v1.1.43) */
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val cache = HashMap<String, GeoPoint?>()
     private val builtIn by lazy { CallSpots.all(context) }
     private var geocodeSpent = 0L
+
+    /**
+     * 마지막 지오코딩이 **예산에 막혀** 시도조차 못 했거나 결과 없이 끊겼는지 (v1.1.43).
+     * 이때의 `null` 은 "없는 지명"이 아니라 "아직 몰랐다"이므로 캐시에 확정하지 않는다([remember]).
+     */
+    private var geocodeStarved = false
 
     /**
      * 역변환(주소·시군)에 쓴 시간 (v1.1.22) — 앞 지오코딩 예산([geocodeBudgetMillis])과 **따로** 센다.
@@ -293,8 +323,10 @@ class ReportPlaceResolver(
             // v1.1.37 — 접미사 없는 동네 이름(장호원)이 주소가 딴 곳으로 확인된 캐시도 마찬가지
             if (hit == null || !dropStaleCache(key, hit)) return hit
         }
+        geocodeStarved = false
         val point = fromMySpots(key) ?: fromBuiltIn(key) ?: geocodeSmart(key, fareWon = 0, hint = null, ref = nowPoint())
         if (point != null) return remember(key, point)
+        val starved = geocodeStarved
         // v1.1.42 — `정자동백궁프라자1차지하1층` 처럼 동 이름이 박힌 긴 지명이 다른 동네로 풀리거나 못 찾았으면
         //  이름 안의 동네(`정자동`)로 찾는다 — 내장 콜밭의 분당 정자동으로 떨어진다
         val town = embeddedTown(key)
@@ -302,6 +334,8 @@ class ReportPlaceResolver(
             val byTown = knownOrFind(town, fareWon = 0, hint = null, ref = nowPoint(), preferNearby = false)
             if (byTown != null) return remember(key, byTown)
         }
+        // v1.1.43 — 예산에 막혀 못 찾은 것이라면 실패를 캐시에 확정하지 않는다 (다른 경로·재시도 허용)
+        if (starved || geocodeStarved) return null
         return remember(key, null)
     }
 
@@ -463,11 +497,14 @@ class ReportPlaceResolver(
         cache[key]?.let { return it }
         fromMySpots(key)?.let { return rememberVia(ride, key, it) }
         fromBuiltIn(key)?.let { return rememberVia(ride, key, it) }
-        if (geocodeSpent >= geocodeBudgetMillis) return null
-        val started = System.currentTimeMillis()
+        if (geocodeSpent >= geocodeBudgetMillis) {
+            geocodeStarved = true
+            return null
+        }
+        val started = clock()
         // 기준점을 주지 않는다 — 지금 기준점(이천)이 도로명 출발지를 끌고 간 그 자리다. 이름만으로 한곳인지 본다
         val raw = runCatching { lookup(key, null) }.getOrDefault(emptyList())
-        geocodeSpent += System.currentTimeMillis() - started
+        geocodeSpent += clock() - started
         val candidates = raw.filter { PlacePick.plausible(it.first, it.second) }
             .map { PlacePick.Candidate(it.first, it.second) }
             .distinctBy { "${it.lat},${it.lng}" }
@@ -529,8 +566,11 @@ class ReportPlaceResolver(
 
     /** 한 콜의 경유지–도착지가 같은 권역으로 묶이는 짝 — 없으면 null */
     private fun pairFor(ride: Ride, hint: GeoPoint?): Pair<PlacePick.Candidate, PlacePick.Candidate>? {
-        if (geocodeSpent >= geocodeBudgetMillis) return null
-        val started = System.currentTimeMillis()
+        if (geocodeSpent >= geocodeBudgetMillis) {
+            geocodeStarved = true
+            return null
+        }
+        val started = clock()
         val pair = runCatching {
             val ref = referencePoint() ?: anchor
             val viaCandidates = candidatesOf(ride.viaPlace, ref)
@@ -545,7 +585,7 @@ class ReportPlaceResolver(
                 fareWon = ride.gross
             )
         }.getOrNull()
-        geocodeSpent += System.currentTimeMillis() - started
+        geocodeSpent += clock() - started
         return pair
     }
 
@@ -701,14 +741,19 @@ class ReportPlaceResolver(
             // v1.1.35 (Rule C) — 도로명인데 주소에 그 도로가 없다고 확인된 캐시는 지우고 다시 찾는다
             if (hit == null || !dropStaleCache(key, hit)) return hit
         }
+        geocodeStarved = false
         var point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
+        var starved = geocodeStarved
         // v1.1.42 — 정제한 콜카드 원문(긴 건물 이름 등)으로 못 찾았거나 주소가 다른 동네라 버렸으면
         //  `상세:` 공식 주소 → 이름 안의 동네 → 장부의 짧은 지명(alias) 순서로 확실한 자리를 찾는다.
         //  그래도 `정자동` 처럼 콜밭에 있는 동네 이름은 내장 콜밭 좌표로 반드시 찾는다.
         if (point == null) {
             point = resolveFallback(key, detail, alias, fareWon, hint, ref, preferNearby, localAnchors)
+            starved = starved || geocodeStarved
         }
+        // v1.1.43 — 지오코딩 예산에 막혀 못 찾은 실패는 캐시에 박지 않는다 — 뒤에서 다시 찾을 수 있게
+        if (point == null && starved) return null
         return remember(key, point, alias)
     }
 
@@ -731,22 +776,31 @@ class ReportPlaceResolver(
         preferNearby: Boolean,
         localAnchors: List<GeoPoint>
     ): GeoPoint? {
+        geocodeStarved = false
+        var starvedAny = false
         val detailKey = detail?.trim().orEmpty()
         if (detailKey.isNotEmpty() && PlacePick.squeeze(detailKey) != PlacePick.squeeze(key)) {
             // 주소는 콜밭 이름 맞춤(앞머리 겹침)이 아니라 지오코딩으로만 찾는다 — 주소 확인(checkCandidate) 포함
             val fromDetail = geocodeSmart(detailKey, fareWon, hint, ref, preferNearby, localAnchors)
             if (fromDetail != null) return fromDetail
+            starvedAny = starvedAny || geocodeStarved
         }
         val town = embeddedTown(key)
         if (town.isNotEmpty() && PlacePick.squeeze(town) != PlacePick.squeeze(key)) {
             knownOrFind(town, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
+            starvedAny = starvedAny || geocodeStarved
         }
         val aliasKey = alias?.trim().orEmpty()
         if (aliasKey.isNotEmpty() && aliasKey != key && aliasKey != town) {
             knownOrFind(aliasKey, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
+            starvedAny = starvedAny || geocodeStarved
         }
+        geocodeStarved = starvedAny
         return null
     }
+
+    /** 테스트용 — 이 이름의 결과가 이미 캐시에 "확정"됐는지 (null 실패를 박았는지 확인한다, v1.1.43) */
+    internal fun isCachedForTest(name: String): Boolean = cache.containsKey(name.trim())
 
     /** 캐시 → 내 콜밭 → 내장 콜밭 → 지오코딩 순으로 한 이름을 찾아 캐시에 남긴다 (v1.1.42) */
     private fun knownOrFind(
@@ -757,6 +811,7 @@ class ReportPlaceResolver(
         preferNearby: Boolean,
         localAnchors: List<GeoPoint> = emptyList()
     ): GeoPoint? {
+        geocodeStarved = false
         val key = name.trim()
         if (key.isEmpty()) return null
         if (cache.containsKey(key)) {
@@ -765,10 +820,12 @@ class ReportPlaceResolver(
         }
         val point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
-        return remember(key, point)
+        return remember(key, point, starved = geocodeStarved)
     }
 
-    private fun remember(key: String, point: GeoPoint?, alias: String? = null): GeoPoint? {
+    private fun remember(key: String, point: GeoPoint?, alias: String? = null, starved: Boolean = false): GeoPoint? {
+        // v1.1.43 — 예산에 막혀 못 찾은 실패(null)는 "없는 지명"이 아니다 — 캐시에 박지 않는다
+        if (point == null && starved) return null
         cache[key] = point
         // 콜카드 원문으로 **찾았을 때만** 장부의 짧은 지명으로도 같은 자리를 기억한다 (v1.1.8)
         //  — 리포트 표·지도는 `화정동` 같은 장부 글자로 다시 물어보기 때문이다.
@@ -865,11 +922,23 @@ class ReportPlaceResolver(
         val key = String.format(java.util.Locale.US, "%.4f,%.4f", point.lat, point.lng)
         if (addressByPoint.containsKey(key)) return addressByPoint[key]
         if (addressSpent >= addressBudgetMillis) return null
-        val started = System.currentTimeMillis()
+        val started = clock()
         val area = runCatching { reverse(point.lat, point.lng) }.getOrNull()
-        addressSpent += System.currentTimeMillis() - started
+        addressSpent += clock() - started
         addressByPoint[key] = area
         return area
+    }
+
+    /**
+     * 역변환 주소가 아직 없는데 예산([addressBudgetMillis])이 바닥나 **읽지 못한** 자리인지 (v1.1.43).
+     *
+     * 예전에는 예산 소진과 "주소를 읽었는데 동네가 없다"를 모두 `UNKNOWN` 하나로 뭉쳐, 동 이름이 박힌
+     * 긴 지명([strictTown])이 정상 후보까지 `REJECTED` 로 버렸다 — 12/26 실기기에서 뒤쪽 도착지들이 사라진
+     * 원인 중 하나다. 예산 소진은 [PlaceCheck.UNAVAILABLE] 로 따로 표시해 판단을 미룬다.
+     */
+    private fun addressStarved(point: GeoPoint): Boolean {
+        val key = String.format(java.util.Locale.US, "%.4f,%.4f", point.lat, point.lng)
+        return !addressByPoint.containsKey(key) && addressSpent >= addressBudgetMillis
     }
 
     /**
@@ -880,10 +949,10 @@ class ReportPlaceResolver(
         val key = String.format(java.util.Locale.US, "%.3f,%.3f", point.lat, point.lng)
         if (regionByPoint.containsKey(key)) return regionByPoint[key]
         if (addressSpent >= addressBudgetMillis) return null
-        val started = System.currentTimeMillis()
+        val started = clock()
         val region = runCatching { regionOf(point.lat, point.lng) }.getOrNull()
             ?.trim()?.takeIf { it.isNotEmpty() }
-        addressSpent += System.currentTimeMillis() - started
+        addressSpent += clock() - started
         regionByPoint[key] = region
         return region
     }
@@ -975,9 +1044,9 @@ class ReportPlaceResolver(
         PlacePick.regionSplits(key).forEach { split -> queries.addAll(PlacePick.splitQueries(split)) }
         queries.distinct().forEach { query ->
             if (geocodeSpent >= geocodeBudgetMillis) return@forEach
-            val started = System.currentTimeMillis()
+            val started = clock()
             lookup(query, ref).forEach { (lat, lng) -> add(lat, lng) }
-            geocodeSpent += System.currentTimeMillis() - started
+            geocodeSpent += clock() - started
         }
         val list = out.values.toList()
         // 빈 결과도 기억한다 — 같은 지명으로 콜마다 지오코딩을 다시 타지 않게 (결과 없음도 답이다)
@@ -1069,8 +1138,12 @@ class ReportPlaceResolver(
         return null
     }
 
-    /** 후보 좌표가 그 지명 자리인지 주소로 본 결과 (v1.1.35) */
-    private enum class PlaceCheck { CONFIRMED, REJECTED, UNKNOWN }
+    /**
+     * 후보 좌표가 그 지명 자리인지 주소로 본 결과 (v1.1.35 → v1.1.43 `UNAVAILABLE`).
+     * - `UNAVAILABLE` — 역변환 예산이 바닥나 **읽지 못했다**. `UNKNOWN`(읽었지만 견줄 수 없다)과 달리
+     *   동 이름이 박힌 긴 지명([strictTown])도 이때는 후보를 버리지 않는다.
+     */
+    private enum class PlaceCheck { CONFIRMED, REJECTED, UNKNOWN, UNAVAILABLE }
 
     /**
      * 후보 좌표가 이 지명 자리인지 역변환 주소로 판정한다 (v1.1.35 · Rule B).
@@ -1090,6 +1163,8 @@ class ReportPlaceResolver(
      * 글자로 견준다.
      */
     private fun checkCandidate(name: String, point: GeoPoint): PlaceCheck {
+        // v1.1.43 — 예산 소진으로 주소를 못 읽은 것과 "읽었는데 다른 동네"를 가른다
+        if (addressStarved(point)) return PlaceCheck.UNAVAILABLE
         val area = addressOf(point) ?: return PlaceCheck.UNKNOWN
         val tightArea = PlacePick.squeeze(area)
         val tightName = PlacePick.squeeze(name)
@@ -1152,7 +1227,13 @@ class ReportPlaceResolver(
         val strict = embeddedTown(name).isNotEmpty()
         return candidates.filter { c ->
             val verdict = checkCandidate(name, GeoPoint(c.lat, c.lng))
-            if (strict) verdict == PlaceCheck.CONFIRMED else verdict != PlaceCheck.REJECTED
+            when {
+                verdict == PlaceCheck.CONFIRMED -> true
+                // v1.1.43 — 역변환 예산 소진으로 못 읽은 것뿐이면(오프라인 UNKNOWN 과 같은 처지) 버리지 않는다
+                verdict == PlaceCheck.UNAVAILABLE -> true
+                strict -> false
+                else -> verdict != PlaceCheck.REJECTED
+            }
         }
     }
 
@@ -1238,9 +1319,9 @@ class ReportPlaceResolver(
         ref: GeoPoint?
     ) {
         if (geocodeSpent >= geocodeBudgetMillis) return
-        val started = System.currentTimeMillis()
+        val started = clock()
         val found = runCatching { lookup(query, ref) }.getOrDefault(emptyList())
-        geocodeSpent += System.currentTimeMillis() - started
+        geocodeSpent += clock() - started
         found.forEach { (lat, lng) ->
             if (PlacePick.plausible(lat, lng)) out["$lat,$lng"] = PlacePick.Candidate(lat, lng)
         }
@@ -1265,10 +1346,17 @@ class ReportPlaceResolver(
         preferNearby: Boolean = false,
         localAnchors: List<GeoPoint> = emptyList()
     ): GeoPoint? {
-        if (geocodeSpent >= geocodeBudgetMillis) return null
-        val started = System.currentTimeMillis()
+        // v1.1.43 — 예산이 바닥나 **시도조차 못 한** 경우는 "없는 지명"이 아니다 — [geocodeStarved] 로 알린다
+        if (geocodeSpent >= geocodeBudgetMillis) {
+            geocodeStarved = true
+            return null
+        }
+        geocodeStarved = false
+        val started = clock()
         val point = runCatching { doGeocode(name, fareWon, hint, ref, preferNearby, localAnchors) }.getOrNull()
-        geocodeSpent += System.currentTimeMillis() - started
+        geocodeSpent += clock() - started
+        // 검색 도중 예산이 바닥나 결과 없이 끝났으면 이 null 도 확정하지 않는다
+        if (point == null && geocodeSpent >= geocodeBudgetMillis) geocodeStarved = true
         return point
     }
 
@@ -1370,6 +1458,7 @@ class ReportPlaceResolver(
         //  (`장호원숯불갈비` = 수원 구운동)을 가까우니 먼저 고르면, 주소의 동네 이름과 맞지 않아 버린다.
         if (checkable && picked != null) {
             when (verify(picked!!)) {
+                PlaceCheck.UNAVAILABLE -> {}   // v1.1.43 — 예산 소진이면 판단을 미룬다 (정상 후보를 버리지 않는다)
                 PlaceCheck.REJECTED -> {
                     // 버린 후보 대신 **주소로 확인되는** 기본 후보가 있으면 그걸 쓴다 (확인 시도는 몇 번만)
                     val firstPick = picked!!
@@ -1472,6 +1561,9 @@ class ReportPlaceResolver(
          * 앱에 지명→좌표를 디스크에 남기는 곳은 없다(장부 DB 좌표는 콜카드 GPS 뿐). 그래도
          * 덮어 설치 뒤 첫 리포트 화면에서 [invalidateStaleCaches] 가 이 값을 보고 한 번 비운다.
          * v1.1.42 — 동 이름이 박힌 긴 지명(`정자동백궁프라자1차지하1층`) 주소 확인·콜카드 원문 정제 규칙.
+         * v1.1.43 — 규칙(좌표를 고르는 법)은 그대로 두고 예산·실패 캐시만 고쳤으므로 **버전을 올리지 않는다** —
+         *  또 올리면 멀쩡히 찾아 둔 좌표 캐시까지 한 번 더 날리게 된다. 예산 소진으로 못 찾은 `null` 은
+         *  이제 캐시에 남지 않으므로([remember]) 다시 열면 그 자리만 새로 찾는다.
          */
         const val GEOCODE_CACHE_VERSION = 3
 
@@ -1502,10 +1594,19 @@ class ReportPlaceResolver(
         const val CANDIDATE_LIMIT = 10
 
         /**
-         * 역변환(주소·시·군) 조회에 주는 시간 (ms, v1.1.22) — 앞 지오코딩([geocodeBudgetMillis])과 따로 센다.
-         * 저장 GPS 검증과 이웃 시·군 보완이 지오코딩에 굶지 않게 한다.
+         * 지명→좌표를 찾는 데 쓰는 하루 전체 시간 예산 (ms, v1.1.43 — 예전 6초).
+         *
+         * v1.1.1~1.1.42 는 6초뿐이라, 6콜(12지명)짜리 날 — 특히 동 이름이 박힌 긴 지명의 주소 확인까지
+         * 겹친 날 — 은 뒤쪽 도착지가 예산에 막혀 통째로 비었다 (2026-12-27 04:12 실기기 12/26 리포트
+         * `콜 6건 · 운행 39.1km · 공차 71.2km`). 리포트는 워커 스레드에서만 만들기 때문에 화면은 멈추지 않는다.
          */
-        const val addressBudgetMillis = 4_000L
+        const val GEOCODE_BUDGET_MILLIS = 25_000L
+
+        /**
+         * 역변환(주소·시·군) 조회에 주는 시간 (ms, v1.1.22 4초 → v1.1.43 15초) — 앞 지오코딩과 따로 센다.
+         * 저장 GPS 검증과 이웃 시·군 보완, 동 이름이 박힌 긴 지명의 주소 확인이 지오코딩에 굶지 않게 한다.
+         */
+        const val ADDRESS_BUDGET_MILLIS = 15_000L
 
         /**
          * 지명 후보가 기준점·다음 정류지에서 이보다 멀면 **시·군을 붙여 다시 묻는다** (km, v1.1.22).
