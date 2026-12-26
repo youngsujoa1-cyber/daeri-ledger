@@ -2828,4 +2828,44 @@ class CallIntakeTest {
         assertEquals(PaymentType.CASH, ride.payment)
         assertEquals("금왕읍", ride.toPlace)
     }
+
+    // ============================================================ v1.1.41 — 로지D2 경유 사슬 · 괄호 도착지 — 장부까지
+    // 실기기 2026-12-26 20:07 로지D2 상세배차정보 (오더 1355885969 · 40,000원)
+    //  · 오늘 운행 카드가 `정자동 → 파크207동` 으로 찍히고(`역삼아이파크207동` 이 `파크207동` 으로 잘림),
+    //    잡은 콜 배너에 `경유/경유/정…` 이 보였다.
+
+    private fun rojiD2Detail1141() = listOf(
+        "상세배차정보", "상황실", "1588-9479", "요금", "40000원", "입금액", "8000원",
+        "고객", "일반 V9-해0-동-구병모", "메모", "★★★근거리기사님/55세이하기사님/비흡연/",
+        "킥보드,흡금지/약속시간엄수★★★",
+        "적요", "[(HN)1588-1911/5965 20:03] ★★★근거리기사님/55세이하기사님/비흡연/",
+        "전화", "0508-5066-3783", "전화2", "전화",
+        "출발지", "경유/", "정자동백궁프라자1차지하1층>이매동106-6>",
+        "상세:경기 성남시 분당구 정자동 159-1", "백궁프라자1차",
+        "도착지", "서울 강남구 역삼동)역삼아이파크207동",
+        "고객ID", "2057", "오더번호", "1355885969", "차량번호", "벤츠 S",
+        "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+    )
+
+    @Test
+    fun `v1_1_41 - 로지D2 경유 콜은 정자동에서 이매동 거쳐 역삼동으로 장부에 들어간다`() {
+        settings.autoEntryEnabled = true
+        val outcome = intake.handleScreen("com.logisoft.Logi5", rojiD2Detail1141(), now = 60_000_000L, appLabel = "로지D2")!!
+        val call = outcome.call
+        assertEquals("roji", call.programId)
+        assertEquals(40_000, call.amount)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+        assertEquals("잡은 콜에 경유/ 가 붙으면 안 돼요", "정자동백궁프라자1차지하1층", call.fromPlace)
+        assertEquals("이매동106-6", call.viaPlace)
+        assertEquals("서울 강남구 역삼동)역삼아이파크207동", call.toPlace)
+
+        val ride = repo.rideById(outcome.ride!!.id)!!
+        assertEquals("정자동", ride.fromPlace)
+        assertEquals("이매동", ride.viaPlace)
+        assertEquals("역삼동", ride.toPlace)
+        assertEquals("정자동 → 이매동 → 역삼동", com.youngsu.daeriledger.util.RideListLabel.route(ride))
+        assertEquals("로지·대리는 총매출 40,000원 그대로", 40_000, ride.gross)
+        assertEquals("수수료 20% = 8,000원", 8_000, ride.feeAmount)
+        assertEquals(PaymentType.CASH, ride.payment)
+    }
 }

@@ -440,4 +440,93 @@ class PlaceNormalizerTest {
         assertFalse(PlaceNormalizer.samePlace("증포동", "논현동"))
         assertFalse(PlaceNormalizer.samePlace("정자동", "별내동"))
     }
+
+    // ============================================================ v1.1.41 — 로지D2 경유/ · 괄호 주소 · 건물 동 · 리 번지
+    // 실기기 2026-12-26 20:07 로지D2 상세배차정보:
+    //  · 출발지 `경유/` + `정자동백궁프라자1차지하1층>이매동106-6>` → 카드에 `경유/경유/정…` 이 보이고 이매동이 사라졌다
+    //  · 도착지 `서울 강남구 역삼동)역삼아이파크207동` → 장부에 `파크207동` 이 찍혔다 (진짜 동은 역삼동)
+
+    @Test
+    fun `v1_1_41 - 괄호 뒤 건물 이름이 붙어도 진싸 동네를 고르고 건물 동 번호로 자르지 않는다`() {
+        // `)` 앞의 행정동이 진싸 동네다
+        assertEquals("역삼동", PlaceNormalizer.shortArea("서울 강남구 역삼동)역삼아이파크207동"))
+        assertEquals("역삼동", PlaceNormalizer.dongOf("서울 강남구 역삼동)역삼아이파크207동"))
+        assertEquals("역삼동", PlaceNormalizer.shortArea("역삼동)역삼아이파크207동"))
+        assertEquals("정자동", PlaceNormalizer.shortArea("경기 성남시 분당구 정자동)백궁프라자"))
+        assertEquals("정자동", PlaceNormalizer.dongOf("경기 성남시 분당구 정자동)백궁프라자"))
+        assertEquals("덕풍동", PlaceNormalizer.shortArea("경기 하남시 덕풍동)하남덕풍동하남양꼬치"))
+
+        // `)` 앞 동네가 빠진 주소에서도 건물 동 번호(`207동`)로 잘라 `파크207동` 같은 이름을 만들지 않는다
+        assertEquals("역삼아이파크207동", PlaceNormalizer.shortArea("역삼아이파크207동"))
+        assertEquals("역삼아이파크207동", PlaceNormalizer.dongOf("역삼아이파크207동"))
+        assertEquals("역삼아이파크207동", PlaceNormalizer.shortArea("서울)역삼아이파크207동"))
+        assertEquals("래미안대치팰리스101동", PlaceNormalizer.shortArea("래미안대치팰리스101동"))
+
+        // 행정동 번호(`성내3동`·`광교2동`·`상계10동`)와 생활권 이름(`분당백현동`)은 종전 그대로
+        assertEquals("성내3동", PlaceNormalizer.shortArea("성내3동"))
+        assertEquals("광교2동", PlaceNormalizer.shortArea("광교2동"))
+        assertEquals("상계10동", PlaceNormalizer.shortArea("상계10동"))
+        assertEquals("정자2동", PlaceNormalizer.shortArea("분당정자2동"))
+        assertEquals("백현동", PlaceNormalizer.shortArea("분당백현동"))
+    }
+
+    @Test
+    fun `v1_1_41 - 경유 표시 슬래시와 이름표를 반복해 붙여도 장소 앞에서 뗀다`() {
+        assertEquals("정자동", PlaceNormalizer.stripLeadNoise("경유/정자동"))
+        assertEquals(
+            "정자동백궁프라자1차지하1층>이매동106-6>",
+            PlaceNormalizer.stripLeadNoise("경유/경유/정자동백궁프라자1차지하1층>이매동106-6>")
+        )
+        assertEquals("정자동", PlaceNormalizer.shortArea("경유/경유/정자동백궁프라자1차지하1층>이매동106-6>"))
+        assertEquals("정자동", PlaceNormalizer.shortArea("경유/ 정자동백궁프라자1차지하1층>이매동106-6>"))
+        assertEquals("구갈동", PlaceNormalizer.shortArea("경유1: 구갈동 엘리트빌"))
+        assertEquals("죽전동", PlaceNormalizer.shortArea("경유지: 죽전동"))
+        assertEquals("죽전동", PlaceNormalizer.shortArea("경유지1: 죽전동"))
+        // 경유 표시뿐인 칸은 그대로 둔다 (빈 칸을 만들지 않는다)
+        assertEquals("경유/", PlaceNormalizer.stripLeadNoise("경유/"))
+        // 경유/ 도 경유콜 표시로 본다
+        assertTrue(PlaceNormalizer.hasViaBadge("경유/정자동"))
+        assertTrue(PlaceNormalizer.hasViaBadge("경유/경유/정자동"))
+    }
+
+    @Test
+    fun `v1_1_41 - 사슬로 이은 경유 구간은 첫 구간이 출발지 나머지가 경유지다`() {
+        assertEquals(
+            listOf("정자동백궁프라자1차지하1층", "이매동106-6"),
+            PlaceNormalizer.splitWaypointChain("정자동백궁프라자1차지하1층>이매동106-6>")
+        )
+        assertEquals(
+            listOf("정자동킨스타워", "이매동106-6", "수내동도촌마을"),
+            PlaceNormalizer.splitWaypointChain("정자동킨스타워>이매동106-6>수내동도촌마을>")
+        )
+        assertEquals(
+            listOf("정자동백궁프라자1차지하1층", "이매동106-6"),
+            PlaceNormalizer.splitWaypointChain("경유/경유/정자동백궁프라자1차지하1층>이매동106-6>")
+        )
+        assertTrue(PlaceNormalizer.splitWaypointChain("정자동").isEmpty())
+        assertEquals("정자동", PlaceNormalizer.shortArea("정자동백궁프라자1차지하1층>이매동106-6>"))
+        assertEquals("이매동", PlaceNormalizer.shortArea("이매동106-6>"))
+    }
+
+    @Test
+    fun `v1_1_41 - 여러 경유지도 각각 줄여 이매동과 수내동을 모두 남긴다`() {
+        assertEquals("이매동 · 수내동", PlaceNormalizer.shortViaList("이매동106-6 · 수내동도촌마을"))
+        assertEquals("이매동", PlaceNormalizer.shortViaList("이매동106-6"))
+        assertEquals("", PlaceNormalizer.shortViaList(""))
+    }
+
+    @Test
+    fun `v1_1_41 - 리 읍 면 번지와 상호 속 협동 을 동네로 오인하지 않는다`() {
+        assertEquals("무극리", PlaceNormalizer.shortArea("무극리 93"))
+        assertEquals("무극리", PlaceNormalizer.dongOf("무극리 93"))
+        assertEquals("금왕읍", PlaceNormalizer.shortArea("금왕읍/무극리 93"))
+        assertEquals("남평읍", PlaceNormalizer.shortArea("남평읍/교원리 23-4"))
+        assertEquals("망포동", PlaceNormalizer.shortArea("수원시 영통구 망포동 488"))
+        // 콜마너 실기기 `(제휴)보개농업협동조합` — 상호 속 `협동` 이 `업협동` 으로 잘렸다
+        assertEquals("보개농업협동조합", PlaceNormalizer.shortArea("(제휴)보개농업협동조합"))
+        // `동` 으로 끝나는 진짜 동네는 그대로 (`태전동`·`정자동`)
+        assertEquals("태전동", PlaceNormalizer.shortArea("태전동와인곳간"))
+        assertEquals("정자동", PlaceNormalizer.shortArea("정자동와인곳간"))
+        assertEquals("은행동", PlaceNormalizer.shortArea("은행동"))
+    }
 }

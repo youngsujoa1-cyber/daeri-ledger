@@ -34,8 +34,13 @@ object PlaceNormalizer {
     /** `가` 는 번지가 붙은 자리 이름만 — `종로1가`·`을지로3가` (`국가` 같은 낱말 방지) */
     private val GA_TOKEN = Regex("""^[가-힣]+\d+가$""")
 
-    /** 낱말을 끊는 글자 — 띄어쓰기·가운데점·슬래시·쉼표·괄호·화살표 */
-    private val SPLIT = Regex("""[\s/·,()\[\]{}→~]+""")
+    /**
+     * 낱말을 끊는 글자 — 띄어쓰기·가운데점·슬래시·쉼표·괄호·화살표·`>` (v1.1.41).
+     *
+     * 로지 `상세배차정보` 출발지 칸은 경유지를 `>` 로 이어 보낸다 — `정자동백궁프라자1차지하1층>이매동106-6>`.
+     * `>` 를 끊는 글자로 넣어야 앞 구간(출발지)에서 동네 이름을 꺼낸다.
+     */
+    private val SPLIT = Regex("""[\s/·,()\[\]{}→~>]+""")
 
     /**
      * 한 장소에서 동 단위 이름을 뽑는다. 못 찾으면 빈 글자.
@@ -300,6 +305,9 @@ object PlaceNormalizer {
             // 경유 표시 배지(`경)`)와 대괄호 부가정보(`[노랑…`)를 뗀다 (v1.0.68)
             value = stripViaBadge(value)
             value = stripBrackets(value)
+            // 경유 표시 슬래시(`경유/`·`경유/경유/`)와 이름표(`경유1:`·`경유지:`)를 뗀다 (v1.1.41)
+            value = stripViaSlashPrefix(value)
+            value = stripViaLabelPrefix(value)
             value = stripLeadSymbols(value)
             if (value == before) break
         }
@@ -324,8 +332,11 @@ object PlaceNormalizer {
      */
     private val VIA_BADGE = Regex("""^\s*(?:경유|경)\s*[)）\]】]\s*(?=[가-힣A-Za-z0-9])""")
 
-    /** 줄 어딘가에 붙은 경유 표시 배지 — `rawSnippet` 에서 경유콜인지 알아볼 때 쓴다 */
-    private val VIA_BADGE_ANYWHERE = Regex("""(?:^|[\s/·,])?(?:경유|경)\s*[)）\]】]\s*[가-힣A-Za-z0-9]""")
+    /**
+     * 줄 어딘가에 붙은 경유 표시 배지 — `rawSnippet` 에서 경유콜인지 알아볼 때 쓴다.
+     * v1.1.41 — 로지 `경유/` 슬래시 표시도 경유콜 표시로 본다 (`경유/정자동…`).
+     */
+    private val VIA_BADGE_ANYWHERE = Regex("""(?:^|[\s/·,])?(?:(?:경유|경)\s*[)）\]】]|경유지?\s*/)\s*[가-힣A-Za-z0-9]""")
 
     /** 장소 앞 경유 표시 배지를 뗀다 — `경)석촌동[노랑…` → `석촌동[노랑…` (v1.0.68) */
     fun stripViaBadge(place: String?): String {
@@ -340,6 +351,46 @@ object PlaceNormalizer {
 
     /** 글자 어딘가에 경유콜 표시(`경)`·`경유)`)가 있는지 — 저장된 화면 글자로도 알아본다 (v1.0.68) */
     fun hasViaBadge(text: String?): Boolean = VIA_BADGE_ANYWHERE.containsMatchIn(text.orEmpty())
+
+    // ============================================================ v1.1.41 — 로지 `경유/` 머리표
+    //
+    // 실기기 제보(2026-12-26 20:07 로지D2 `상세배차정보`): 출발지 칸이 `경유/` 줄과
+    // `정자동백궁프라자1차지하1층>이매동106-6>` 줄로 와서, 장소 앞에 `경유/` 가 그대로 남았다.
+    // 두 번 붙기도 해(`경유/경유/정자동…`) 잡은 콜 카드에 `경유/경유/정…` 이 보였다.
+
+    /** 장소 앞에 **슬래시로** 붙는 경유 표시 — `경유/` · `경유지/` · `경유1/` (반복 포함) */
+    private val VIA_SLASH_PREFIX = Regex("""^\s*(?:경유지?\s*\d*\s*/\s*)+(?=[가-힣A-Za-z0-9])""")
+
+    /** 장소 앞에 **이름표**로 붙는 경유 표시 — `경유1:` · `경유지:` · `경유지1:` · `경유)` */
+    private val VIA_LABEL_PREFIX = Regex("""^\s*(?:경유지?)\s*\d*\s*[:：)]\s*(?=[가-힣A-Za-z0-9])""")
+
+    /**
+     * 장소 앞에 붙은 `경유/`(반복 포함)를 떼어 낸다 — `경유/경유/정자동…` → `정자동…` (v1.1.41).
+     * 떼고 남는 글자가 장소 꼴(글자 두 자 이상)일 때만 뗀다 — `경유/` 하나뿐인 칸은 건드리지 않는다.
+     */
+    fun stripViaSlashPrefix(place: String?): String {
+        var value = place?.trim().orEmpty()
+        var guard = 0
+        while (guard++ < 5) {
+            val match = VIA_SLASH_PREFIX.find(value) ?: break
+            val rest = value.substring(match.range.last + 1).trim()
+            if (rest.count { it.isLetter() } < 2) break
+            value = rest
+        }
+        return value
+    }
+
+    /**
+     * 장소 앞에 붙은 `경유1:`·`경유지:`·`경유)` 이름표를 뗀다 (v1.1.41).
+     * 예) `경유1: 구갈동 엘리트빌` → `구갈동 엘리트빌` — 남는 글자가 장소 꼴일 때만.
+     */
+    fun stripViaLabelPrefix(place: String?): String {
+        val value = place?.trim().orEmpty()
+        val match = VIA_LABEL_PREFIX.find(value) ?: return value
+        val rest = value.substring(match.range.last + 1).trim()
+        if (rest.count { it.isLetter() } < 2) return value
+        return rest
+    }
 
     /**
      * 장소에 붙은 **대괄호 부가정보** — `석촌동[노랑…` · `정자동[제휴]` · `[출발] 신천역4` (v1.0.68).
@@ -477,6 +528,31 @@ object PlaceNormalizer {
         return if (head.length >= 2 && head.any { it.isLetter() } && !head.contains('/')) head else value
     }
 
+    /**
+     * `>` 로 이은 **경유 구간 사슬**을 끊는다 (v1.1.41) — 로지 출발지 칸
+     * `정자동백궁프라자1차지하1층>이매동106-6>` → `[정자동백궁프라자1차지하1층, 이매동106-6]`.
+     * 사슬이 아니면(구간이 하나거나 `>` 가 없으면) 빈 목록.
+     */
+    fun splitWaypointChain(place: String?): List<String> {
+        val text = place.orEmpty()
+        if (!text.contains('>')) return emptyList()
+        val parts = text.split('>')
+            .map { stripViaSlashPrefix(it).trim().trim(',', '·', '-') }
+            .filter { it.isNotEmpty() }
+        return if (parts.size >= 2) parts else emptyList()
+    }
+
+    /**
+     * ` · ` 로 이은 **여러 경유지**를 각각 짧은 지역명으로 줄인다 (v1.1.41).
+     * `이매동106-6 · 수내동도촌마을` → `이매동 · 수내동` — 첫 경유지만 남기지 않는다.
+     */
+    fun shortViaList(place: String?): String =
+        place.orEmpty().split(" · ")
+            .map { shortArea(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" · ")
+
     /** 한 낱말에서 동네 이름만 — `분당백현동` → `백현동`, `보라동남부cc2` → `보라동` */
     private fun areaOfToken(token: String): String {
         if (token.length < 2) return ""
@@ -510,6 +586,9 @@ object PlaceNormalizer {
             val tail = token.substring(i + 1)
             if (tail.length !in 3..8) continue
             if (tail.any { it in "시군구" }) continue
+            // 건물 동 호수(`강남구아이파크207동`·`…래미안101동`)는 동네 이름이 아니다 (v1.1.41)
+            val digitRun = DIGITS_IN.find(tail)?.value
+            if (digitRun != null && digitRun.length >= 2) continue
             if (AREA_SUFFIX_DONG.matches(tail)) return tail
         }
         return ""
@@ -527,6 +606,11 @@ object PlaceNormalizer {
         for (start in token.length - 3 downTo 1) {
             val tail = token.substring(start)
             if (!AREA_SUFFIX_DONG.matches(tail)) continue
+            // 건물 동 번호(`아이파크207동`·`래미안101동`)는 동네 이름이 아니다 (v1.1.41)
+            //  두 자리 이상 숫자+동 은 아파트 동 호수 — `역삼아이파크207동` 이 `파크207동` 으로 잘렸다.
+            //  행정동 번호(`성내3동`·`광교2동`·`상계10동`)는 통째로 두고 여기서만 막는다
+            val digitRun = DIGITS_IN.find(tail)?.value
+            if (digitRun != null && digitRun.length >= 2) continue
             val head = token.substring(0, start)
             if (head.length < 2 || head.length > AREA_HEAD_MAX) continue
             if (head.any { it !in '가'..'힣' }) continue
@@ -541,19 +625,42 @@ object PlaceNormalizer {
     /** 떨어진 뒤 꼬리표 — `백현동`·`신봉동`·`남사읍`·`성내3동` */
     private val AREA_SUFFIX_DONG = Regex("""^[가-힣]{2,}\d*(?:동|읍|면)$""")
 
-    /** 장소 글자를 끊는 글자 — 띄어쓰기·가운데점·슬래시·쉼표·괄호·화살표·점 */
-    private val SPLIT_WITH_DOT = Regex("""[\s/·,()\[\]{}→~\.]+""")
+    /** 낱말 안의 숫자 토막 — 건물 동 번호(두 자리 이상)를 가려낸다 (v1.1.41) */
+    private val DIGITS_IN = Regex("""\d+""")
+
+    /** 장소 글자를 끊는 글자 — 띄어쓰기·가운데점·슬래시·쉼표·괄호·화살표·점·`>` (v1.1.41) */
+    private val SPLIT_WITH_DOT = Regex("""[\s/·,()\[\]{}→~\.>]+""")
 
     /** 띄어쓰기 없이 붙은 낱말 안에서 동네 이름을 찾는다 — `남사읍완장리이편한세` → `남사읍` */
     private fun insideDong(text: String): String {
         for (raw in text.split(SPLIT)) {
             val token = raw.trim('.', ':', '-', '|', '\'', '"', '*', '#', '^', '[', ']', '(', ')')
             if (token.length <= 3) continue
-            val match = DONG_INSIDE.find(token)?.value ?: continue
-            if (match.length >= 3) return match
+            var start = 0
+            while (start < token.length) {
+                val found = DONG_INSIDE.find(token.substring(start)) ?: break
+                val match = found.value
+                val end = start + found.range.last + 1
+                // `보개농업협동조합` 의 `협동`·`공동`·`운동` 처럼 동네가 아닌 낱말 속 `동` 은 건넌다 (v1.1.41)
+                val tailWord = if (end >= 2) token.substring(end - 2, end) else match
+                if (match.endsWith("동") && tailWord in NON_PLACE_DONG) {
+                    start = end
+                    continue
+                }
+                if (match.length >= 3) return match
+                start = end
+            }
         }
         return ""
     }
+
+    /**
+     * `동` 으로 끝나지만 동네 이름이 아닌 낱말 — 상호·일반 명사에 흔히 붙는 `협동`·`공동`·`운동` 등 (v1.1.41).
+     * 실기기 2026-12-26 로지D2 콜마너 `(제휴)보개농업협동조합` 이 `업협동` 으로 잘렸다.
+     */
+    private val NON_PLACE_DONG = setOf(
+        "협동", "공동", "운동", "활동", "노동", "합동", "충동", "감동", "유동", "제동", "변동", "진동"
+    )
 
     /** 말줄임 꼬리 — `...`·`…`·`....` (콜 앱이 긴 주소를 잘라 보여 줄 때 붙는다) */
     private val ELLIPSIS = Regex("""\.{2,}|…""")

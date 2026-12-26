@@ -60,6 +60,14 @@ data class LogiDetailFields(
     val deposit: Int = 0,
     /** `출발지` 칸의 원문 — 예: `분당정자동.SKU타워` */
     val fromPlace: String = "",
+    /**
+     * `출발지` 칸 안의 **경유지들** — 로지가 `출발지>경유지1>경유지2>` 처럼 `>` 로 이어 보내거나
+     * `경유지` 칸에 따로 적은 곳 (v1.1.41). 여러 곳이면 ` · ` 로 잇는다.
+     *
+     * 실기기 2026-12-26 20:07 로지D2: `경유/` / `정자동백궁프라자1차지하1층>이매동106-6>`
+     * → 출발지 `정자동백궁프라자1차지하1층`, 경유지 `이매동106-6`.
+     */
+    val viaPlace: String = "",
     /** `도착지` 칸의 원문 — 예: `별내동)남양주별내동.남광하우스토리` */
     val toPlace: String = "",
     /** `오더번호` — 같은 콜인지 잇는 열쇠 */
@@ -197,12 +205,14 @@ object LogiDetailParser {
         paymentTexts.addAll(valueLines(lines, "적요", 8))
 
         val fare = fareOf(lines)
+        val route = routeAfter(lines, "출발지")
         return LogiDetailFields(
             kind = kind,
             amount = fare ?: 0,
             fareRead = fare != null,
             deposit = amountOf(lines, "입금액"),
-            fromPlace = placeAfter(lines, "출발지"),
+            fromPlace = route.place,
+            viaPlace = route.via,
             toPlace = placeAfter(lines, "도착지"),
             orderNo = numberAfter(lines, "오더번호"),
             customerId = numberAfter(lines, "고객ID"),
@@ -242,10 +252,68 @@ object LogiDetailParser {
      * `상세:` 접두어는 값에서 떼고 본다. 어떤 줄도 동 이름을 못 내면 첫 장소 꼴 줄을 쓴다.
      */
     private fun placeAfter(lines: List<String>, label: String): String {
-        val values = valueLines(lines, label, 3)
-            .map { it.removePrefix("상세:").removePrefix("상세 :").removePrefix("상세").trim() }
-            .filter { it.isNotEmpty() }
+        val values = placeValues(lines, label, 3)
         if (values.isEmpty()) return ""
+        return pickPlaceValue(values)
+    }
+
+    /** 칸 값 줄을 장소 후보로 다듬는다 — `상세:` 떼기, `경유/` 뿐인 줄 빼기 (v1.1.41) */
+    private fun placeValues(lines: List<String>, label: String, max: Int): List<String> =
+        valueLines(lines, label, max)
+            .map { stripAddressDetail(it) }
+            .filter { it.isNotEmpty() && !isViaOnlyLine(it) }
+
+    /**
+     * 값 줄 하나에서 장소 부분만 남긴다 (v1.1.41):
+     * - 앞 `상세:` 떼기 — `상세:경기 성남시…` → `경기 성남시…`
+     * - 줄 안에 `상세:` 가 이어 붙어 오면 그 앞까지만 — `경유/ 정자동…>이매동106-6> 상세:경기…`
+     * - 장소 앞 `경유/`·`경유/경유/`·`경유1:` 머리표 떼기
+     */
+    private fun stripAddressDetail(raw: String): String {
+        var value = raw.trim()
+        value = value.removePrefix("상세:").removePrefix("상세 :").removePrefix("상세").trim()
+        val detailAt = value.indexOf("상세:")
+        if (detailAt > 0) value = value.substring(0, detailAt).trim()
+        value = PlaceNormalizer.stripViaSlashPrefix(value)
+        value = PlaceNormalizer.stripViaLabelPrefix(value)
+        return value.trim()
+    }
+
+    /** 값이 경유 표시뿐인 줄 — `경유/` · `경유` · `경유지` (v1.1.41) */
+    private fun isViaOnlyLine(text: String): Boolean =
+        VIA_ONLY.matches(text.trim())
+
+    private val VIA_ONLY = Regex("""^\s*경유지?\s*\d*\s*/?\s*$""")
+
+    /**
+     * `출발지` 칸을 출발지와 경유지들로 나눈다 (v1.1.41).
+     *
+     * 로지 `상세배차정보` 출발지 칸은 경유콜에서 `경유/` 머리표와 `>` 로 이은 구간을 함께 그린다:
+     * `경유/` / `정자동백궁프라자1차지하1층>이매동106-6>`. 첫 구간이 출발지, 나머지가 경유지다.
+     * `>` 가 없으면 지금까지처럼 [pickPlaceValue] 로 고르고, `경유지` 칸이 따로 있으면 그 값을 쓴다.
+     */
+    private fun routeAfter(lines: List<String>, label: String): PlaceVia {
+        val values = placeValues(lines, label, 4)
+        val chainLine = values.firstOrNull { chainSegments(it).size >= 2 }
+        if (chainLine != null) {
+            val segments = chainSegments(chainLine)
+            val place = segments.first()
+            val vias = segments.drop(1).filter { it != place }.distinct()
+            return PlaceVia(place, vias.joinToString(" · "))
+        }
+        val place = if (values.isEmpty()) "" else pickPlaceValue(values)
+        val via = placeValues(lines, "경유지", 2).firstOrNull { looksLikePlace(it) }.orEmpty()
+        return PlaceVia(place, via)
+    }
+
+    /** `>` 로 이어진 구간을 끊는다 — `정자동백궁프라자1차지하1층>이매동106-6>` → [정자동…, 이매동106-6] (v1.1.41) */
+    private fun chainSegments(text: String): List<String> =
+        text.split('>').map { it.trim().trim(',', '·', '-', ' ') }.filter { it.isNotEmpty() && looksLikePlace(it) }
+
+    private data class PlaceVia(val place: String, val via: String)
+
+    /** 장소 후보 줄들에서 동·역·건물 이름이 나오는 줄을 고른다 */
+    private fun pickPlaceValue(values: List<String>): String {
         // ① 줄여서 동·읍·면·리(또는 역·건물 이름)가 나오는 줄
         values.firstOrNull { AREA_NAME.matches(PlaceNormalizer.shortArea(it)) ||
             LANDMARK_NAME.matches(PlaceNormalizer.shortArea(it)) }?.let { return it }
@@ -466,6 +534,7 @@ class LogiDetailHold(
             fareRead = next.fareRead || base.fareRead,
             deposit = if (next.deposit > 0) next.deposit else base.deposit,
             fromPlace = next.fromPlace.ifBlank { base.fromPlace },
+            viaPlace = next.viaPlace.ifBlank { base.viaPlace },
             toPlace = next.toPlace.ifBlank { base.toPlace },
             orderNo = next.orderNo.ifBlank { base.orderNo },
             customerId = next.customerId.ifBlank { base.customerId },

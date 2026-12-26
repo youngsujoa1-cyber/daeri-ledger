@@ -906,7 +906,11 @@ object CallScreenParser {
         val out = ArrayList<ParsedCall>(drafts.size)
         drafts.take(MAX_CARDS).forEach { draft ->
             val window = windowLines(lines, draft.start, draft.end)
-            val from = draft.route.from
+            // v1.1.41 — 로지 `출발지` 칸처럼 `>` 로 경유지를 이어 보낸 사슬은 첫 구간이 출발지, 나머지가 경유지다
+            //  (`경유/정자동백궁프라자1차지하1층>이매동106-6>` → 출발지 정자동…, 경유지 이매동106-6)
+            val waypointChain = PlaceNormalizer.splitWaypointChain(draft.route.from)
+            val from = waypointChain.firstOrNull() ?: draft.route.from
+            val via = draft.route.via.ifBlank { waypointChain.drop(1).joinToString(" · ") }
             val to = draft.route.to
             if (!isPlaceLike(from) || !isPlaceLike(to) || from == to) return@forEach
             // 콜마너 오더 목록의 메모 칸(`에스원-3D]/…` · `k/기사즉시…`)은 출발지·도착지가 아니다 (v1.0.63)
@@ -987,7 +991,7 @@ object CallScreenParser {
             out.add(
                 ParsedCall(
                     fromPlace = from,
-                    viaPlace = draft.route.via,
+                    viaPlace = via,
                     toPlace = to,
                     amount = finalAmount,
                     payment = paymentRead.type,
@@ -1022,6 +1026,8 @@ object CallScreenParser {
         if (fields == null) return null
         if (!fields.hasRoute || !fields.hasFare) return null
         val from = cleanPlace(fields.fromPlace)
+        // v1.1.41 — 로지 경유콜의 `>` 경유지(또는 `경유지` 칸) — 출발지 칸에 함께 오던 `이매동106-6` 을 잃지 않는다
+        val via = cleanPlace(fields.viaPlace)
         val to = cleanPlace(fields.toPlace)
         if (!isPlaceLike(from) || !isPlaceLike(to) || from == to) return null
         val paymentRead = readPayment(fields.paymentTexts)
@@ -1039,6 +1045,7 @@ object CallScreenParser {
         }
         return ParsedCall(
             fromPlace = from,
+            viaPlace = if (via != from && via != to) via else "",
             toPlace = to,
             amount = fields.amount,
             payment = payment,
@@ -1046,9 +1053,9 @@ object CallScreenParser {
             status = if (fields.kind == LogiDetailKind.COMPLETE) CallStatus.COMPLETED else CallStatus.ASSIGNED,
             // `상세배차정보`·`상세완료정보` 자체가 **배차된 콜**의 화면이다 — 잡은 콜 글자가 따로 필요없다 (v1.1.21)
             dispatchMarked = true,
-            // 경유콜 배지(`경)석촌동[노랑통닭]`)는 cleanPlace 가 떼어 내므로 **원문**에서 먼저 판정한다 (v1.1.15)
+            // 경유콜 배지(`경)석촌동[노랑통닭]`, `경유/정자동…`)는 cleanPlace 가 떼어 내므로 **원문**에서 먼저 판정한다 (v1.1.15 · v1.1.41)
             hasViaBadge = PlaceNormalizer.hasViaBadge(fields.fromPlace) ||
-                PlaceNormalizer.hasViaBadge(fields.toPlace),
+                PlaceNormalizer.hasViaBadge(fields.toPlace) || via.isNotBlank(),
             rawTexts = fields.rawLines
         )
     }
@@ -3828,6 +3835,8 @@ object CallScreenParser {
     private fun looksLikeLogiTag(part: String): Boolean {
         val compact = clean(part)
         if (compact.isEmpty()) return true
+        // v1.1.41 — 경유콜 표시 `경유/` 의 `경유` 조각 (실기기 로지D2 `경유/정자동…)`
+        if (compact == "경유" || compact == "경유지") return true
         if (compact.any { it == '[' || it == ']' }) return true
         if (LOGI_GRADE.containsMatchIn(compact)) return true
         if (DATE_DOT_DAY.containsMatchIn(compact)) return true

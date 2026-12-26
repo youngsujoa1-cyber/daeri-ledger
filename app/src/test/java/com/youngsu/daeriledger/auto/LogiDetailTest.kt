@@ -513,4 +513,85 @@ class LogiDetailTest {
             hold.resolve(roji, LogiDetailParser.read(other)!!, 3_000L)
         )
     }
+
+    // ============================================================ v1.1.41 — 로지D2 경유/ 머리표 · 경유 사슬 · 괄호 도착지
+    // 실기기 2026-12-26 20:07 로지D2 `상세배차정보` (오더 1355885969 · 40,000원)
+    //  · 출발지 `경유/` + `정자동백궁프라자1차지하1층>이매동106-6>` — 경유지 이매동이 통째로 사라졌다
+    //  · 도착지 `서울 강남구 역삼동)역삼아이파크207동` — 장부 카드에 `파크207동` 이 찍혔다
+
+    private fun screen1141(fromLines: List<String> = listOf("경유/", "정자동백궁프라자1차지하1층>이매동106-6>", "상세:경기 성남시 분당구 정자동 159-1", "백궁프라자1차")) =
+        listOf(
+            "상세배차정보", "상황실", "1588-9479", "요금", "40000원", "입금액", "8000원",
+            "고객", "일반 V9-해0-동-구병모", "메모", "★★★근거리기사님/55세이하기사님/비흡연/",
+            "킥보드,흡금지/약속시간엄수★★★",
+            "적요", "[(HN)1588-1911/5965 20:03] ★★★근거리기사님/55세이하기사님/비흡연/",
+            "전화", "0508-5066-3783", "전화2", "전화", "출발지"
+        ) + fromLines + listOf(
+            "도착지", "서울 강남구 역삼동)역삼아이파크207동",
+            "고객ID", "2057", "오더번호", "1355885969", "차량번호", "벤츠 S",
+            "경로 안내", "출발지 지도", "완료 처리", "배차 취소", "갱신", "닫기"
+        )
+
+    @Test
+    fun `v1_1_41 - 로지D2 경유 사슬 출발지는 정자동 출발 이매동 경유 역삼동 도착으로 읽는다`() {
+        val call = CallScreenParser.parseAll(screen1141()).single()
+        assertEquals(40_000, call.amount)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+        assertEquals("정자동백궁프라자1차지하1층", call.fromPlace)
+        assertEquals("이매동106-6", call.viaPlace)
+        assertEquals("서울 강남구 역삼동)역삼아이파크207동", call.toPlace)
+        assertTrue("경유콜 표시: ${call.hasViaBadge}", call.hasViaBadge)
+        // 장부에 들어갈 짧은 이름 — 출발 → 경유 → 도착
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("이매동", PlaceNormalizer.shortViaList(call.viaPlace))
+        assertEquals("역삼동", PlaceNormalizer.shortArea(call.toPlace))
+        assertFalse("장소에 경유/ 가 남으면 안 돼요: ${call.fromPlace}", call.fromPlace.contains("경유"))
+    }
+
+    @Test
+    fun `v1_1_41 - 경유 표시가 두 번 붙고 한 줄로 뭉쳐 읽혀도 같은 경로다`() {
+        val doubled = CallScreenParser.parseAll(
+            screen1141(listOf("경유/경유/정자동백궁프라자1차지하1층>이매동106-6>", "상세:경기 성남시 분당구 정자동 159-1", "백궁프라자1차"))
+        ).single()
+        assertEquals("정자동백궁프라자1차지하1층", doubled.fromPlace)
+        assertEquals("이매동106-6", doubled.viaPlace)
+        assertFalse("경유/경유/ 가 남으면 안 돼요: ${doubled.fromPlace}", doubled.fromPlace.contains("경유"))
+
+        // 접근성이 여러 줄을 한 줄로 뭉쳐 내려준 경우 (`경유/ 정자동… 상세:… 백궁프라자1차`)
+        val collapsed = CallScreenParser.parseAll(
+            screen1141(listOf("경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차"))
+        ).single()
+        assertEquals("정자동백궁프라자1차지하1층", collapsed.fromPlace)
+        assertEquals("이매동106-6", collapsed.viaPlace)
+        assertEquals("서울 강남구 역삼동)역삼아이파크207동", collapsed.toPlace)
+        assertEquals("정자동", PlaceNormalizer.shortArea(collapsed.fromPlace))
+        assertEquals("이매동", PlaceNormalizer.shortViaList(collapsed.viaPlace))
+        assertEquals("역삼동", PlaceNormalizer.shortArea(collapsed.toPlace))
+    }
+
+    @Test
+    fun `v1_1_41 - 경유지가 둘이면 가운뎃점으로 이어 담고 각각 줄인다`() {
+        val call = CallScreenParser.parseAll(
+            screen1141(listOf("경유/", "정자동백궁프라자1차지하1층>이매동106-6>수내동도촌마을>", "상세:경기 성남시 분당구 정자동 159-1"))
+        ).single()
+        assertEquals("정자동백궁프라자1차지하1층", call.fromPlace)
+        assertEquals("이매동106-6 · 수내동도촌마을", call.viaPlace)
+        assertEquals("이매동 · 수내동", PlaceNormalizer.shortViaList(call.viaPlace))
+    }
+
+    @Test
+    fun `v1_1_41 - 경유지 칸이 따로 있는 로지 상세도 경유지를 읽는다`() {
+        val screen = listOf(
+            "상세배차정보", "요금", "40000원", "입금액", "8000원", "고객", "일반",
+            "출발지", "정자동.백궁프라자1차", "상세:경기 성남시 분당구 정자동 159-1",
+            "경유지", "이매동106-6",
+            "도착지", "서울 강남구 역삼동)역삼아이파크207동",
+            "고객ID", "2057", "오더번호", "1355885969", "닫기"
+        )
+        val call = CallScreenParser.parseAll(screen).single()
+        assertEquals("이매동106-6", call.viaPlace)
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("역삼동", PlaceNormalizer.shortArea(call.toPlace))
+        assertTrue(call.hasViaBadge)
+    }
 }

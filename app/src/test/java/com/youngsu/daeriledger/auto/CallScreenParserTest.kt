@@ -4443,4 +4443,84 @@ class CallScreenParserTest {
         assertEquals("수수료 20% = 12,000원", 12_000, ride.feeAmount)
         assertEquals("60,000 − 12,000 − 보험 1,500 = 46,500원", 46_500, ride.net)
     }
+
+    // ============================================================ v1.1.41 — 경유/ 머리표 · 경유 사슬 · 괄호 주소 (널리 감사)
+    // 실기기 2026-12-26 20:07 로지D2 — 출발지 `경유/` + `정자동백궁프라자1차지하1층>이매동106-6>`,
+    // 도착지 `서울 강남구 역삼동)역삼아이파크207동`, 40,000원.
+
+    @Test
+    fun `v1_1_41 - 경유 표시와 사슬이 붙은 로지 요약 줄도 출발 경유 도착으로 나눈다`() {
+        val calls = CallScreenParser.parseAll(
+            listOf(
+                "로지D2", "경유/경유/정자동백궁프라자1차지하1층>이매동106-6> → 서울 강남구 역삼동)역삼아이파크207동",
+                "40,000원", "배차완료", "현금"
+            )
+        )
+        val dump = calls.joinToString { it.routeLabel }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("경유/경유/ 가 장소에 남으면 안 돼요: $dump", "정자동백궁프라자1차지하1층", call.fromPlace)
+        assertEquals("이매동106-6", call.viaPlace)
+        assertEquals("서울 강남구 역삼동)역삼아이파크207동", call.toPlace)
+        assertTrue("경유 표시: $dump", call.hasViaBadge)
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("이매동", PlaceNormalizer.shortViaList(call.viaPlace))
+        assertEquals("역삼동", PlaceNormalizer.shortArea(call.toPlace))
+    }
+
+    @Test
+    fun `v1_1_41 - 로지 목록 행의 경유 표시와 사슬도 같은 규칙으로 읽는다`() {
+        val screen = listOf(
+            "오더", "배차", "완료", "화면 전환", "빠른 설정", "거부",
+            "거리", "출발지", "도착지",
+            "5.3", "40Ⓚ경유/정자동백궁프라자1차지하1층>이매동106-6>", "과1)고)서울 강남구 역삼동)역삼아이파크207동",
+            "19", "근처 기사님수", "거부오더", "보기"
+        )
+        val call = CallScreenParser.parseAll(screen).single()
+        assertEquals(40_000, call.amount)
+        assertEquals("정자동백궁프라자1차지하1층", call.fromPlace)
+        assertEquals("이매동106-6", call.viaPlace)
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("이매동", PlaceNormalizer.shortViaList(call.viaPlace))
+        assertEquals("역삼동", PlaceNormalizer.shortArea(call.toPlace))
+    }
+
+    @Test
+    fun `v1_1_41 - 티맵 경유지 이름 앞에 경유 표시가 붙어도 경유지를 잃지 않는다`() {
+        val screen = listOf(
+            "운행 시작 전", "성남시 분당구 정자동 25-1", "킨스타워",
+            "경유1: 경유/죽전동", "e편한세상죽전프리미어포레아파트",
+            "수원시 영통구 망포동 488", "망포동 488",
+            "고객에게 전화", "길안내", "28,100 P", "배정취소"
+        )
+        val call = CallScreenParser.parseAll(screen).single()
+        assertTrue("경유지에 죽전동: ${call.viaPlace}", call.viaPlace.contains("죽전동"))
+        assertFalse("경유 표시가 경유지에 남으면 안 돼요: ${call.viaPlace}", call.viaPlace.contains("경유/"))
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("망포동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals("죽전동", PlaceNormalizer.shortViaList(call.viaPlace))
+    }
+
+    @Test
+    fun `v1_1_41 - 카카오T 괄호 뒤 건물 이름이 붙은 도착지도 괄호 앞 동네를 쓴다`() {
+        val screen = listOf(
+            "운행 시작 전", "정자동", "백궁프라자", "고객에게 전화",
+            "서울 강남구 역삼동)역삼아이파크207동", "고객님", "길안내", "28,100 P", "대기 종료", "배정취소", "경유지 추가"
+        )
+        val call = CallScreenParser.parseAll(screen).single()
+        assertEquals("서울 강남구 역삼동)역삼아이파크207동", call.toPlace)
+        assertEquals("역삼동", PlaceNormalizer.shortArea(call.toPlace))
+    }
+
+    @Test
+    fun `v1_1_41 - 콜마너 리 번지와 상호 속 협동 을 동네 이름으로 오인하지 않는다`() {
+        val screen = listOf(
+            "출발지", "(제휴)보개농업협동조합", "도착지", "무극리 93", "요금", "60K",
+            "운행 상태", "기사도착전", "도착알림"
+        )
+        val call = CallScreenParser.parseAll(screen).single()
+        assertEquals(60_000, call.amount)
+        assertEquals("무극리", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals("콜마너 상호가 업협동 으로 잘리면 안 돼요", "보개농업협동조합", PlaceNormalizer.shortArea(call.fromPlace))
+    }
 }

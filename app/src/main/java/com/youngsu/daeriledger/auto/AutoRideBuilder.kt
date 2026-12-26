@@ -91,7 +91,8 @@ object AutoRideBuilder {
             // v1.1.1 — 요금 0(법인 후불)인 콜은 보험료도 떼지 않는다 — 금액 없는 기록이 마이너스 순수익이 되지 않게
             insuranceAmount = if (amount <= 0) 0 else breakdown.insurance,
             fromPlace = PlaceNormalizer.shortArea(fromPlace),
-            viaPlace = PlaceNormalizer.shortArea(viaPlace),
+            // v1.1.41 — 경유지가 여러 곳(`이매동106-6 · 수내동도촌마을`)이면 곳곳을 따로 줄여 잃지 않는다
+            viaPlace = PlaceNormalizer.shortViaList(viaPlace),
             toPlace = PlaceNormalizer.shortArea(toPlace),
             memo = memo,
             settled = true,

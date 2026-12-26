@@ -499,7 +499,7 @@ class CallIntake(
         val ride = repo.rideById(call.rideId) ?: return false
         val fixed = ride.copy(
             fromPlace = PlaceNormalizer.shortArea(call.fromPlace).ifBlank { ride.fromPlace },
-            viaPlace = PlaceNormalizer.shortArea(call.viaPlace).ifBlank { ride.viaPlace },
+            viaPlace = PlaceNormalizer.shortViaList(call.viaPlace).ifBlank { ride.viaPlace },
             toPlace = PlaceNormalizer.shortArea(call.toPlace).ifBlank { ride.toPlace }
         )
         if (fixed.fromPlace == ride.fromPlace && fixed.viaPlace == ride.viaPlace &&
