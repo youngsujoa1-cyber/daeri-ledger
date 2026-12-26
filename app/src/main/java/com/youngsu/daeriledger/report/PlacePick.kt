@@ -377,6 +377,47 @@ object PlacePick {
     }
 
     /**
+     * 질의가 **주소 꼴**인지 — `경기 성남시 분당구 정자동 159-1 백궁프라자1차` · `경기 고양 덕양구 화정동` (v1.1.42).
+     *
+     * 주소 꼴 질의를 내장 콜밭 이름 맞춤에 넣으면 `samePlace(spot.area, 이름)` 의 앞머리 겹침이
+     * 그 시의 아무 콜밭이나 같은 이름으로 만들어 버린다(실기기 12/26 `정자동` 이 판교역으로 끌려갔다).
+     * 주소는 지오코딩으로 찾는다.
+     */
+    fun isAddressQuery(name: String?): Boolean {
+        val tokens = name?.trim().orEmpty().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (tokens.size < 3) return false
+        val admin = tokens.any { t ->
+            t.length in 2..6 && (t.endsWith("시") || t.endsWith("군") || t.endsWith("구"))
+        }
+        if (!admin) return false
+        return tokens.any { TOWN_TOKEN.matches(it) }
+    }
+
+    /** 주소 안의 동·읍·면·리 토막 — `정자동`·`159-1` 은 아니다 */
+    private val TOWN_TOKEN = Regex("""^[가-힣]+\d*(?:동|읍|면|리|가)$""")
+
+    /**
+     * 이름 **앞머리에 박힌 동네 이름** — `정자동백궁프라자1차지하1층` → `정자동` · `이매동106-6` → `이매동` (v1.1.42).
+     *
+     * 실기기 제보(2026-12-27 02:43): 12/26 로지D2 콜 출발지 `정자동백궁프라자1차지하1층` 을 그대로
+     * 지오코딩에 넘겼더니 기기 Geocoder 가 **서울 도심**을 돌려줘 `정자동` 핀이 서울에 찍혔다.
+     * 동·읍·면 이름이 앞에 들어 있는 긴 이름은 그 동네 이름과 견줘야(주소 확인) 다른 동네를 걸러낼 수 있다.
+     *
+     * 이름 전체가 동네 이름 하나뿐이면(`정자동`) 빈 글자 — 그런 이름은 [isBareTownName]·`dongOf` 가 다룬다.
+     */
+    fun leadingTown(name: String?): String {
+        val text = squeeze(name)
+        if (text.length < 4) return ""
+        val match = LEADING_TOWN.find(text) ?: return ""
+        val town = match.groupValues[1]
+        if (town.length < 2 || town.length >= text.length) return ""
+        return town
+    }
+
+    /** 이름 앞머리의 `동·읍·면` 토막 — `정자동백궁…` → `정자동`, `이매동106-6` → `이매동` */
+    private val LEADING_TOWN = Regex("""^([가-힣]{1,5}(?:동|읍|면))""")
+
+    /**
      * 접미사 없는 동네 이름 [name] 이 역변환 주소에서 뽑은 동네 이름 [town] 과 같은 곳인지 (v1.1.36).
      *
      * - `장호원` ↔ `장호원읍` · `판교` ↔ `판교동` · `원시` ↔ `원시동` → town 이 name 으로 시작

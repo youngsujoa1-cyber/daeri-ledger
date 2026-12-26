@@ -529,4 +529,23 @@ class PlaceNormalizerTest {
         assertEquals("정자동", PlaceNormalizer.shortArea("정자동와인곳간"))
         assertEquals("은행동", PlaceNormalizer.shortArea("은행동"))
     }
+
+    @Test
+    fun `v1_1_42 - 콜카드 원문에서 지도 조회용 한 곳 이름만 남기고 상세 주소를 따로 꺼낸다`() {
+        val raw = "경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차"
+        // `경유/` 머리표 · `>` 경유 사슬 · `상세:` 뒤 주소 · 꼬리 `,` 를 정리
+        assertEquals("정자동백궁프라자1차지하1층", PlaceNormalizer.callQueryPlace(raw))
+        assertEquals("정자동백궁프라자1차지하1층", PlaceNormalizer.callQueryPlace("경유/ 정자동백궁프라자1차지하1층>이매동106-6>"))
+        assertEquals("정자동백궁프라자1차지하1층", PlaceNormalizer.callQueryPlace("경유/경유/정자동백궁프라자1차지하1층"))
+        assertEquals("경기 성남시 분당구 정자동 159-1 백궁프라자1차", PlaceNormalizer.callDetailAddress(raw))
+        // `)`) 구분 기호
+        assertEquals("역삼동 역삼아이파크207동", PlaceNormalizer.callQueryPlace("역삼동)역삼아이파크207동"))
+        assertEquals("", PlaceNormalizer.callDetailAddress("역삼동)역삼아이파크207동"))
+        // 이미 정제된 이름·보통 주소는 그대로
+        assertEquals("정자동백궁프라자1차지하1층", PlaceNormalizer.callQueryPlace("정자동백궁프라자1차지하1층"))
+        assertEquals("경기 고양 덕양구 화정동", PlaceNormalizer.callQueryPlace("경기 고양 덕양구 화정동"))
+        assertEquals("정자동", PlaceNormalizer.callQueryPlace("경유/ 정자동"))
+        assertEquals("", PlaceNormalizer.callDetailAddress("경기 고양 덕양구 화정동"))
+        assertEquals("", PlaceNormalizer.callQueryPlace(""))
+    }
 }

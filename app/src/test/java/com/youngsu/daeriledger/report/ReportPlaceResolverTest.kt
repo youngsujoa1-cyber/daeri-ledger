@@ -1496,6 +1496,199 @@ class ReportPlaceResolverTest {
         assertEquals(janghowon.lng, fixed.lng, 0.01)
     }
 
+    // ============================================================ v1.1.42 — 12/26 20:04 `정자동 → 역삼` 이 서울 도심으로
+    // 실기기 제보(2026-12-27 02:43, `"분당정자시작이었는데"`): 12/26 하루 운행 리포트·동선 지도에서 ① `정자동 → 역삼`
+    // (로지 · 20:04 · 40,000원 + 팁 12,500) 의 `1 정자동` 핀이 성남시 분당구 정자동이 아니라 **서울 도심**에 찍혔다.
+    //  · `seen_calls` 에 v1.1.40 이전 원문
+    //    `경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차`
+    //    가 남아 있었고, callPlaceOf 가 그대로 지오코딩에 넘겼다.
+    //  · `정자동백궁프라자1차지하1층` 은 동 이름이 앞에 박혀 있는데도 dongOf 가 빈 글자라 주소 확인이 UNKNOWN 으로 미뤄졌고,
+    //    기기 Geocoder 가 돌려준 서울 도심 fuzzy 가 기준점(역삼)에 가깝다는 이유로 그대로 채택됐다.
+    //  · 그리고 `remember(alias = "정자동")` 가 그 서울 좌표를 `정자동` 이름으로 캐시해 리포트가 서울에 그렸다.
+
+    /** 기기 Geocoder 가 `정자동백궁프라자1차지하1층` 같은 긴 질의에 돌려준 서울 도심 fuzzy (역삼 북서쪽) */
+    private val seoulWrong = GeoPoint(37.5400, 126.9750)
+
+    /** 경기 성남시 분당구 정자동 — callspots.tsv `정자동먹자골목` (37.360356 / 127.113860) */
+    private val bundangJeongja = GeoPoint(37.360356, 127.113860)
+
+    /** 원문 `상세:` 주소가 가리키는 백궁프라자1차 일대 (분당 정자동) */
+    private val baekgung = GeoPoint(37.3612, 127.1129)
+
+    /** 역삼동 — ① 의 도착지. 그날 첫 GPS 로 기준점이 된다 */
+    private val yeoksam = GeoPoint(37.5006, 127.0364)
+
+    /** v1.1.42 reverse — 서울 도심은 동 이름이 없는 주소, 분당·역삼은 동 이름이 있는 주소 */
+    private fun v1142Reverse(lat: Double, lng: Double): String? = when {
+        PlacePick.distanceKm(lat, lng, seoulWrong.lat, seoulWrong.lng) < 1.0 ->
+            "대한민국 서울특별시 용산구 한강대로 405"
+        PlacePick.distanceKm(lat, lng, baekgung.lat, baekgung.lng) < 1.0 ->
+            "경기도 성남시 분당구 정자동 159-1 백궁프라자1차"
+        PlacePick.distanceKm(lat, lng, bundangJeongja.lat, bundangJeongja.lng) < 1.0 ->
+            "경기도 성남시 분당구 정자동 189-7"
+        PlacePick.distanceKm(lat, lng, yeoksam.lat, yeoksam.lng) < 1.0 ->
+            "서울특별시 강남구 역삼동 123"
+        else -> null
+    }
+
+    /** 12/26 20:04 ① `정자동 → 역삼`. 장부에는 짧게 `정자동` / `역삼` 만, 도착지 GPS 는 역삼 */
+    private fun jeongjaRide() = ride(
+        id = 81L, minute = 0, from = "정자동", to = "역삼", gross = 40_000,
+        toGps = yeoksam
+    )
+
+    @Test
+    fun `정자동백궁프라자1차지하1층 만 있어도 서울 도심이 아니라 분당 정자동으로 찾는다`() {
+        // 장부에는 `정자동` 만 있고 콜카드 원문이 v1.1.41 이후처럼 `정자동백궁프라자1차지하1층` 으로 정제돼 있는 경우
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = yeoksam,
+            callPlaces = mapOf(
+                81L to RideCallPlaces(
+                    from = "정자동백궁프라자1차지하1층",
+                    to = "서울 강남구 역삼동)역삼아이파크207동"
+                )
+            ),
+            // 긴 건물 이름 질의에 기기 Geocoder 가 서울 도심 fuzzy 만 돌려준다
+            lookup = { query, _ ->
+                queries.add(query)
+                listOf(seoulWrong.lat to seoulWrong.lng)
+            },
+            reverse = { lat, lng -> v1142Reverse(lat, lng) },
+            regionOf = { _, _ -> "서울특별시 강남구" }
+        )
+        val one = jeongjaRide()
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(one),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val from = report.rows[0].fromPoint ?: error("① 정자동 좌표를 못 찾았다 — 물어본 글자: $queries")
+        val toBundang = PlacePick.distanceKm(from.lat, from.lng, bundangJeongja.lat, bundangJeongja.lng)
+        assertTrue("분당 정자동이어야 한다 (분당 정자동에서 ${toBundang}km · ${from.lat}/${from.lng})", toBundang < 1.0)
+        val toSeoul = PlacePick.distanceKm(from.lat, from.lng, seoulWrong.lat, seoulWrong.lng)
+        assertTrue("서울 도심 fuzzy 가 채택되면 안 된다 (서울 도심에서 ${toSeoul}km)", toSeoul > 15.0)
+        // `정자동` 이름으로 캐시된 좌표도 분당이어야 한다 — 예전에는 alias 로 서울 좌표가 캐시를 덮었다
+        val byName = resolver.resolve("정자동") ?: error("정자동 이름으로 좌표를 못 찾았다")
+        assertEquals(bundangJeongja.lat, byName.lat, 0.01)
+        assertEquals(bundangJeongja.lng, byName.lng, 0.01)
+    }
+
+    @Test
+    fun `과거 seen_calls 원문 경유 사슬과 상세 주소가 있어도 서울 도심이 아니라 분당 정자동으로 풀린다`() {
+        // v1.1.40 이전에 저장된 원문이 그대로 남아 있는 경우 (실기기 12/26 20:04 콜 — ① 정자동 핀이 서울 도심에 찍혔다)
+        val raw = "경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차"
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = yeoksam,
+            callPlaces = mapOf(
+                81L to RideCallPlaces(from = raw, to = "서울 강남구 역삼동)역삼아이파크207동")
+            ),
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                when {
+                    // 원문에 붙어 있던 `상세:` 공식 주소 — 기기 Geocoder 가 분당 정자동으로 정확히 찾아 준다
+                    tight.contains("성남시") && tight.contains("정자동") && tight.contains("159-1") ->
+                        listOf(baekgung.lat to baekgung.lng)
+                    // 그 밖의 긴 이름·경유 사슬 질의는 서울 도심 fuzzy
+                    else -> listOf(seoulWrong.lat to seoulWrong.lng)
+                }
+            },
+            reverse = { lat, lng -> v1142Reverse(lat, lng) },
+            regionOf = { _, _ -> "서울특별시 강남구" }
+        )
+        val one = jeongjaRide()
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 13),
+            rides = listOf(one),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        // 1) 원문 통째가 아니라 다듬은 한 곳 이름으로 물어야 한다
+        assertTrue(
+            "`경유/`·`>` 사슬·`상세:`·`,` 꼬리를 정리한 `정자동백궁프라자1차지하1층` 으로 물어야 한다 — 물어본 글자: $queries",
+            queries.any { it == "정자동백궁프라자1차지하1층" }
+        )
+        assertTrue(
+            "원문 통째로는 묻지 않아야 한다 — 물어본 글자: $queries",
+            queries.none { it.contains("경유/") || it.contains("이매동106-6") || it.contains("상세:") }
+        )
+        // 2) 긴 이름은 서울 도심 fuzzy 라 버리고, `상세:` 공식 주소로 찾은 분당 정자동에 찍힌다
+        val from = report.rows[0].fromPoint ?: error("① 정자동 좌표를 못 찾았다 — 물어본 글자: $queries")
+        assertEquals("상세 주소가 가리키는 분당 정자동 백궁프라자1차여야 한다", baekgung.lat, from.lat, 0.01)
+        assertEquals(baekgung.lng, from.lng, 0.01)
+        val toSeoul = PlacePick.distanceKm(from.lat, from.lng, seoulWrong.lat, seoulWrong.lng)
+        assertTrue("서울 도심 fuzzy 가 채택되면 안 된다 (서울 도심에서 ${toSeoul}km)", toSeoul > 15.0)
+        // 3) 장부의 짧은 지명 `정자동` 도 분당 정자동으로 풀려야 한다
+        val byName = resolver.resolve("정자동") ?: error("정자동 이름으로 좌표를 못 찾았다")
+        assertTrue(
+            "정자동 이름도 분당 정자동이어야 한다 (${byName.lat}/${byName.lng})",
+            PlacePick.distanceKm(byName.lat, byName.lng, bundangJeongja.lat, bundangJeongja.lng) < 1.0
+        )
+        // 4) 도착지 역삼은 그대로
+        val to = report.rows[0].toPoint ?: error("역삼 좌표를 못 찾았다")
+        assertTrue(
+            "도착지 역삼은 서울 강남 역삼동 그대로여야 한다",
+            PlacePick.distanceKm(to.lat, to.lng, yeoksam.lat, yeoksam.lng) < 1.0
+        )
+    }
+
+    @Test
+    fun `과거 원문의 상세 주소도 못 찾아도 동네 이름 정자동의 내장 콜밭으로 떨어진다`() {
+        // 기기 Geocoder 가 어떤 질의에든 서울 도심 fuzzy 만 돌려주는 상황 — 그래도 `정자동` 은 내장 콜밭으로 분당
+        val raw = "경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차"
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = yeoksam,
+            callPlaces = mapOf(
+                81L to RideCallPlaces(from = raw, to = "서울 강남구 역삼동)역삼아이파크207동")
+            ),
+            lookup = { _, _ -> listOf(seoulWrong.lat to seoulWrong.lng) },
+            reverse = { lat, lng -> v1142Reverse(lat, lng) },
+            regionOf = { _, _ -> "서울특별시 강남구" }
+        )
+        val one = jeongjaRide()
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val from = resolver.coordsOf(one, DayReportCalc.Slot.FROM) ?: error("① 정자동 좌표를 못 찾았다")
+        val toBundang = PlacePick.distanceKm(from.lat, from.lng, bundangJeongja.lat, bundangJeongja.lng)
+        assertTrue("내장 콜밭 `정자동먹자골목`(분당 정자동)이어야 한다 (${toBundang}km)", toBundang < 1.0)
+        val toSeoul = PlacePick.distanceKm(from.lat, from.lng, seoulWrong.lat, seoulWrong.lng)
+        assertTrue("서울 도심 fuzzy 가 채택되면 안 된다 (서울 도심에서 ${toSeoul}km)", toSeoul > 15.0)
+    }
+
+    @Test
+    fun `정자동백궁프라자1차지하1층 - 주소가 다른 동네로 읽히면 그 후보를 버리고 정자동으로 간다`() {
+        // 역변환이 동 이름이 있는 **딴 동네**( 서울 용산동 )를 돌려주는 경우 — UNKNOWN 이 아니라 REJECTED 로 걸러야 한다
+        val 용산동 = GeoPoint(37.5300, 126.9800)
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = yeoksam,
+            lookup = { _, _ -> listOf(용산동.lat to 용산동.lng) },
+            reverse = { lat, lng ->
+                if (PlacePick.distanceKm(lat, lng, 용산동.lat, 용산동.lng) < 1.0) "서울특별시 용산구 용산동3가 1"
+                else v1142Reverse(lat, lng)
+            },
+            regionOf = { _, _ -> "서울특별시 용산구" }
+        )
+        val point = resolver.resolve("정자동백궁프라자1차지하1층") ?: error("좌표를 못 찾았다")
+        val toBundang = PlacePick.distanceKm(point.lat, point.lng, bundangJeongja.lat, bundangJeongja.lng)
+        assertTrue("분당 정자동이어야 한다 (${toBundang}km · ${point.lat}/${point.lng})", toBundang < 1.0)
+        val toYongsan = PlacePick.distanceKm(point.lat, point.lng, 용산동.lat, 용산동.lng)
+        assertTrue("용산동 후보는 버려야 한다 (용산동에서 ${toYongsan}km)", toYongsan > 15.0)
+    }
+
     @Test
     fun `지명 규칙 버전이 바뀌면 저장된 동선 리포트 캐시를 한 번 비운다`() {
         val day = LocalDate.of(2026, 12, 21)

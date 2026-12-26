@@ -294,7 +294,15 @@ class ReportPlaceResolver(
             if (hit == null || !dropStaleCache(key, hit)) return hit
         }
         val point = fromMySpots(key) ?: fromBuiltIn(key) ?: geocodeSmart(key, fareWon = 0, hint = null, ref = nowPoint())
-        return remember(key, point)
+        if (point != null) return remember(key, point)
+        // v1.1.42 — `정자동백궁프라자1차지하1층` 처럼 동 이름이 박힌 긴 지명이 다른 동네로 풀리거나 못 찾았으면
+        //  이름 안의 동네(`정자동`)로 찾는다 — 내장 콜밭의 분당 정자동으로 떨어진다
+        val town = embeddedTown(key)
+        if (town.isNotEmpty() && PlacePick.squeeze(town) != PlacePick.squeeze(key)) {
+            val byTown = knownOrFind(town, fareWon = 0, hint = null, ref = nowPoint(), preferNearby = false)
+            if (byTown != null) return remember(key, byTown)
+        }
+        return remember(key, null)
     }
 
     /**
@@ -307,7 +315,10 @@ class ReportPlaceResolver(
      */
     private fun dropStaleCache(key: String, point: GeoPoint): Boolean {
         // v1.1.37 — 도로명뿐 아니라 접미사 없는 동네 이름(`장호원`)도 주소가 딴 곳이면 버린다
-        if (!PlacePick.isRoadName(key) && !PlacePick.isBareTownName(key)) return false
+        // v1.1.42 — `정자동백궁프라자1차지하1층` 처럼 동 이름이 박힌 긴 지명도 같다
+        if (!PlacePick.isRoadName(key) && !PlacePick.isBareTownName(key) && embeddedTown(key).isEmpty()) {
+            return false
+        }
         if (checkCandidate(key, point) != PlaceCheck.REJECTED) return false
         cache.remove(key)
         return true
@@ -379,7 +390,9 @@ class ReportPlaceResolver(
                     // v1.1.22 — 출발지는 요금과 상관없이 **내가 그때 있는 자리**에서 가까운 후보다
                     preferNearby = true,
                     // v1.1.35 (Rule B) — 경유지의 시·구(`성남시 분당구 내정로107번길`)도 함께 묻는다
-                    localAnchors = listOfNotNull(viaFirst)
+                    localAnchors = listOfNotNull(viaFirst),
+                    // v1.1.42 — 원문의 `상세:` 공식 주소 — 긴 건물 이름이 다른 동네로 풀리면 이 주소로 다시 찾는다
+                    detail = callDetailOf(ride, DayReportCalc.Slot.FROM)
                 )
             // 도착 — 다음 콜 출발지 기준
             val next = ordered.getOrNull(index + 1)
@@ -401,14 +414,16 @@ class ReportPlaceResolver(
                     ride.gross,
                     hint = nextFrom,
                     ref = from ?: here ?: referencePoint(),
-                    alias = ride.toPlace
+                    alias = ride.toPlace,
+                    detail = callDetailOf(ride, DayReportCalc.Slot.TO)
                 )
             resolveFor(
                 callPlaceOf(ride, DayReportCalc.Slot.VIA) ?: ride.viaPlace,
                 ride.gross,
                 hint = to ?: from,
                 ref = from ?: here,
-                alias = ride.viaPlace
+                alias = ride.viaPlace,
+                detail = callDetailOf(ride, DayReportCalc.Slot.VIA)
             )
             // 도착지를 찾았으면 다음 콜은 그 자리에서 시작한다
             here = to ?: validGpsOf(ride, DayReportCalc.Slot.TO) ?: from ?: here
@@ -610,7 +625,56 @@ class ReportPlaceResolver(
         if (tightShort.isEmpty() || tightFull == tightShort) return null
         // 원문이 장부의 짧은 지명을 담고 있을 때만 쓴다 — 다른 콜의 글자로 점을 옮기지 않는다
         if (!tightFull.contains(tightShort)) return null
-        return full
+        // v1.1.42 — 예전 버전이 `seen_calls` 에 그대로 남긴 원문(`경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:…`)을
+        //  지오코딩에 그대로 넘기면 기기 Geocoder 가 서울 도심을 돌려준다(실기기 제보 2026-12-27
+        //  `"분당정자시작이었는데"`). `경유/`·`>` 사슬·`상세:`·`,` 꼬리를 정리한 **한 곳 이름**만 돌려준다.
+        val query = PlaceNormalizer.callQueryPlace(full)
+        if (query.isEmpty() || PlacePick.squeeze(query) == tightShort) return null
+        return query
+    }
+
+    /**
+     * 콜카드 원문 같은 줄에 붙어 있던 `상세:` **공식 주소** (v1.1.42) — 없으면 null.
+     *
+     * 예) `경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차`
+     * → `경기 성남시 분당구 정자동 159-1 백궁프라자1차`.
+     * 긴 건물 이름(`정자동백궁프라자1차지하1층`)이 다른 동네로 풀리거나 못 찾았을 때
+     * 이 주소로 한 번 더 찾는다([resolveFallback]).
+     */
+    private fun callDetailOf(ride: Ride, slot: DayReportCalc.Slot): String? {
+        val call = callPlaces[ride.id] ?: return null
+        val full = when (slot) {
+            DayReportCalc.Slot.FROM -> call.from
+            DayReportCalc.Slot.VIA -> call.via
+            DayReportCalc.Slot.TO -> call.to
+        }.trim()
+        if (full.isEmpty()) return null
+        return PlaceNormalizer.callDetailAddress(full).takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * 이름 안에 **행정동이 박혀 있는 긴 지명**의 동네 이름 (v1.1.42) — 아니면 빈 글자.
+     *
+     * - `정자동백궁프라자1차지하1층` → `정자동`
+     * - `이매동106-6` → `이매동`
+     * - `경기 성남시 분당구 정자동 159-1 백궁프라자1차` → `정자동`
+     * - `역삼동 역삼아이파크207동` → `역삼동`
+     * - `정자동`(동 이름 하나뿐) → 빈 글자 — 이건 예전부터 [PlaceNormalizer.dongOf] 으로 다룬다
+     *
+     * 실기기 제보(2026-12-27): `정자동백궁프라자1차지하1층` 에는 동 이름이 앞머리에 분명히 적혀 있는데도
+     * `dongOf` 가 빈 글자를 돌려줘(낱말 전체가 `동` 으로 끝나지 않아서) 주소 확인([checkCandidate])이
+     * `UNKNOWN` 으로 미뤄졌고, 기기 Geocoder 가 돌려준 **서울 도심** 좌표가 그대로 채택됐다.
+     * 이제 이런 이름은 반드시 주소가 그 동네라고 **확인(CONFIRMED)** 될 때만 쓴다.
+     */
+    private fun embeddedTown(name: String?): String {
+        val key = name?.trim().orEmpty()
+        if (key.isEmpty()) return ""
+        val squeezed = PlacePick.squeeze(key)
+        val dong = PlaceNormalizer.dongOf(key)
+        if (dong.isNotEmpty() && PlacePick.squeeze(dong) != squeezed) return dong
+        val lead = PlacePick.leadingTown(key)
+        if (lead.isNotEmpty()) return PlaceNormalizer.dongOf(lead).ifEmpty { lead }
+        return ""
     }
 
     private fun resolveFor(
@@ -626,7 +690,9 @@ class ReportPlaceResolver(
          * 기준점·힌트 밖에 시·군·구 재질의에 함께 쓸 자리 (v1.1.35) — 출발지의 경우 같은 콜 경유지.
          * 예) 경유지 `백현동`(판교) → `성남시 분당구 내정로107번길` 도 함께 묻는다.
          */
-        localAnchors: List<GeoPoint> = emptyList()
+        localAnchors: List<GeoPoint> = emptyList(),
+        /** 콜카드 원문에 붙어 있던 `상세:` 공식 주소 (v1.1.42) — 긴 건물 이름이 안 되면 이 주소로 찾는다 */
+        detail: String? = null
     ): GeoPoint? {
         val key = name?.trim().orEmpty()
         if (key.isEmpty()) return null
@@ -635,9 +701,71 @@ class ReportPlaceResolver(
             // v1.1.35 (Rule C) — 도로명인데 주소에 그 도로가 없다고 확인된 캐시는 지우고 다시 찾는다
             if (hit == null || !dropStaleCache(key, hit)) return hit
         }
+        var point = fromMySpots(key) ?: fromBuiltIn(key)
+            ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
+        // v1.1.42 — 정제한 콜카드 원문(긴 건물 이름 등)으로 못 찾았거나 주소가 다른 동네라 버렸으면
+        //  `상세:` 공식 주소 → 이름 안의 동네 → 장부의 짧은 지명(alias) 순서로 확실한 자리를 찾는다.
+        //  그래도 `정자동` 처럼 콜밭에 있는 동네 이름은 내장 콜밭 좌표로 반드시 찾는다.
+        if (point == null) {
+            point = resolveFallback(key, detail, alias, fareWon, hint, ref, preferNearby, localAnchors)
+        }
+        return remember(key, point, alias)
+    }
+
+    /**
+     * 긴 지명·콜카드 원문으로 좌표를 못 얻었을 때의 차선책 (v1.1.42).
+     *
+     * ① 원문에 붙어 있던 `상세:` 공식 주소 — 가장 정확한 자리다
+     * ② 이름 안에 박힌 동네 이름(`정자동백궁프라자1차지하1층` → `정자동`) — 내 콜밭·내장 콜밭·지오코딩
+     * ③ 장부의 짧은 지명(`alias`, 보통 이미 ② 와 같은 동네 이름)
+     *
+     * 어느 것도 못 찾으면 null — 부모가 엉뚱한 좌표를 지어내지 않는다.
+     */
+    private fun resolveFallback(
+        key: String,
+        detail: String?,
+        alias: String?,
+        fareWon: Int,
+        hint: GeoPoint?,
+        ref: GeoPoint?,
+        preferNearby: Boolean,
+        localAnchors: List<GeoPoint>
+    ): GeoPoint? {
+        val detailKey = detail?.trim().orEmpty()
+        if (detailKey.isNotEmpty() && PlacePick.squeeze(detailKey) != PlacePick.squeeze(key)) {
+            // 주소는 콜밭 이름 맞춤(앞머리 겹침)이 아니라 지오코딩으로만 찾는다 — 주소 확인(checkCandidate) 포함
+            val fromDetail = geocodeSmart(detailKey, fareWon, hint, ref, preferNearby, localAnchors)
+            if (fromDetail != null) return fromDetail
+        }
+        val town = embeddedTown(key)
+        if (town.isNotEmpty() && PlacePick.squeeze(town) != PlacePick.squeeze(key)) {
+            knownOrFind(town, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
+        }
+        val aliasKey = alias?.trim().orEmpty()
+        if (aliasKey.isNotEmpty() && aliasKey != key && aliasKey != town) {
+            knownOrFind(aliasKey, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
+        }
+        return null
+    }
+
+    /** 캐시 → 내 콜밭 → 내장 콜밭 → 지오코딩 순으로 한 이름을 찾아 캐시에 남긴다 (v1.1.42) */
+    private fun knownOrFind(
+        name: String,
+        fareWon: Int,
+        hint: GeoPoint?,
+        ref: GeoPoint?,
+        preferNearby: Boolean,
+        localAnchors: List<GeoPoint> = emptyList()
+    ): GeoPoint? {
+        val key = name.trim()
+        if (key.isEmpty()) return null
+        if (cache.containsKey(key)) {
+            val hit = cache[key]
+            if (hit == null || !dropStaleCache(key, hit)) return hit
+        }
         val point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
-        return remember(key, point, alias)
+        return remember(key, point)
     }
 
     private fun remember(key: String, point: GeoPoint?, alias: String? = null): GeoPoint? {
@@ -899,6 +1027,10 @@ class ReportPlaceResolver(
      */
     private fun fromBuiltIn(name: String): GeoPoint? {
         // ① 이름이 **같은** 콜밭 — 네트워크 없이 바로 (주소 꼴 이름은 글자가 같을 때만, v1.1.8)
+        //  v1.1.42 — **질의 자체가 주소**(`경기 성남시 분당구 정자동 159-1 …` · `서울 강남 청담동`)면 콜밭 이름 맞춤을 건너뛰고 지오코딩에 맡긴다.
+        //   `samePlace(spot.area, 이름)` 의 앞머리 겹침(`경기 성남시` ⊂ `경기 성남시 분당구 정자동 …`)이
+        //   그 시의 **아무 콜밭이나** 같은 이름으로 만들어 버렸다 — 실기기 12/26 `정자동` 이 그렇게 판교역으로 끌려갔다.
+        if (SpotLocator.isAddressName(name) || PlacePick.isAddressQuery(name)) return null
         SpotLocator.exactSpot(builtIn, name)?.let { return GeoPoint(it.lat, it.lng) }
         val ref = referencePoint() ?: anchor
         // ② 이름이 서로를 담는 콜밭 — 여럿이면 **기준점에 가까운 곳** (첫 줄을 그냥 집지 않는다, v1.1.8)
@@ -974,9 +1106,10 @@ class ReportPlaceResolver(
             return if (PlacePick.townMatchesName(name, town)) PlaceCheck.CONFIRMED else PlaceCheck.REJECTED
         }
         if (tightName.isNotEmpty() && tightArea.contains(tightName)) return PlaceCheck.CONFIRMED
-        val town = PlaceNormalizer.dongOf(name)
+        // v1.1.42 — `정자동백궁프라자1차지하1층` 처럼 동 이름이 **박힌 긴 지명**은 [embeddedTown] 으로 동네를 꺼낸다
+        val town = embeddedTown(name).ifEmpty { PlaceNormalizer.dongOf(name) }
         if (town.isNotEmpty()) {
-            if (PlaceNormalizer.sameDong(area, name)) return PlaceCheck.CONFIRMED
+            if (PlaceNormalizer.sameDong(area, town)) return PlaceCheck.CONFIRMED
             if (PlaceNormalizer.dongOf(area).isNotEmpty()) {
                 // 읍·면 아래 `리` 이름(`이천사동` → `사동` ↔ `대월면 사동리`)도 같은 동네다 (v1.1.36)
                 if (PlacePick.addressHasTown(area, town)) return PlaceCheck.CONFIRMED
@@ -1015,8 +1148,11 @@ class ReportPlaceResolver(
                 checkCandidate(name, GeoPoint(c.lat, c.lng)) == PlaceCheck.CONFIRMED
             }
         }
+        // v1.1.42 — 이름 안에 동네가 박힌 긴 지명(`정자동백궁프라자1차지하1층`)은 주소로 그 동네가 확인될 때만 받는다
+        val strict = embeddedTown(name).isNotEmpty()
         return candidates.filter { c ->
-            checkCandidate(name, GeoPoint(c.lat, c.lng)) != PlaceCheck.REJECTED
+            val verdict = checkCandidate(name, GeoPoint(c.lat, c.lng))
+            if (strict) verdict == PlaceCheck.CONFIRMED else verdict != PlaceCheck.REJECTED
         }
     }
 
@@ -1162,12 +1298,16 @@ class ReportPlaceResolver(
                 .map { (lat, lng) -> PlacePick.Candidate(lat, lng) }
             val first = candidates.firstOrNull() ?: return null
             val firstPoint = GeoPoint(first.lat, first.lng)
-            if (PlacePick.isRoadName(name) || PlacePick.isBareTownName(name)) {
+            // v1.1.42 — 동 이름이 박힌 긴 지명(`정자동백궁프라자1차지하1층`)도 주소로 확인되는 후보만
+            val road = PlacePick.isRoadName(name)
+            val townInName = if (road) "" else embeddedTown(name)
+            if (road || PlacePick.isBareTownName(name) || townInName.isNotEmpty()) {
                 // v1.1.35 (Rule B) — 기준점이 없어도 도로명은 주소에 그 도로가 있는 후보만
                 // v1.1.36 — 접미사 없는 동네 이름(`장호원`)도 주소의 동네 이름과 맞는 후보만
                 candidates.firstOrNull { checkCandidate(name, GeoPoint(it.lat, it.lng)) == PlaceCheck.CONFIRMED }
                     ?.let { return GeoPoint(it.lat, it.lng) }
                 if (checkCandidate(name, firstPoint) == PlaceCheck.REJECTED) return null
+                if (townInName.isNotEmpty()) return null
             }
             return firstPoint
         }
@@ -1175,7 +1315,18 @@ class ReportPlaceResolver(
         val roadName = PlacePick.isRoadName(name)
         // v1.1.36 — 역변환 주소로 견줄 수 있는 지명: 도로명 · 접미사 없는 동네 이름(`장호원` = 장호원읍)
         val bareTown = !roadName && PlacePick.isBareTownName(name)
-        val checkable = roadName || bareTown
+        // v1.1.42 — `정자동백궁프라자1차지하1층`·`이매동106-6` 처럼 **동·읍·면 이름이 박혀 있는 긴 지명**
+        //  (실기기 제보 2026-12-27 `"분당정자시작이었는데"` — 서울 도심에 찍힌 원인)
+        val townInName = if (!roadName && !bareTown) embeddedTown(name) else ""
+        val strictTown = townInName.isNotEmpty()
+        val checkable = roadName || bareTown || strictTown
+        // v1.1.42 — 이름 안에 동네가 박힌 긴 지명은 역변환 주소가 **그 동네라고 확인(CONFIRMED)** 될 때만 쓴다.
+        //  주소를 못 읽었거나(UNKNOWN) 동네가 없는 주소면 다른 동네와 마찬가지로 버린다 — 그러면 부른 쪽이
+        //  `상세:` 주소→동네 이름(`정자동`)→내장 콜밭 순서의 차선책([resolveFallback])으로 확실한 자리를 찾는다.
+        fun verify(point: GeoPoint): PlaceCheck {
+            val verdict = checkCandidate(name, point)
+            return if (strictTown && verdict == PlaceCheck.UNKNOWN) PlaceCheck.REJECTED else verdict
+        }
 
         // 1·2차 — 기준점 박스 + 전국 후보 10개 (접미사 생략 지명·붙여 쓴 시군 지명은 나눈 이름도 함께)
         //  v1.1.37 — 접미사 없는 동네 이름은 **행정 이름 꼴 질의**(`장호원읍`·`여주 가남읍` — titled)를 먼저 보고,
@@ -1218,7 +1369,7 @@ class ReportPlaceResolver(
         // v1.1.36 — 접미사 없는 동네 이름도 같다: `장호원` 에 대해 기기 Geocoder 가 사업장
         //  (`장호원숯불갈비` = 수원 구운동)을 가까우니 먼저 고르면, 주소의 동네 이름과 맞지 않아 버린다.
         if (checkable && picked != null) {
-            when (checkCandidate(name, picked!!)) {
+            when (verify(picked!!)) {
                 PlaceCheck.REJECTED -> {
                     // 버린 후보 대신 **주소로 확인되는** 기본 후보가 있으면 그걸 쓴다 (확인 시도는 몇 번만)
                     val firstPick = picked!!
@@ -1229,7 +1380,7 @@ class ReportPlaceResolver(
                     var tries = 0
                     while (remaining.isNotEmpty() && tries < ROAD_CHECK_TRIES) {
                         val next = pickRemaining(remaining) ?: break
-                        val check = checkCandidate(name, next)
+                        val check = verify(next)
                         if (check == PlaceCheck.REJECTED) {
                             remaining.removeAll { it.lat == next.lat && it.lng == next.lng }
                             tries++
@@ -1276,7 +1427,7 @@ class ReportPlaceResolver(
                 // v1.1.36 — 주소로 확인된(CONFIRMED) 보완 후보(`이천시 장호원` → 장호원읍)가 있으면
                 //  그것을 먼저 본다. 기준점에 가까운 사업장 fuzzy 를 뽑던 `pick(base + extra)` 에 맡기지 않는다.
                 val confirmed = extra.filter { c ->
-                    checkCandidate(name, GeoPoint(c.lat, c.lng)) == PlaceCheck.CONFIRMED
+                    verify(GeoPoint(c.lat, c.lng)) == PlaceCheck.CONFIRMED
                 }
                 if (confirmed.isNotEmpty()) {
                     pick(confirmed)?.let { point ->
@@ -1320,8 +1471,9 @@ class ReportPlaceResolver(
          *
          * 앱에 지명→좌표를 디스크에 남기는 곳은 없다(장부 DB 좌표는 콜카드 GPS 뿐). 그래도
          * 덮어 설치 뒤 첫 리포트 화면에서 [invalidateStaleCaches] 가 이 값을 보고 한 번 비운다.
+         * v1.1.42 — 동 이름이 박힌 긴 지명(`정자동백궁프라자1차지하1층`) 주소 확인·콜카드 원문 정제 규칙.
          */
-        const val GEOCODE_CACHE_VERSION = 2
+        const val GEOCODE_CACHE_VERSION = 3
 
         /**
          * 지오코딩 규칙 버전이 바뀐 첫 화면에서 남아 있던 캐시를 한 번 비운다 (v1.1.37).

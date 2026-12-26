@@ -59,13 +59,33 @@
             android:paddingBottom="10dp"
             android:scrollbars="none">
 
-            <ImageView
-                android:id="@+id/reportImage"
+            <!-- v1.1.42 — 안내 문구를 스크롤 안(그림 아래)으로 옮겼다.
+                 고정 영역에 두면 리포트 그림이 화면 끝에서 잘릴 때 잘린 `합계` 줄 바로 아래에
+                 안내 문구가 붙어 위아래로 겹쳐 보였다 (실기기 제보 2026-12-27 02:43). -->
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:adjustViewBounds="true"
-                android:contentDescription="하루 운행 요약 카드"
-                android:scaleType="fitStart" />
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/reportImage"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:adjustViewBounds="true"
+                    android:contentDescription="하루 운행 요약 카드"
+                    android:scaleType="fitStart" />
+
+                <TextView
+                    android:id="@+id/definitionText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="8dp"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="4dp"
+                    android:text="총수입 = 총매출 + 팁 · 실선 = 손님 태운 구간 · 점선 = 다음 콜까지 공차 이동 · 지도를 탭하면 크게 볼 수 있어요"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="11sp" />
+            </LinearLayout>
         </ScrollView>
 
         <LinearLayout
@@ -95,15 +115,6 @@
                 android:textSize="13sp" />
         </LinearLayout>
     </FrameLayout>
-
-    <TextView
-        android:id="@+id/definitionText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="18dp"
-        android:text="총수입 = 총매출 + 팁 · 실선 = 손님 태운 구간 · 점선 = 다음 콜까지 공차 이동 · 지도를 탭하면 크게 볼 수 있어요"
-        android:textColor="@color/text_tertiary"
-        android:textSize="11sp" />
 
     <LinearLayout
         android:layout_width="match_parent"

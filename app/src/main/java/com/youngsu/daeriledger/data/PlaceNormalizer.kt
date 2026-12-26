@@ -392,6 +392,71 @@ object PlaceNormalizer {
         return rest
     }
 
+    // ============================================================ v1.1.42 — 콜카드 원문 → 지도 조회 이름
+    //
+    // 실기기 제보(2026-12-27 02:43, `"분당정자시작이었는데"`): 12/26 20:04 로지D2 콜
+    // `경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차`
+    // 가 `seen_calls` 에 그대로 남아, 하루 운행 리포트가 `1 정자동` 핀을 **서울 도심**에 찍었다.
+    // 리포트 지도는 콜카드 원문을 그대로 지오코딩에 넘기지 않고 아래 규칙으로 한 곳 이름만 남긴다.
+
+    /** 콜카드 원문 안의 `상세:` 표시 — 이 뒤에 공식 도로명 주소가 이어 붙는다 */
+    private val DETAIL_COLON = Regex("""상세\s*[:：]""")
+
+    /**
+     * 콜카드 원문(자동 콜카드가 읽힌 줄)에서 **지도에서 찾을 한 곳 이름**만 남긴다 (v1.1.42).
+     *
+     * - 같은 줄 끝에 붙은 `상세:` 공식 주소는 뗀다 (그 주소는 [callDetailAddress] 로 따로 쓴다)
+     * - 앞머리의 `경유/`·`경유/경유/`·`경유1:` 표시를 뗀다
+     * - `정자동백궁프라자1차지하1층>이매동106-6>` 처럼 `>` 로 이은 경유 사슬은 **첫 구간**만 쓴다
+     * - `역삼동)역삼아이파크207동` 처럼 동 이름 뒤 `)` 로 붙은 구분 기호는 칸으로 바꾼다
+     *
+     * 예) `경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차`
+     *     → `정자동백궁프라자1차지하1층`
+     */
+    fun callQueryPlace(raw: String?): String {
+        var value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return ""
+        // ① 같은 줄 뒤에 붙은 `상세:경기 성남시 …` 는 지도 조회 이름에서 뗀다
+        val detailAt = DETAIL_COLON.find(value)?.range?.first
+        if (detailAt != null && detailAt > 0) value = value.substring(0, detailAt).trim()
+        value = value.removePrefix("상세:").removePrefix("상세 :").removePrefix("상세").trim()
+        // ② 경유/ · 경유1: 머리표
+        var guard = 0
+        while (guard++ < 6) {
+            val before = value
+            value = stripViaSlashPrefix(value)
+            value = stripViaLabelPrefix(value)
+            if (value == before) break
+        }
+        // ③ `A>B>` 경유 사슬 — 첫 구간이 출발지다 (로지 상세 출발지 칸)
+        if (value.contains('>')) {
+            val head = value.split('>')
+                .map { it.trim().trim(',', '·', '-', ' ') }
+                .firstOrNull { it.isNotEmpty() }
+            if (head != null) value = head
+        }
+        // ④ `역삼동)역삼아이파크207동` — 동 이름 뒤 `)` 는 칸으로
+        value = DONG_PAREN.replace(value, " ")
+        value = SPACES.replace(value, " ").trim()
+        return value.trim(',', '·', '-')
+    }
+
+    /** 동·읍·면·리 이름 바로 뒤에 붙은 `)` 구분 기호 — `역삼동)…` → `역삼동 …` (v1.1.42) */
+    private val DONG_PAREN = Regex("""(?<=[동읍면리])\s*[)）]\s*""")
+
+    /**
+     * 콜카드 원문에 같은 줄로 붙어 있던 `상세:` **공식 주소** — 없으면 빈 글자 (v1.1.42).
+     *
+     * 예) `… > 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차` → `경기 성남시 분당구 정자동 159-1 백궁프라자1차`.
+     * 지도는 긴 건물 이름으로 못 찾을 때 이 주소로 한 번 더 찾는다.
+     */
+    fun callDetailAddress(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return ""
+        val match = DETAIL_COLON.find(text) ?: return ""
+        return text.substring(match.range.last + 1).trim().trim(')', ' ', ',', '·', '-')
+    }
+
     /**
      * 장소에 붙은 **대괄호 부가정보** — `석촌동[노랑…` · `정자동[제휴]` · `[출발] 신천역4` (v1.0.68).
      *

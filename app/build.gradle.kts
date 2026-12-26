@@ -217,8 +217,16 @@ android {
         //    → 장부 카드 `정자동 → 이매동 → 역삼동`, 다중 경유지는 ` · ` 로 잇고 각각 줄인다(shortViaList)
         //  · `경유/` · `경유/경유/` · `경유1:` · `경유지:` 머리표를 장소에서 뗀다 (PlaceNormalizer.stripLeadNoise 음)·잡은 콜의 `경유/경유/` 중복 제거
         //  · 감사(로지·티맵·카카오T·콜마너): 경유 표시를 경유콜 배지로 인정, `경유/` 목록 셀 꼬리표 처리, 상호 속 `협동`(콜마너 `(제휴)보개농업협동조합`)을 동네로 오인하던 것 수정
-        versionCode = 82
-        versionName = "1.1.41"
+        // 대리장부 v1.1.42 — 하루 운행 리포트 `1 정자동` 이 서울 도심에 찍히고 하단 `합계` 줄이 안내 문구와 겹침 (2026-12-27 02:43 제보 `"분당정자시작이었는데"`)
+        //  · 12/26 20:04 로지D2 콜: `경유/ 정자동백궁프라자1차지하1층>이매동106-6> 상세:경기 성남시 분당구 정자동 159-1 백궁프라자1차` → `정자동 → 역삼`
+        //  · v1.1.40 이전에 `seen_calls` 에 남은 원문을 `callPlaceOf` 가 그대로 지오코딩에 넘기고, `정자동백궁프라자1차지하1층` 같은
+        //    `동+건물명` 은 `dongOf` 가 빈 글자라 주소 확인(`checkCandidate`)이 UNKNOWN 으로 미뤄져 기기 Geocoder 의 서울 도심 좌표가 채택됐다
+        //  · PlaceNormalizer.callQueryPlace/callDetailAddress: `경유/`·`>` 사슬·`상세:`·`동)` 정리 + `상세:` 주소 분리
+        //  · ReportPlaceResolver: 이름 안에 박힌 동네(`PlacePick.leadingTown`/`embeddedTown`)는 주소로 확인(CONFIRMED)될 때만 채택,
+        //    못 찾거나 다른 동네면 `상세:` 주소 → 동네 이름(`정자동`) → 장부 짧은 지명 → 내장 콜밭 순 차선책 ([resolveFallback])
+        //  · 하루 운행 리포트 화면: 안내 문구를 스크롤 안(그림 아래)으로 옮겨 잘린 `합계` 줄과 겹치지 않게
+        versionCode = 83
+        versionName = "1.1.42"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

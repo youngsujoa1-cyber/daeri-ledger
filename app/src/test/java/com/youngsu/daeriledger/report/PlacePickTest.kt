@@ -365,4 +365,23 @@ class PlacePickTest {
         assertTrue(!PlacePick.addressHasTown("경기도 수원시 권선구 구운동 14", "사동"))
         assertTrue(!PlacePick.addressHasTown("경기도 이천시 사동로 10", "사동"))
     }
+
+    @Test
+    fun `v1_1_42 - 이름 앞머리에 박힌 동네 이름을 꺼낸다`() {
+        // 동+건물명 견줌 (`정자동백궁프라자1차지하1층` → 정자동) · 동+번지 (`이매동106-6` → 이매동)
+        assertEquals("정자동", PlacePick.leadingTown("정자동백궁프라자1차지하1층"))
+        assertEquals("이매동", PlacePick.leadingTown("이매동106-6"))
+        assertEquals("역삼동", PlacePick.leadingTown("역삼동 역삼아이파크207동"))
+        assertEquals("정자동", PlacePick.leadingTown("정자동먹자골목"))
+        // 동네 이름 하나뿐이거나 동네가 아닌 이름은 빈 글자
+        assertEquals("", PlacePick.leadingTown("정자동"))
+        assertEquals("", PlacePick.leadingTown("분당정자동"))
+        assertEquals("가락동", PlacePick.leadingTown("가락동2주차장"))
+        assertEquals("", PlacePick.leadingTown("역삼아이파크207동"))
+        assertEquals("", PlacePick.leadingTown("내정로107번길"))
+        assertEquals("", PlacePick.leadingTown("설화고등학교"))
+        assertEquals("", PlacePick.leadingTown("경기 성남시 분당구 정자동 159-1"))
+        assertEquals("", PlacePick.leadingTown(""))
+        assertEquals("", PlacePick.leadingTown(null))
+    }
 }
