@@ -334,4 +334,19 @@ class ReferralCodeTest {
         assertNull(ReferralInvite.rejectReason("AB23-CD", my, false))
         assertNotNull(ReferralInvite.rejectReason("", my, false))
     }
+
+    // ------------------------------------------------------------ 홈 배너 2줄째 · 버튼 (v1.1.47)
+
+    @Test
+    fun `배너 2줄째 문구는 순위와 인정 인원을 보여 주고 없으면 순위 없음 안내다`() {
+        assertEquals("내 순위 3위 · 2명 인정", ReferralEvent.bannerRankText(3, 2))
+        assertEquals("내 순위 1위 · 10명 인정", ReferralEvent.bannerRankText(1, 10))
+        assertEquals("내 순위 · 아직 없음 (순위 확인해 보세요)", ReferralEvent.bannerRankText(null, 0))
+        assertEquals("내 순위 · 아직 없음 (순위 확인해 보세요)", ReferralEvent.bannerRankText(null, 5))
+        assertEquals("내 순위 · 아직 없음 (순위 확인해 보세요)", ReferralEvent.bannerRankText(2, 0))
+        assertEquals("내 순위 · 아직 없음 (순위 확인해 보세요)", ReferralEvent.bannerRankText(0, 1))
+        assertEquals(ReferralEvent.BANNER_RANK_NONE, ReferralEvent.bannerRankText(null, 0))
+        assertEquals("순위 보기", ReferralEvent.BANNER_SHOW_RANK)
+        assertEquals("초대하기", ReferralEvent.BANNER_INVITE)
+    }
 }

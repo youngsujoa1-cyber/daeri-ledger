@@ -252,8 +252,15 @@ android {
         //    → 2026-12 + 2027-01 을 Firestore `month` 키 "2027-01" 하나로 합산 (ReferralCode.eventPeriodKey)
         //  · ReferralActivity 맨 위·보상 안내 카드에 `이벤트 기간: ~ 2027-01-30 23:59 (밤 12시) 마감` 표시
         //  · 기존 파싱/정산/DB(v11) 로직 무수정 · 새 권한 0개
-        versionCode = 87
-        versionName = "1.1.46"
+        // 대리장부 v1.1.47 — 홈 이벤트 배너 2줄째 실시간 내 순위 + `순위 보기` 보조 버튼 (2026-12-28)
+        //  · 배너 2줄째(보조 라인): ReferralManager/ReferralCloud 5분 캐시로 실시간 내 상태
+        //    — 인정 ≥1명·순위 있음: `내 순위 3위 · 2명 인정` (앰버) / 0명·미참여·오프라인: `내 순위 · 아직 없음 (순위 확인해 보세요)`
+        //  · 버튼: `순위 보기`(보조 테두리 → ReferralActivity) + `초대하기`(앰버 채움 → 공유 시트 즉시)
+        //    본문 탭 → ReferralActivity 유지 · 마감(2027-01-30 23:59:59 KST) 뒤 배너 전체 숨김 유지 · 광고 배너 최하단 유지
+        //  · 단위 테스트 네트워크 가드(`daeri.unitTests`): Robolectric 이 실제 Firestore 에 테스트 프로필을 만들지 않게
+        //  · 기존 파싱/정산/DB(v11) 로직 무수정 · 새 권한 0개
+        versionCode = 88
+        versionName = "1.1.47"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
@@ -363,6 +370,8 @@ android {
             test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
             // 이 환경에는 Robolectric 네이티브 라이브러리(.so)가 없어 SQLite 를 JVM 구현(LEGACY)으로 돌린다
             test.systemProperty("robolectric.sqliteMode", "LEGACY")
+            // v1.1.47 — 단위 테스트 표시: ReferralManager 가 실제 Firestore 로 프로필·순위표를 부르지 않게 한다
+            test.systemProperty("daeri.unitTests", "true")
             test.maxHeapSize = "2g"
         }
     }

@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.youngsu.daeriledger.R
+import com.youngsu.daeriledger.data.ReferralAggregator
 import com.youngsu.daeriledger.data.ReferralEvent
 import com.youngsu.daeriledger.data.ReferralManager
 import com.youngsu.daeriledger.data.ReferralShare
@@ -65,12 +66,42 @@ class ReferralEventBannerTest {
         // 첫 실행 접근성 안내가 먼저 뜨지 않게 (팝업 테스트에 집중)
         AppSettings.get(context).accessibilityGuideShown = true
         ReferralEvent.clock = { during }
+        // v1.1.47 — 테스트는 실제 Firestore 대신 가짜 순위표를 쓴다 (테스트 프로필이 새로 생기지 않게)
+        ReferralManager.resetBoardFetcherForTest()
+        ReferralManager.boardFetcherForTest = { month, _ -> board(month) }
     }
 
     @After
     fun tearDown() {
         ReferralEvent.clock = { System.currentTimeMillis() }
+        ReferralManager.resetBoardFetcherForTest()
         ShadowDialog.reset()
+    }
+
+    /** 테스트용 순위표 — [rank] 가 null 이면 `내 순위 없음(인정 0명)` */
+    private fun board(
+        month: String,
+        rank: Int? = null,
+        count: Int = 0,
+        myCode: String = "4K8M9P",
+        available: Boolean = true
+    ): ReferralManager.BoardState = ReferralManager.BoardState(
+        month = month,
+        entries = emptyList(),
+        myRank = if (rank != null) ReferralAggregator.RankEntry(rank, myCode, "나", count, 0L) else null,
+        participantCount = if (rank != null) 1 else 0,
+        error = null,
+        available = available,
+        fetchedAt = if (available) System.currentTimeMillis() else 0L
+    )
+
+    private fun isDescendant(parent: View, child: View): Boolean {
+        var v = child.parent
+        while (v is View) {
+            if (v === parent) return true
+            v = v.parent
+        }
+        return false
     }
 
     private fun launch(): MainActivity {
@@ -137,7 +168,7 @@ class ReferralEventBannerTest {
         val invite = activity.findViewById<TextView>(R.id.eventBannerInvite)
         assertEquals(View.VISIBLE, invite.visibility)
         assertEquals("초대하기", invite.text.toString())
-        assertEquals("버튼은 배너 안에 있어야 해요", banner, invite.parent)
+        assertTrue("버튼은 배너 안에 있어야 해요", isDescendant(banner, invite))
         assertTrue("초대하기 버튼은 누를 수 있어야 해요", invite.isClickable)
 
         // 설정 탭으로 가면 배너와 버튼이 함께 숨고, 홈으로 돌아오면 다시 보인다
@@ -329,6 +360,133 @@ class ReferralEventBannerTest {
         ReferralEvent.clock = { Instant.parse("2027-01-31T15:00:00Z").toEpochMilli() }
         val feb = relaunch()
         assertEquals(View.GONE, feb.findViewById<View>(R.id.eventBanner).visibility)
+        assertEquals(null, ShadowDialog.getLatestDialog())
+    }
+
+    // ------------------------------------------------------------ 2줄째 실시간 내 순위 · 순위 보기 (v1.1.47)
+
+    @Test
+    fun `인정 인원과 순위가 있으면 배너 2줄째에 내 순위와 인정 인원이 보인다`() {
+        val code = ReferralManager.myCode(context)
+        ReferralManager.boardFetcherForTest = { month, _ -> board(month, rank = 3, count = 2, myCode = code) }
+        val activity = launch()
+        val rank = activity.findViewById<TextView>(R.id.eventBannerRank)
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.eventBanner).visibility)
+        assertEquals(View.VISIBLE, rank.visibility)
+        assertEquals("내 순위 3위 · 2명 인정", rank.text.toString())
+        assertEquals("순위가 있으면 앰버로 강조", activity.getColor(R.color.accent), rank.currentTextColor)
+        assertTrue(bannerTexts(activity).contains("내 순위 3위 · 2명 인정"))
+    }
+
+    @Test
+    fun `아직 참여나 인정이 0명이면 배너 2줄째에 순위 없음 안내가 보인다`() {
+        val activity = launch()
+        val rank = activity.findViewById<TextView>(R.id.eventBannerRank)
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.eventBanner).visibility)
+        assertEquals("내 순위 · 아직 없음 (순위 확인해 보세요)", rank.text.toString())
+        assertEquals(ReferralEvent.BANNER_RANK_NONE, rank.text.toString())
+        assertEquals(activity.getColor(R.color.text_secondary), rank.currentTextColor)
+    }
+
+    @Test
+    fun `오프라인이면 배너 2줄째에 순위 없음 안내가 보이고 순위 보기와 초대하기는 그대로 동작한다`() {
+        ReferralManager.boardFetcherForTest = { month, _ -> board(month, available = false) }
+        val activity = launch()
+        ShadowDialog.getLatestDialog()?.dismiss()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val rank = activity.findViewById<TextView>(R.id.eventBannerRank)
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.eventBanner).visibility)
+        assertEquals(ReferralEvent.BANNER_RANK_NONE, rank.text.toString())
+
+        // 순위 보기 → 이달의 추천왕 화면
+        activity.findViewById<View>(R.id.eventBannerShowRank).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        val next = shadowOf(activity).nextStartedActivity
+        assertNotNull(next)
+        assertEquals(ReferralActivity::class.java.name, next.component?.className)
+
+        // 초대하기 → 공유 시트
+        activity.findViewById<View>(R.id.eventBannerInvite).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        val chooser = shadowOf(activity).nextStartedActivity
+        assertNotNull(chooser)
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+    }
+
+    @Test
+    fun `순위 보기와 초대하기 버튼이 배너 2줄째에 나란히 있고 순위 보기는 이달의 추천왕 화면을 연다`() {
+        val activity = launch()
+        ShadowDialog.getLatestDialog()?.dismiss()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val banner = activity.findViewById<View>(R.id.eventBanner)
+        val show = activity.findViewById<TextView>(R.id.eventBannerShowRank)
+        val invite = activity.findViewById<TextView>(R.id.eventBannerInvite)
+        assertEquals(ReferralEvent.BANNER_SHOW_RANK, show.text.toString())
+        assertEquals("순위 보기", show.text.toString())
+        assertEquals(ReferralEvent.BANNER_INVITE, invite.text.toString())
+        assertEquals("초대하기", invite.text.toString())
+        assertEquals(View.VISIBLE, show.visibility)
+        assertEquals(View.VISIBLE, invite.visibility)
+        // 두 버튼은 같은 줄(2줄째)에 나란히, 배너 안에 있다
+        assertEquals(show.parent, invite.parent)
+        assertTrue("보조 버튼은 배너 안에 있어야 해요", isDescendant(banner, show))
+        assertTrue(show.isClickable)
+        // 2줄째 순위 글자가 같은 줄 왼쪽에 있다
+        assertEquals(show.parent, activity.findViewById<View>(R.id.eventBannerRank).parent)
+
+        show.performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        val next = shadowOf(activity).nextStartedActivity
+        assertNotNull(next)
+        assertEquals(ReferralActivity::class.java.name, next.component?.className)
+    }
+
+    @Test
+    fun `2줄째 순위는 5분 캐시를 써서 홈 탭을 다시 열어도 5분 안에는 다시 부르지 않는다`() {
+        var calls = 0
+        ReferralManager.boardFetcherForTest = { month, _ ->
+            calls++
+            board(month, rank = 2, count = 1, myCode = ReferralManager.myCode(context))
+        }
+        val activity = launch()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("처음 한 번만 부른다", 1, calls)
+        val rank = activity.findViewById<TextView>(R.id.eventBannerRank)
+        assertEquals("내 순위 2위 · 1명 인정", rank.text.toString())
+
+        // 다른 탭에 갔다가 홈으로 돌아와도 5분 캐시가 살아 있으면 서버를 다시 부르지 않는다
+        activity.binding.bottomNav.selectedItemId = R.id.nav_settings
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.eventBanner).visibility)
+        assertEquals(1, calls)
+        activity.binding.bottomNav.selectedItemId = R.id.nav_today
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.eventBanner).visibility)
+        assertEquals("5분 캐시로 다시 그린다", 1, calls)
+        assertEquals("내 순위 2위 · 1명 인정", rank.text.toString())
+
+        // 캐시를 비우면(5분 지난 것처럼) 다시 부른다
+        ReferralManager.invalidate()
+        activity.binding.bottomNav.selectedItemId = R.id.nav_settings
+        shadowOf(Looper.getMainLooper()).idle()
+        activity.binding.bottomNav.selectedItemId = R.id.nav_today
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun `마감 뒤에는 배너와 버튼이 숨고 순위도 부르지 않는다`() {
+        var calls = 0
+        ReferralManager.boardFetcherForTest = { month, _ ->
+            calls++
+            board(month, rank = 1, count = 3)
+        }
+        ReferralEvent.clock = { ended }
+        val activity = launch()
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.eventBanner).visibility)
+        assertEquals("마감 뒤에는 순위표를 부르지 않는다", 0, calls)
         assertEquals(null, ShadowDialog.getLatestDialog())
     }
 }

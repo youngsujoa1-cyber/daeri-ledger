@@ -136,6 +136,26 @@ object ReferralEvent {
     const val POPUP_VIEW = "추천왕 보기"
     const val POPUP_HIDE_FOREVER = "다시 보지 않기"
 
+    // ---------------------------------------------------------------- 홈 배너 2줄째 · 버튼 (v1.1.47)
+
+    /** 홈 이벤트 배너 `순위 보기` 보조 버튼 */
+    const val BANNER_SHOW_RANK = "순위 보기"
+
+    /** 홈 이벤트 배너 `초대하기` 앰버 채움 버튼 */
+    const val BANNER_INVITE = "초대하기"
+
+    /** 아직 참여·인정 0명이거나 오프라인일 때 2줄째 문구 */
+    const val BANNER_RANK_NONE = "내 순위 · 아직 없음 (순위 확인해 보세요)"
+
+    /**
+     * 홈 이벤트 배너 2줄째 — 실시간 내 순위 문구 (v1.1.47).
+     *  - 인정 인원 ≥ 1명이고 순위가 있으면 `내 순위 3위 · 2명 인정`
+     *  - 아직 참여·인정 0명이거나 순위가 없으면 [BANNER_RANK_NONE]
+     */
+    fun bannerRankText(rank: Int?, qualifiedCount: Int): String =
+        if (rank != null && rank >= 1 && qualifiedCount >= 1) "내 순위 ${rank}위 · ${qualifiedCount}명 인정"
+        else BANNER_RANK_NONE
+
     /**
      * 현재 시각 공급자 — 운영에서는 기기 시계, 테스트에서만 고정 시각을 넣는다.
      * (마감 경계는 실제 날짜에 따라 달라지므로 테스트가 벽시계에 기대지 않게 한다)

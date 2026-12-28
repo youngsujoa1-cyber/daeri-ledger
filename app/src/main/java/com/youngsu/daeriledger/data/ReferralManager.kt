@@ -36,6 +36,25 @@ object ReferralManager {
     /** 테스트에서 프로필 업로드 시도 횟수를 볼 수 있게 남기는 카운터 — 운영 동작에는 쓰이지 않는다 (v1.1.46) */
     internal val profileEnsureAttempts = AtomicInteger(0)
 
+    /**
+     * 단위 테스트 JVM 인가 (v1.1.47) — `app/build.gradle.kts` 의 테스트 설정이 `daeri.unitTests=true` 를 넣는다.
+     * Robolectric 테스트가 실제 Firestore 로 요청을 보내 테스트용 프로필(`PGJDCS`)을 새로 만들거나
+     * 순위표를 읽지 않도록 서버 호출만 건너뛴다. 운영 APK 에서는 항상 false.
+     */
+    private val unitTestNoNetwork: Boolean
+        get() = System.getProperty("daeri.unitTests") == "true"
+
+    /**
+     * 테스트 전용 (v1.1.47) — null 이 아니면 실제 Firestore 대신 이 함수가 순위표를 만든다.
+     * 순위 있음(`내 순위 3위 · 2명 인정`)·0명·오프라인(available=false)을 서버 없이 검증하는 데만 쓴다.
+     */
+    internal var boardFetcherForTest: ((month: String, myCode: String) -> BoardState)? = null
+
+    /** 테스트 전용 — 가짜 순위표 공급자를 되돌린다 */
+    internal fun resetBoardFetcherForTest() {
+        boardFetcherForTest = null
+    }
+
     @Volatile private var cache: BoardState? = null
     @Volatile private var cacheAt = 0L
 
@@ -118,6 +137,27 @@ object ReferralManager {
                 return
             }
         }
+        // v1.1.47 — 테스트 전용: 실제 Firestore 대신 boardFetcherForTest 가 만든 순위표(없으면 빈 표)를 돌려준다.
+        //  Robolectric 테스트가 실제 서버를 읽거나 테스트 프로필을 만들지 않게 한다 (운영에서는 fetcher=null, unitTest=false)
+        val fetcher = boardFetcherForTest
+        if (fetcher != null || unitTestNoNetwork) {
+            val state = runCatching { fetcher?.invoke(month, myCode(app)) }.getOrNull()
+                ?: BoardState(
+                    month = month,
+                    entries = emptyList(),
+                    myRank = null,
+                    participantCount = 0,
+                    error = null,
+                    available = true,
+                    fetchedAt = System.currentTimeMillis()
+                )
+            if (state.available && state.error == null) {
+                cache = state
+                cacheAt = System.currentTimeMillis()
+            }
+            main.post { onDone(state) }
+            return
+        }
         Thread {
             val state = try {
                 val cloud = ReferralCloud()
@@ -173,7 +213,8 @@ object ReferralManager {
     ) {
         val app = context.applicationContext
         profileEnsureAttempts.incrementAndGet()
-        if (!ReferralCloud.isAvailable) {
+        // v1.1.47 — 단위 테스트에서는 실제 Firestore 에 프로필을 만들지 않는다
+        if (unitTestNoNetwork || !ReferralCloud.isAvailable) {
             onDone?.let { cb -> main.post { cb(false, "") } }
             return
         }

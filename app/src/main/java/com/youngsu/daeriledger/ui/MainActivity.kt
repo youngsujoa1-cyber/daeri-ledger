@@ -135,6 +135,10 @@ class MainActivity : AppCompatActivity() {
         binding.eventBannerArea.setOnClickListener {
             startActivity(ReferralActivity.intent(this))
         }
+        // v1.1.47 — `순위 보기` 보조 버튼(테두리) → 이달의 추천왕 화면(실시간 순위표)
+        binding.eventBannerShowRank.setOnClickListener {
+            startActivity(ReferralActivity.intent(this))
+        }
         binding.eventBannerInvite.setOnClickListener {
             // 서버 프로필이 없어도 기기 해시에서 만든 결정적 6자리 코드로 바로 공유된다
             val code = ReferralManager.myCode(this)
@@ -175,10 +179,36 @@ class MainActivity : AppCompatActivity() {
     /**
      * v1.1.46 — 홈(오늘) 탭 맨 위 오픈 기념 1차 이벤트 배너.
      * 홈 탭일 때만 보이고, 마감(`2027-01-30 23:59:59 KST`) 뒤에는 자동으로 숨긴다.
+     * v1.1.47 — 홈 탭에서 보일 때 2줄째 실시간 내 순위([refreshEventBannerRank])도 함께 맞춘다.
      */
     private fun refreshEventBanner() {
         val show = currentTab == R.id.nav_today && ReferralEvent.bannerVisible(ReferralEvent.now())
         binding.eventBanner.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) refreshEventBannerRank()
+    }
+
+    /**
+     * v1.1.47 — 이벤트 배너 2줄째 **실시간 내 순위**.
+     *  - [ReferralManager.cachedBoard] 5분 캐시가 있으면 먼저 보여 주고, [ReferralManager.refreshBoard] 로 맞춘다
+     *    (5분 안에 받은 같은 달 캐시면 서버를 다시 부르지 않는다)
+     *  - 인정 인원 ≥ 1명·순위 있음 → `내 순위 3위 · 2명 인정` (앰버)
+     *  - 아직 0명·미참여·오프라인 → `내 순위 · 아직 없음 (순위 확인해 보세요)` (보조 색)
+     */
+    private fun refreshEventBannerRank() {
+        ReferralManager.cachedBoard(this)?.let { applyBannerRank(it) }
+        ReferralManager.refreshBoard(this) { state ->
+            if (isFinishing || isDestroyed) return@refreshBoard
+            applyBannerRank(state)
+        }
+    }
+
+    private fun applyBannerRank(state: ReferralManager.BoardState) {
+        val rank = state.myRank?.rank
+        val count = state.myRank?.qualifiedCount ?: 0
+        val ranked = state.available && rank != null && rank >= 1 && count >= 1
+        binding.eventBannerRank.text =
+            if (state.available) ReferralEvent.bannerRankText(rank, count) else ReferralEvent.BANNER_RANK_NONE
+        binding.eventBannerRank.setTextColor(getColor(if (ranked) R.color.accent else R.color.text_secondary))
     }
 
     /**
