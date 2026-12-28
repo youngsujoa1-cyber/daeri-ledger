@@ -3318,4 +3318,152 @@ class CallIntakeTest {
         assertEquals(1_500, ride.insuranceAmount)
         assertEquals(22_500, ride.net)
     }
+
+    // ============================================================ v1.1.49 — 로지 0원 완료된 오더창 3번째 건 완전 차단
+    // 실기기 제보(2026-12-28 22:43):
+    //   22:03  로지   정자동 → 운중동             50,000원 (실수익 38,350원)
+    //   22:36  카카오T 삼평동 → 경기 용인시 기흥구… 50,000원
+    //   22:43  로지   정자동 → 운중동 (완료된 오더창) 0원  ← 요금 수정 중이라 `0원` 으로 보임
+    // 중간의 카카오T 때문에 v1.1.48 0원 차단이 풀려 `22:43 0원` 이 `오늘 운행` 세 번째 건이 됐다.
+
+    /** 로지 `상세완료정보`(완료된 오더창) — v1.1.49 실기기 22:43 화면과 같은 칸 구성 */
+    private fun logiBundangComplete(
+        launchNo: String? = null,
+        orderNo: String? = null,
+        fare: String = "0원",
+        destination: String = "분당운중동.산운1단지아파트"
+    ): List<String> = logiBundangDetail(
+        launchNo = launchNo, orderNo = orderNo, fare = fare, destination = destination
+    ).map { if (it == "상세배차정보") "상세완료정보" else it }
+
+    /** 22:03 로지 콜카드 — 고유 번호 없이 구간·요금만 보인 배차 카드 (`분당정자 → 분당운중동.산운1단...`) */
+    private fun logiCardOf2203(fare: String = "50,000원"): List<String> =
+        listOf("로지D1", "분당정자 → 분당운중동.산운1단...", "예상요금 $fare", "배차완료")
+
+    /** 22:36 카카오T 콜 — 삼평동 → 경기 용인시 기흥구 보정동 50,000원 현금 */
+    private fun kakaoCardOf2236(): List<String> = listOf(
+        "카카오T 대리", "출발", "삼평동", "도착", "경기 용인시 기흥구 보정동", "현금 50,000원", "배차완료"
+    )
+
+    @Test
+    fun `v1_1_49 - 22시03분 로지 50,000 뒤 22시36분 카카오T 를 거쳐 22시43분 완료된 오더창 0원이 와도 새 줄도 0원 운행도 생기지 않는다`() {
+        settings.autoEntryEnabled = true
+        val t2203 = 1_767_400_000_000L
+        val t2236 = t2203 + 33 * 60_000L
+        val t2243 = t2203 + 40 * 60_000L
+
+        // 22:03 — 로지 정자동 → 운중동 50,000원
+        val first = intake.handleScreen(roji, logiCardOf2203(), now = t2203)!!
+        assertTrue(first.storedNew)
+        assertEquals(CallStatus.ASSIGNED, first.call.status)
+        assertEquals(50_000, first.call.amount)
+        val rojiRideId = first.ride!!.id
+        assertEquals(50_000, repo.rideById(rojiRideId)!!.gross)
+
+        // 22:36 — 그 사이 카카오T 삼평동 → 기흥구 50,000원을 실제로 잡았다
+        val second = intake.handleScreen(kakao, kakaoCardOf2236(), now = t2236)!!
+        assertTrue(second.storedNew)
+        assertEquals(2, store.count())
+        assertEquals("장부에 22:03 로지 · 22:36 카카오T 두 건", 2, repo.counts().first)
+
+        // 22:43 — 로지 완료된 오더창. 요금을 고치는 동안 `0원` 으로 보이고 번호가 없다
+        val zero = intake.handleScreen(roji, logiBundangComplete(), now = t2243)!!
+        assertFalse("중간에 다른 콜이 끼어도 0원 완료 오더창이 새 줄로 들어가면 안 돼요", zero.storedNew)
+        assertEquals("22:03 로지 줄에 이어져야 해요", first.call.id, zero.call.id)
+        assertNull("0원 운행이 새로 만들어지면 안 돼요", zero.ride)
+        assertEquals("줄은 22:03 로지 · 22:36 카카오T 두 개", 2, store.count())
+        assertEquals("잡은 콜도 두 개", 2, store.search("", 0L, SeenCallStore.Kind.DRIVEN).size)
+        assertEquals("장부 두 건 — 0원 운행이 없어요", 2, repo.counts().first)
+        assertEquals("기존 50,000원을 지킨다", 50_000, store.byId(first.call.id)!!.amount)
+        assertEquals(50_000, zero.call.amount)
+        assertEquals(CallStatus.COMPLETED, store.byId(first.call.id)!!.status)
+        val rojiRide = repo.rideById(rojiRideId)!!
+        assertEquals("장부 금액을 0원으로 지우면 안 돼요", 50_000, rojiRide.gross)
+        assertEquals("0원 기록이 따로 생겼어요", 50_000, repo.rideById(second.ride!!.id)!!.gross)
+    }
+
+    @Test
+    fun `v1_1_49 - 22시43분 완료 오더창에만 오더번호가 있어도 22시03분 로지 줄에 합쳐져 이후 요금 정정이 기존 기록에 반영된다`() {
+        settings.autoEntryEnabled = true
+        val t2203 = 1_767_410_000_000L
+        val t2236 = t2203 + 33 * 60_000L
+        val t2243 = t2203 + 40 * 60_000L
+
+        val first = intake.handleScreen(roji, logiCardOf2203(), now = t2203)!!
+        assertEquals("22:03 카드에는 아직 번호가 없다", "", store.byId(first.call.id)!!.externalKey)
+        val rojiRideId = first.ride!!.id
+        intake.handleScreen(kakao, kakaoCardOf2236(), now = t2236)!!
+        assertEquals(2, repo.counts().first)
+
+        // 22:43 — 완료된 오더창에는 발주사 이용개시번호·오더번호가 보이고 요금은 `0원`
+        val zero = intake.handleScreen(
+            roji,
+            logiBundangComplete(launchNo = "92201500999", orderNo = "1355900999", fare = "0원"),
+            now = t2243
+        )!!
+        assertFalse(zero.storedNew)
+        assertEquals(first.call.id, zero.call.id)
+        assertNull(zero.ride)
+        assertEquals("줄은 두 개 그대로", 2, store.count())
+        assertEquals("장부도 두 건 그대로 — 0원 운행 없음", 2, repo.counts().first)
+        assertEquals("22:03 줄에 50,000원 그대로", 50_000, store.byId(first.call.id)!!.amount)
+        assertEquals(
+            "22:43 화면에서 처음 읽은 오더번호를 22:03 줄에 보탠다",
+            "logi:launch:92201500999|logi:order:1355900999",
+            store.byId(first.call.id)!!.externalKey
+        )
+
+        // 나중에 같은 오더의 요금이 55,000원으로 정정돼 다시 보이면 고유 번호로 찾아 기존 22:03 기록만 고친다
+        val corrected = intake.handleScreen(
+            roji,
+            logiBundangComplete(launchNo = "92201500999", orderNo = "1355900999", fare = "55000원"),
+            now = t2203 + 62 * 60_000L
+        )!!
+        assertFalse(corrected.storedNew)
+        assertEquals(first.call.id, corrected.call.id)
+        assertNull(corrected.ride)
+        assertEquals(2, store.count())
+        assertEquals("장부에 새 운행이 생기면 안 돼요", 2, repo.counts().first)
+        val updated = repo.rideById(rojiRideId)!!
+        assertEquals("기존 22:03 로지 기록의 금액만 55,000원으로 고친다", 55_000, updated.gross)
+        assertEquals("수수료 20% = 11,000원", 11_000, updated.feeAmount)
+        assertEquals("운행 시각은 22:03 그대로", t2203, updated.timeMillis)
+    }
+
+    @Test
+    fun `v1_1_49 - 처음부터 0원으로 보인 로지 완료된 오더창은 자동으로 0원 운행을 만들지 않고 실제 요금이 오면 그때 넣는다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_420_000_000L
+        // 22:43 화면 한 장만 들어왔다 — 같은 구간의 앞선 콜이 없고, 완료된 오더창은 `0원`
+        val zero = intake.handleScreen(roji, logiBundangComplete(), now = t0)!!
+        assertTrue("잡은 콜로는 남아야 해요", zero.storedNew)
+        assertEquals(CallStatus.COMPLETED, zero.call.status)
+        assertEquals(0, zero.call.amount)
+        assertNull("0원 완료 화면이 장부에 0원 운행을 만들면 안 돼요", zero.ride)
+        assertEquals("0원 운행이 생겼어요", 0, repo.counts().first)
+        assertEquals("잡은 콜 (대기) 로 남는다", 1, store.pendingCount())
+        assertEquals(1, store.count())
+
+        // 같은 오더에 실제 요금 35,000원이 붙어 다시 읽혔다 — 이제 장부에 들어간다
+        val paid = intake.handleScreen(
+            roji,
+            logiBundangComplete(launchNo = "92201500999", orderNo = "1355900999", fare = "35000원"),
+            now = t0 + 10 * 60_000L
+        )
+        // 앞선 0원 화면에는 번호가 없었으므로 같은 구간·요금만 바뀐 규칙(findFareChangedTwin)으로 이어진다
+        assertNotNull("실제 요금이 붙은 완료 화면을 놓쳤어요", paid)
+        assertFalse(paid!!.storedNew)
+        assertEquals(zero.call.id, paid.call.id)
+        assertEquals(35_000, paid.call.amount)
+        val ride = paid.ride
+        assertNotNull("실제 요금이 오면 그때 자동 등록해야 해요", ride)
+        assertEquals("운행 기록은 하나", 1, repo.counts().first)
+        val saved = repo.rideById(ride!!.id)!!
+        assertEquals(35_000, saved.gross)
+        assertEquals(7_000, saved.feeAmount)
+        assertEquals(1_500, saved.insuranceAmount)
+        assertEquals(26_500, saved.net)
+        assertEquals(1, store.count())
+        assertTrue(store.byId(zero.call.id)!!.autoEntered)
+    }
 }

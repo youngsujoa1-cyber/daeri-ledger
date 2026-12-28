@@ -266,8 +266,14 @@ android {
         //    (`findZeroFareDrivenTwin` · 24시간 · 다른 콜을 잡았으면 차단 해제)
         //  · CallIntake: 같은 고유 번호(발주사 이용개시번호·오더번호·운행번호)면 요금 변경을 기존 줄에 반영하고,
         //    이미 장부에 들어간 기록의 총매출·수수료·팁·보험료를 새 금액으로 다시 계산한다(`repairEnteredAmount`)
-        versionCode = 89
-        versionName = "1.1.48"
+        // 대리장부 v1.1.49 — 로지 0원 완료된 오더창 3번째 건(중복) 완전 차단 (2026-12-28)
+        //  · SeenCallStore.findZeroFareDrivenTwin: 0원 잡은 콜 화면은 그 사이 다른 콜(카카오T 등)을 잡았어도
+        //    24시간 안의 같은 프로그램·같은 구간 잡은 콜(가장 최근)로 묶는다 — 실기기 22:03 로지 50,000 → 22:36 카카오T → 22:43 로지 0원
+        //  · CallIntake: `0원` 운행 완료(COMPLETED) 화면은 자동으로 장부에 새 운행을 만들지 않는다(잡은 콜 대기로만 두고 실제 요금이 오면 등록)
+        //    — 법인 후불 `0원` 배차(ASSIGNED) 콜의 기존 자동 등록 규칙(v1.1.1)은 그대로
+        //  · 두 겹 모두 기존 파싱/정산/DB(v11) 로직과 새 권한 0개
+        versionCode = 90
+        versionName = "1.1.49"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

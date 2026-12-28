@@ -743,8 +743,17 @@ class SeenCallStore(context: Context) {
      *
      * 그래서 들어온 화면이 **잡은 콜인데 금액이 `0원` 이하**면 금액을 견주지 않고, 같은 프로그램·
      * 같은 구간([PlaceNormalizer.samePlace], v1.1.48 지역 약칭 포함)의 잡은 콜을 돌려준다.
-     * 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 차단을 풀어 새 콜로 받는다([hasNewerDifferentDrivenCall]).
      * [CallIntake] 는 돌려받은 줄의 기존 요금을 그대로 두므로, 잠깐 `0원` 인 화면이 요금을 지우지도 않는다.
+     *
+     * **v1.1.49 — 그 사이 다른 콜을 잡았더라도 차단을 풀지 않는다.** 실기기 제보(2026-12-28 22:43):
+     * `22:03` 로지 `정자동 → 운중동` `50,000원` → `22:36` 카카오T `삼평동 → 기흥구` `50,000원` →
+     * `22:43` 로지 **완료된 오더창** `정자동 → 운중동` `0원`(요금 수정 중) 순으로 들어왔다. v1.1.48 은
+     * `22:03` 과 `22:43` 사이에 다른 콜(`22:36` 카카오T)이 끼었다고 `hasNewerDifferentDrivenCall` 로 차단을
+     * 풀어, `22:43 0원` 을 새 운행으로 받아 `오늘 운행` 에 세 번째 `0원` 건을 만들었다.
+     * 이미 끝난 오더창을 다시 연 `0원` 화면은 **절대 새로 잡은 `0원` 운행이 아니다** — 다른 콜이 몇 건
+     * 끼어 있어도 24시간 안의 같은 프로그램·같은 구간 잡은 콜 중 가장 최근 줄을 돌려준다.
+     * (v1.0.51 때 다른 콜을 잡으면 차단을 풀던 [findFareChangedTwin]·[findSameDestinationTwin] 규칙은 그대로다 —
+     *  요금이 찍힌 화면끼리만 이 차단을 푼다.)
      */
     private fun findZeroFareDrivenTwin(
         programId: String,
@@ -764,7 +773,6 @@ class SeenCallStore(context: Context) {
                 if (!call.status.isDriven) continue
                 if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
                 if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
-                if (hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)) continue
                 return call
             }
         }

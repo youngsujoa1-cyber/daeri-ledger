@@ -1507,22 +1507,86 @@ class SeenCallStoreTest {
         )
     }
 
+    // ============================================================ v1.1.49 — 0원 완료된 오더창은 중간에 다른 콜이 끼어도 차단
+    // 실기기 제보(2026-12-28 22:43): 22:03 로지 `정자동 → 운중동` 50,000원 → 22:36 카카오T `삼평동 → 기흥구` 50,000원
+    // → 22:43 로지 **완료된 오더창** `정자동 → 운중동` `0원`(요금 수정 중)이 `오늘 운행` 세 번째 0원 건으로 들어갔다.
+
     @Test
-    fun `v1_1_48 - 0원 화면이라도 그 사이 다른 콜을 새로 잡았으면 차단을 풀어 새 콜로 받는다`() {
+    fun `v1_1_49 - 0원 화면은 그 사이 다른 콜을 새로 잡았어도 24시간 안의 같은 구간 잡은 콜을 돌려준다`() {
+        val t = 1_767_300_000_000L
+        val rojiId = store.insert(
+            call(
+                t, from = "분당정자동.SKU타워", to = "분당운중동.산운1단지아파트", amount = 50_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
+        // 22:36 — 다른 프로그램(카카오T)에서 다른 구간의 콜을 실제로 잡았다
+        store.insert(
+            call(
+                t + 33 * 60_000L, from = "삼평동", to = "경기 용인시 기흥구 보정동", amount = 50_000,
+                status = CallStatus.ASSIGNED, program = "kakao"
+            )
+        )
+        // 22:43 — 로지 완료된 오더창. 요금을 고치는 동안 `0원` 으로 보이고 번호가 없다
+        val zero = store.findRecentDuplicate(
+            "roji", "분당정자", "분당운중동.산운1단...", 0, t + 40 * 60_000L,
+            newStatus = CallStatus.COMPLETED
+        )
+        assertNotNull("중간에 다른 콜이 끼어도 0원 화면은 같은 구간 잡은 콜로 막아야 해요", zero)
+        assertEquals(rojiId, zero!!.id)
+        assertEquals("돌려받은 줄의 기존 50,000원을 지킨다", 50_000, zero.amount)
+
+        // 같은 프로그램이라도 구간이 다르면 새 콜이다
+        assertNull(
+            store.findRecentDuplicate(
+                "roji", "분당정자", "수내동", 0, t + 40 * 60_000L,
+                newStatus = CallStatus.COMPLETED
+            )
+        )
+        // 다른 프로그램이면 이 규칙으로 묶지 않는다
+        assertNull(
+            store.findRecentDuplicate(
+                "kakao", "분당정자", "분당운중동.산운1단...", 0, t + 40 * 60_000L,
+                newStatus = CallStatus.COMPLETED
+            )
+        )
+        // 24시간이 지난 옛 콜은 막지 않는다
+        assertNull(
+            store.findRecentDuplicate(
+                "roji", "분당정자", "분당운중동.산운1단...", 0, t + 25 * 60 * 60_000L,
+                newStatus = CallStatus.COMPLETED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_1_49 - 같은 프로그램에서 같은 구간 잡은 콜이 둘이면 0원 화면은 가장 최근 줄로 간다`() {
         val t = 1_767_300_000_000L
         store.insert(
-            call(t, from = "분당정자동.SKU타워", to = "분당운중동.산운1단지아파트", amount = 30_000,
-                status = CallStatus.ASSIGNED, program = "roji")
+            call(
+                t, from = "분당정자동.SKU타워", to = "분당운중동.산운1단지아파트", amount = 30_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
         )
-        // 30분 뒤 다른 구간의 콜을 실제로 잡았다
+        // 3시간 뒤 같은 구간을 다시 탔다 — 다른 콜을 거쳐 새 줄이 됐고, 이번엔 50,000원
+        val newerId = store.insert(
+            call(
+                t + 3 * 60 * 60_000L, from = "정자동", to = "운중동", amount = 50_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
         store.insert(
-            call(t + 30 * 60_000L, from = "수내동", to = "역삼동", amount = 38_000,
-                status = CallStatus.ASSIGNED, program = "roji")
+            call(
+                t + 3 * 60 * 60_000L + 10 * 60_000L, from = "삼평동", to = "기흥구 보정동", amount = 50_000,
+                status = CallStatus.ASSIGNED, program = "kakao"
+            )
         )
         val zero = store.findRecentDuplicate(
-            "roji", "분당정자", "분당운중동.산운1단...", 0, t + 124 * 60_000L,
-            newStatus = CallStatus.ASSIGNED
+            "roji", "분당정자", "분당운중동.산운1단...", 0, t + 3 * 60 * 60_000L + 20 * 60_000L,
+            newStatus = CallStatus.COMPLETED
         )
-        assertNull("다른 콜을 잡은 뒤에는 차단이 풀려야 해요", zero)
+        assertNotNull(zero)
+        assertEquals("가장 최근 같은 구간 줄(50,000원)에 이어야 해요", newerId, zero!!.id)
+        assertEquals(50_000, zero.amount)
     }
 }

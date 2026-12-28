@@ -382,16 +382,24 @@ class CallIntake(
         //  · 선택(운행 완료 시 자동 등록): 설정에서 켠 경우에만 바로 넣고 알림을 띄운다
         var ride: Ride? = null
         var pendingNow = false
-        // v1.1.1 — 법인 후불 `0원` 콜도 잡은 콜이면 장부에 넣는다 (금액 0 허용)
+        // v1.1.1 — 법인 후불 `0원` 콜도 **배차(ASSIGNED)** 로 잡은 콜이면 장부에 넣는다 (금액 0 허용).
+        //  사용자(2026-12-12): `"법인콜들은 0원으로뜨는게 있는데"` · `"0원도잡혀야해"`
+        // v1.1.49 — 그러나 **`0원` 운행 완료(COMPLETED) 화면**은 장부에 자동으로 새 기록을 만들지 않는다.
+        //  실기기 제보(2026-12-28 22:43): 탄 지 40분 뒤 로지의 `완료된 오더창`을 열었더니 요금 칸이
+        //  `0원`(요금 수정 중)으로 보이며 같은 콜이 `오늘 운행` 에 `0원` 세 번째 건으로 들어갔다.
+        //  이미 배차 때 0원으로 들어간 법인 후불 콜은 중복으로 걸려 새 기록을 만들지 않고,
+        //  완료 화면에서 처음 보인 `0원` 콜은 `잡은 콜 (대기)` 로만 남겨 두었다가 실제 요금이 오면 그때 자동 등록한다.
+        //  (사용자가 `장부 등록` 을 직접 누르는 [addToRide] 길은 0원도 그대로 허용한다)
+        val zeroCompletedHold = call.amount <= 0 && call.status == CallStatus.COMPLETED
         if (call.status.isDriven && call.amount >= 0 && !call.autoEntered && !call.dismissed) {
             pendingNow = statusChanged
-            if (settings.autoEntryEnabled) {
+            if (settings.autoEntryEnabled && !zeroCompletedHold) {
                 ride = enterRide(call)
                 if (ride != null) {
                     call = call.copy(autoEntered = true, rideId = ride.id)
                     CallNotifier.notifyAutoEntry(appContext, call, ride)
                 }
-            } else if (statusChanged) {
+            } else if (!settings.autoEntryEnabled && statusChanged) {
                 // 알림의 [장부 등록] / [취소됨·무시] 두 단추로 그 자리에서 정할 수 있게
                 CallNotifier.notifyPending(appContext, call)
             }
