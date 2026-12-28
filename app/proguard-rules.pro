@@ -66,3 +66,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
 -dontwarn org.bouncycastle.**
+
+# 이달의 추천왕 (v1.1.45) — Play 설치 리퍼러 AIDL
+#  외부 SDK 없이 직접 선언한 IInstallReferrerService.Stub(DESCRIPTOR 문자열·트랜잭션 코드)이
+#  R8 난독화·축소에 망가지지 않게 인터페이스 전체를 그대로 둔다.
+-keep class com.android.vending.installreferrer.api.** { *; }

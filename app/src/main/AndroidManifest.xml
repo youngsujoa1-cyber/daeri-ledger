@@ -6,6 +6,13 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- 공용 콜밭 제보·조회 (Firebase Firestore REST) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+      v1.1.45 — 이달의 추천왕: Play 설치 리퍼러(초대 링크 referrer)를 읽기 위해 Play 스토어의 설치 리퍼러
+      서비스에 붙는 데 필요한 권한. Play Install Referrer 라이브러리가 매니페스트에 자동으로 넣는 것과 같은
+      Play 내부 일반(normal) 권한이라 사용자 팝업·런타임 요청이 없고, 이것 없이는 bindService 가 SecurityException 으로 막힌다.
+      새 위치·연락처 같은 일반 권한은 하나도 늘리지 않는다.
+    -->
+    <uses-permission android:name="com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE" />
 
     <!-- 떴던 콜 알림 · 미니 플로팅 아이콘 (Pro) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -81,6 +88,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="market" />
         </intent>
+        <!-- v1.1.45 이달의 추천왕: Play 설치 리퍼러 서비스(com.android.vending)에 붙을 수 있게 -->
+        <intent>
+            <action android:name="com.google.android.finsky.BIND_GET_INSTALL_REFERRER_SERVICE" />
+        </intent>
     </queries>
 
     <application
@@ -129,6 +140,13 @@
         <!-- 투폰·쓰리폰 묶기 — 구글 로그인 + 6자리 코드로 폰 최대 3대가 한 일지 (v1.1.26) -->
         <activity
             android:name=".ui.settings.LedgerLinkActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 이달의 추천왕 — 무로그인 초대 코드 + 실시간 순위표 (v1.1.45) -->
+        <activity
+            android:name=".ui.referral.ReferralActivity"
             android:exported="false"
             android:parentActivityName=".ui.MainActivity"
             android:windowSoftInputMode="adjustResize" />

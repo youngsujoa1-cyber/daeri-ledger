@@ -234,8 +234,17 @@ android {
         //  · DB v11: seen_calls.external_key ADD COLUMN DEFAULT '' + 기존 raw_snippet 번호 백필 (기존 행은 그대로)
         //  · SeenCallStore.findRecentDuplicate 가 같은 프로그램의 고유 번호 토큰이 겹치면 시간 창 없이 같은 콜로 차단, 기존 24h·2h 규칙은 그대로
         //  · 카카오T 공지사항 전용 창은 콜로 읽지 않고 `최근 읽은 콜 화면` 진단 스냅샷도 덮지 않는다
-        versionCode = 85
-        versionName = "1.1.44"
+        // 대리장부 v1.1.45 — 이달의 추천왕 (무로그인 초대 코드 + 실시간 추천왕 순위표) (2026-12-28)
+        //  · 기기 해시에서 결정적으로 만드는 6자리 초대 코드(0·O·1·I 제외) · 닉네임(최대 12자) · 공유하기
+        //  · 공유 링크: Play 스토어 주소에 referrer=ref%3D<코드> — 설치 뒤 첫 실행에서 Play 설치 리퍼러(AIDL 직접 binder)로
+        //    코드를 자동 적용(pending) · 수동 입력 칸도 그대로
+        //  · 친구 코드는 기기당 평생 1회 · 본인 코드 차단 · 내 운행 기록이 3건 이상이면 Firestore `referral_events` 에 인정 1회 전송
+        //  · 순위표(월간 KST): 인정 인원 내림차순 → 동점이면 먼저 달성한 순(문서 createTime) · TOP 10 · 5분 캐시
+        //  · 보상 안내(최대 월 49,000원): 1등 2만 원권(10명) · 2등 1만 원권(5명) · 3등 5천 원권(3명) · 4~10등 커피(1명)
+        //  · 새 외부 SDK 없음 — 기존처럼 Firestore REST(HttpURLConnection). 규칙: docs/referral-firestore-rules.md
+        //  · 기존 파싱/정산/투폰 묶기/DB 로직은 한 줄도 바꾸지 않는다
+        versionCode = 86
+        versionName = "1.1.45"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
@@ -313,6 +322,9 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+        // v1.1.45 이달의 추천왕 — Play 설치 리퍼러 서비스의 공식 AIDL(IInstallReferrerService)을 직접 선언해
+        // 외부 SDK 없이 binder 로 부른다 (app/src/main/aidl/.../IInstallReferrerService.aidl)
+        aidl = true
     }
 
     packaging {

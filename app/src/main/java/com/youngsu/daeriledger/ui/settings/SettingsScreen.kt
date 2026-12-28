@@ -23,6 +23,7 @@ import com.youngsu.daeriledger.data.LedgerSyncStore
 import com.youngsu.daeriledger.data.Payout
 import com.youngsu.daeriledger.data.PlatformDef
 import com.youngsu.daeriledger.data.Platforms
+import com.youngsu.daeriledger.data.ReferralManager
 import com.youngsu.daeriledger.data.SeenCallStore
 import com.youngsu.daeriledger.databinding.ItemPermissionCardBinding
 import com.youngsu.daeriledger.databinding.ItemSettingRowBinding
@@ -31,6 +32,7 @@ import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.ui.MainActivity
 import com.youngsu.daeriledger.ui.Screen
 import com.youngsu.daeriledger.ui.StickerToggle
+import com.youngsu.daeriledger.ui.referral.ReferralActivity
 import com.youngsu.daeriledger.overlay.FloatingIconService
 import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.Dialogs
@@ -384,6 +386,16 @@ class SettingsScreen(private val activity: MainActivity) : Screen {
                 "구글 로그인 + 6자리 코드로 폰 2~3대가 한 일지를 함께 써요",
             value = if (linkStatus.linked) "묶임 · ${linkCount}대" else "안 묶임"
         ) { activity.startActivity(LedgerLinkActivity.intent(activity)) }
+
+        // ------------------------------------------- 이달의 추천왕 (v1.1.45)
+        // 친구 초대 코드를 공유(링크로 설치하면 자동 적용)하고 매달 상품권·커피를 받는 순위표
+        section("이달의 추천왕")
+        row(
+            icon = R.drawable.ic_chart,
+            title = "이달의 추천왕",
+            subtitle = "친구 초대 코드를 공유하고 매달 상품권·커피 받기 · 1등 GS25/CU 2만 원권",
+            value = ReferralManager.myCode(activity)
+        ) { activity.startActivity(ReferralActivity.intent(activity)) }
 
         // -------------------------------------------------------------- 데이터
         section("데이터")

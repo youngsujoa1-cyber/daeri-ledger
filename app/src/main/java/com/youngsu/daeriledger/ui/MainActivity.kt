@@ -17,6 +17,7 @@ import com.youngsu.daeriledger.ads.InterstitialHelper
 import com.youngsu.daeriledger.data.BackupManager
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.data.LedgerSyncManager
+import com.youngsu.daeriledger.data.ReferralManager
 import com.youngsu.daeriledger.databinding.ActivityMainBinding
 import com.youngsu.daeriledger.location.LocationHelper
 import com.youngsu.daeriledger.settings.AppSettings
@@ -124,6 +125,11 @@ class MainActivity : AppCompatActivity() {
         InterstitialHelper.attach(this)
 
         maybeShowAccessibilityGuide()
+        // v1.1.45 — 이달의 추천왕: 초대 링크(Play 설치 리퍼러)로 설치했으면 첫 실행에 한 번만 코드를 자동 적용한다.
+        //  확인이 끝났거나 서비스가 없는 기기(에뮬레이터·직접 설치)에서는 곧바로 돌아가고, 실패해도 앱 실행을 막지 않는다.
+        ReferralManager.checkInstallReferrer(this) { notice ->
+            if (notice.isNotBlank() && !isFinishing && !isDestroyed) toast(notice)
+        }
         // v1.1.25 — `퇴근 (정지)` 로 둔 채 **앱을 새로 실행**하면 `운행 중` 으로 돌아간다.
         //  앱을 켜 둔 채 다른 앱에 잠깐 갔다 오는 onResume 에서는 풀리지 않는다 —
         //  savedInstanceState == null 은 `새로 실행`(프로세스 재시작 포함)일 때만 참이다.
@@ -150,6 +156,12 @@ class MainActivity : AppCompatActivity() {
         // v1.1.26 — 투폰·쓰리폰 묶기: 화면이 떠 있는 동안 일지와 가볍게 맞추고, 다른 폰의 기록이 오면 다시 그린다
         LedgerSyncManager.addListener(syncRefresh)
         LedgerSyncManager.onAppForeground(this)
+        // v1.1.45 — 이달의 추천왕: 초대 코드를 넣어 둔 기기에 운행 3건이 쌓였으면 인정 이벤트를 한 번 보낸다
+        ReferralManager.maybeQualifyPending(this) { newly ->
+            if (newly && !isFinishing && !isDestroyed) {
+                toast("친구 초대가 인정됐어요 · 설정 → 이달의 추천왕에서 확인해 보세요")
+            }
+        }
     }
 
     override fun onPause() {
@@ -223,6 +235,8 @@ class MainActivity : AppCompatActivity() {
         // 지금 보고 있는 탭만 바로 다시 그린다. 다른 탭은 그 탭으로 넘어갈 때 selectTab 에서 refresh 된다.
         // (전체 기간 통계처럼 무거운 화면이 기록 한 건마다 다시 계산되지 않도록)
         screens[currentTab]?.refresh()
+        // v1.1.45 — 운행 기록이 새로 들어왔을 수 있으니 초대 인정 조건(3건)을 확인한다 (pending 아니면 곧바로 끝)
+        ReferralManager.maybeQualifyPending(this)
     }
 
     fun openAddRide(date: LocalDate? = null, rideId: Long = 0L) {
