@@ -1,9 +1,11 @@
 package com.youngsu.daeriledger.data
 
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * **이달의 추천왕** 동작을 한곳에서 묶는다 (v1.1.45) — 화면([com.youngsu.daeriledger.ui.referral.ReferralActivity])과
@@ -30,6 +32,9 @@ object ReferralManager {
 
     private val main = Handler(Looper.getMainLooper())
     private val qualifying = AtomicBoolean(false)
+
+    /** 테스트에서 프로필 업로드 시도 횟수를 볼 수 있게 남기는 카운터 — 운영 동작에는 쓰이지 않는다 (v1.1.46) */
+    internal val profileEnsureAttempts = AtomicInteger(0)
 
     @Volatile private var cache: BoardState? = null
     @Volatile private var cacheAt = 0L
@@ -58,12 +63,32 @@ object ReferralManager {
         return saved ?: ReferralCode.defaultNickname(myCode(context))
     }
 
+    // ---------------------------------------------------------------- 초대 공유
+
+    /**
+     * 초대 공유 시트를 바로 띄운다 (v1.1.46) — 홈 이벤트 배너 `초대하기` 와 ReferralActivity `공유하기` 가
+     * 같은 문구·Play 설치 링크(`referrer=ref%3D<코드>`)를 쓴다. 기기 해시에서 만든 결정적 6자리 코드만으로
+     * 서버 프로필이 없어도 바로 공유된다. 공유할 앱이 없으면 false.
+     */
+    fun shareInvite(
+        context: Context,
+        code: String = myCode(context),
+        packageName: String = context.packageName
+    ): Boolean {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "대리장부 초대 코드 $code")
+            putExtra(Intent.EXTRA_TEXT, ReferralShare.message(code, packageName))
+        }
+        return runCatching { context.startActivity(Intent.createChooser(send, "초대 코드 공유")) }.isSuccess
+    }
+
     // ---------------------------------------------------------------- 순위표
 
     /** 캐시된 순위표 — 같은 달이면 나이와 상관없이 돌려준다(화면에 먼저 보여 주고 새로 받는다) */
     fun cachedBoard(context: Context): BoardState? {
         val state = cache ?: return null
-        if (state.month != ReferralCode.monthKey(System.currentTimeMillis())) return null
+        if (state.month != ReferralCode.eventPeriodKey(System.currentTimeMillis())) return null
         return state
     }
 
@@ -78,7 +103,7 @@ object ReferralManager {
      */
     fun refreshBoard(context: Context, force: Boolean = false, onDone: (BoardState) -> Unit) {
         val app = context.applicationContext
-        val month = ReferralCode.monthKey(System.currentTimeMillis())
+        val month = ReferralCode.eventPeriodKey(System.currentTimeMillis())
         if (!ReferralCloud.isAvailable) {
             val state = BoardState(month, emptyList(), null, 0, null, available = false, fetchedAt = 0L)
             main.post { onDone(state) }
@@ -147,6 +172,7 @@ object ReferralManager {
         onDone: ((Boolean, String) -> Unit)? = null
     ) {
         val app = context.applicationContext
+        profileEnsureAttempts.incrementAndGet()
         if (!ReferralCloud.isAvailable) {
             onDone?.let { cb -> main.post { cb(false, "") } }
             return
@@ -238,7 +264,7 @@ object ReferralManager {
                 invalidate()
                 val rides = LedgerRepository(app).counts().first
                 if (rides >= ReferralAggregator.MIN_QUALIFIED_RIDES) {
-                    val month = ReferralCode.monthKey(System.currentTimeMillis())
+                    val month = ReferralCode.eventPeriodKey(System.currentTimeMillis())
                     val sent = when (cloud.createEvent(month, code, SpotCloud.deviceHash(app))) {
                         ReferralCloud.SubmitResult.Created, ReferralCloud.SubmitResult.AlreadyExists -> true
                         is ReferralCloud.SubmitResult.Error -> false
@@ -283,7 +309,7 @@ object ReferralManager {
             try {
                 val rides = LedgerRepository(app).counts().first
                 if (rides >= ReferralAggregator.MIN_QUALIFIED_RIDES) {
-                    val month = ReferralCode.monthKey(System.currentTimeMillis())
+                    val month = ReferralCode.eventPeriodKey(System.currentTimeMillis())
                     val sent = when (
                         ReferralCloud().createEvent(month, store.enteredCode, SpotCloud.deviceHash(app))
                     ) {

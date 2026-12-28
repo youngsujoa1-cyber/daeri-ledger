@@ -12,6 +12,93 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
+        <!-- v1.1.46 — 오픈 기념 1차 이벤트 배너: 홈(오늘) 탭 맨 위에만 보이고,
+             마감(2027-01-30 23:59:59 KST) 뒤에는 GONE. 오른쪽 `초대하기` 버튼은 공유 시트를 바로 띄우고,
+             본문(왼쪽 텍스트 영역)을 탭하면 이달의 추천왕 화면으로 간다.
+             광고 배너(adContainer)는 종전대로 화면 최하단에 그대로 둔다. -->
+        <LinearLayout
+            android:id="@+id/eventBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="14dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_event_banner"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="9dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/eventBannerArea"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:contentDescription="이달의 추천왕 이벤트 보기 (1/30 마감)"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingVertical="3dp">
+
+                <TextView
+                    android:id="@+id/eventBannerTag"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_pill_accent"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp"
+                    android:singleLine="true"
+                    android:text="이벤트"
+                    android:textColor="@color/accent"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/eventBannerText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="9dp"
+                    android:layout_weight="1"
+                    android:lineSpacingExtra="2dp"
+                    android:maxLines="2"
+                    android:text="이달의 추천왕 · 1등 2만 원권 (1/30 마감)"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/eventBannerMore"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:text="›"
+                    android:textColor="@color/accent"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/eventBannerInvite"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:contentDescription="친구에게 대리장부 초대하기"
+                android:insetBottom="0dp"
+                android:insetTop="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="12dp"
+                android:text="초대하기"
+                android:textColor="@color/on_accent"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/accent"
+                app:cornerRadius="12dp" />
+        </LinearLayout>
+
         <FrameLayout
             android:id="@+id/contentContainer"
             android:layout_width="match_parent"

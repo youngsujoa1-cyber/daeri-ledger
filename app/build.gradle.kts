@@ -243,8 +243,17 @@ android {
         //  · 보상 안내(최대 월 49,000원): 1등 2만 원권(10명) · 2등 1만 원권(5명) · 3등 5천 원권(3명) · 4~10등 커피(1명)
         //  · 새 외부 SDK 없음 — 기존처럼 Firestore REST(HttpURLConnection). 규칙: docs/referral-firestore-rules.md
         //  · 기존 파싱/정산/투폰 묶기/DB 로직은 한 줄도 바꾸지 않는다
-        versionCode = 86
-        versionName = "1.1.45"
+        // 대리장부 v1.1.46 — 이달의 추천왕 오픈 기념 1차 이벤트 (2026-12-28 실기기 피드백)
+        //  · 홈(오늘) 탭 맨 위 이벤트 배너 `이달의 추천왕 · 1등 2만 원권 (1/30 마감)` — 탭하면 ReferralActivity,
+        //    마감(2027-01-30 23:59:59 KST) 이후 자동 숨김 · 광고 배너는 종전대로 최하단
+        //  · 안내 팝업: `다시 보지 않기` 누르기 전까지 하루 1번(KST 날짜) — 닫기·뒤로가기·바깥 터치·추천왕 보기=오늘 하루 숨김,
+        //    `다시 보지 않기`=영구 숨김(`referral_popup_hide_forever`) · 마감 뒤에는 기존·신규 모두 미표시
+        //  · 오픈 기념 1차 이벤트 기간: 2026-12-01 00:00:00 KST ~ 2027-01-30 23:59:59 KST (1/30 토요일 밤 12시 마감)
+        //    → 2026-12 + 2027-01 을 Firestore `month` 키 "2027-01" 하나로 합산 (ReferralCode.eventPeriodKey)
+        //  · ReferralActivity 맨 위·보상 안내 카드에 `이벤트 기간: ~ 2027-01-30 23:59 (밤 12시) 마감` 표시
+        //  · 기존 파싱/정산/DB(v11) 로직 무수정 · 새 권한 0개
+        versionCode = 87
+        versionName = "1.1.46"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

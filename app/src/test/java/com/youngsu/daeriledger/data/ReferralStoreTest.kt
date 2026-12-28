@@ -88,6 +88,29 @@ class ReferralStoreTest {
     }
 
     @Test
+    fun `이벤트 안내 팝업의 하루 숨김과 다시 보지 않기를 기억한다`() {
+        // 처음에는 숨김 없음 → 팝업 가능
+        assertFalse(store.eventPopupHideForever)
+        assertEquals("", store.eventPopupSnoozedDay)
+
+        // 닫기 → 오늘 하루만 숨김 (날짜만 기억)
+        store.eventPopupSnoozedDay = "2026-12-28"
+        val again = ReferralStore(context)
+        assertFalse(again.eventPopupHideForever)
+        assertEquals("2026-12-28", again.eventPopupSnoozedDay)
+
+        // 다시 보지 않기 → 영구 숨김
+        store.eventPopupHideForever = true
+        assertTrue(ReferralStore(context).eventPopupHideForever)
+
+        // clearAllForTest 뒤에는 둘 다 지워진다
+        store.clearAllForTest()
+        val clean = ReferralStore(context)
+        assertFalse(clean.eventPopupHideForever)
+        assertEquals("", clean.eventPopupSnoozedDay)
+    }
+
+    @Test
     fun `내 코드는 같은 기기에서 항상 같다`() {
         val a = ReferralManager.myCode(context)
         val b = ReferralManager.myCode(context)

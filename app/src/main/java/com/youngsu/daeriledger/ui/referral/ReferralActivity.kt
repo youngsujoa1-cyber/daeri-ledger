@@ -29,12 +29,11 @@ import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.data.ReferralAggregator
 import com.youngsu.daeriledger.data.ReferralCloud
 import com.youngsu.daeriledger.data.ReferralCode
+import com.youngsu.daeriledger.data.ReferralEvent
 import com.youngsu.daeriledger.data.ReferralManager
 import com.youngsu.daeriledger.data.ReferralReward
-import com.youngsu.daeriledger.data.ReferralShare
 import com.youngsu.daeriledger.data.ReferralStore
 import com.youngsu.daeriledger.databinding.ActivityReferralBinding
-import com.youngsu.daeriledger.util.Money
 import com.youngsu.daeriledger.util.color
 import com.youngsu.daeriledger.util.dp
 import com.youngsu.daeriledger.util.toast
@@ -45,11 +44,15 @@ import java.util.Locale
 /**
  * **이달의 추천왕** (v1.1.45) — 무로그인 초대 코드 + 실시간 추천왕 순위표.
  *
+ * v1.1.46 — 오픈 기념 1차 이벤트(`2026-12-01 ~ 2027-01-30 23:59 KST`, 키 `2027-01`) 기간을
+ * 맨 위 안내 카드와 보상 안내 카드에 명확히 보여 준다.
+ *
  * 화면 구성(위에서 아래로)
- *  1. 내 초대 코드 카드 — 6자리 코드 · 닉네임(변경) · 이번 달 인정 인원 · 현재 순위 · 공유하기
+ *  0. 오픈 기념 1차 이벤트 기간 안내 카드 — `이벤트 기간: ~ 2027-01-30 23:59 (밤 12시) 마감`
+ *  1. 내 초대 코드 카드 — 6자리 코드 · 닉네임(변경) · 인정 인원 · 현재 순위 · 공유하기
  *  2. 친구 초대 코드 입력 카드 — 기기당 평생 1회 · 운행 3건이 쌓이면 자동 인정 (설치 링크로 자동 적용된 경우 여기에 표시)
- *  3. 실시간 TOP 10 카드 — 이번 달(KST) 인정 인원 순 · 동점이면 먼저 달성한 순 · 새로고침 · 5분 캐시
- *  4. 보상 안내 카드 — 최대 월 49,000원 + 필수 고지
+ *  3. 실시간 TOP 10 카드 — 인정 인원 순 (오픈 기념 1차 이벤트 기간 합산) · 동점이면 먼저 달성한 순 · 새로고침 · 5분 캐시
+ *  4. 보상 안내 카드 — `보상 안내` + 이벤트 기간 + 보상 표 + 필수 고지 (v1.1.46 — 금액 총합 문구 제거)
  *
  * 서버 호출은 모두 [ReferralManager] 가 워커 스레드에서 하고, 결과만 화면에 다시 그린다.
  */
@@ -125,7 +128,10 @@ class ReferralActivity : AppCompatActivity() {
         val myCount = state?.myRank?.qualifiedCount ?: 0
         val myRank = state?.myRank?.rank
         val participants = state?.participantCount ?: 0
-        val month = ReferralCode.monthKey(System.currentTimeMillis())
+        val now = ReferralEvent.now()
+        val month = ReferralCode.eventPeriodKey(now)
+        val eventActive = ReferralEvent.isActive(now)
+        val eventPeriod = month == ReferralEvent.KEY
 
         // ---------- 0) 서버 설정이 없는 빌드 (FIREBASE_API_KEY 비어 있음) — 깔끔한 안내
         if (!available) {
@@ -134,6 +140,23 @@ class ReferralActivity : AppCompatActivity() {
                 columnLp(bottom = 10f)
             )
         }
+
+        // ---------- 0-1) 오픈 기념 1차 이벤트 기간 머리말 (v1.1.46) — 2026-12 + 2027-01 을 하나로 집계
+        val eventCard = vertical(this).apply {
+            background = getDrawable(R.drawable.bg_event_banner)
+            setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+        }
+        eventCard.addView(textView("이달의 추천왕 · 오픈 기념 1차 이벤트", 14f, R.color.text_primary, bold = true))
+        eventCard.addView(
+            textView(ReferralEvent.PERIOD_TEXT, 13f, R.color.accent, bold = true)
+                .apply { setPadding(0, dp(4f), 0, 0) }
+        )
+        if (!eventActive) {
+            eventCard.addView(
+                noteText("이 이벤트는 마감됐어요 · 다음 이벤트를 기대해 주세요")
+            )
+        }
+        column.addView(eventCard, columnLp(bottom = 10f))
 
         // ---------- 1) 내 초대 코드 카드
         val codeCard = vertical(this).apply {
@@ -171,7 +194,7 @@ class ReferralActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(12f), 0, dp(4f))
         }
-        statsRow.addView(statCell("이번 달 인정", if (state != null && available) "${myCount}명" else "—"))
+        statsRow.addView(statCell(if (eventPeriod) "이벤트 인정" else "이번 달 인정", if (state != null && available) "${myCount}명" else "—"))
         statsRow.addView(statCell("현재 순위", if (myRank != null) "${myRank}위" else "—"))
         statsRow.addView(statCell("참여 기사님", if (state != null && available) "${participants}명" else "—"))
         codeCard.addView(statsRow)
@@ -181,7 +204,12 @@ class ReferralActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52f)).apply { topMargin = dp(10f) }
         )
         codeCard.addView(
-            noteText("공유 링크를 누르면 Play 스토어에서 설치되고, 첫 실행 때 내 초대 코드가 자동으로 들어가요. 당첨 시 월말 수령 인증은 이 화면(내 코드·이번 달 인정 인원·현재 순위) 캡처로 해요."),
+            noteText(
+                "공유 링크를 누르면 Play 스토어에서 설치되고, 첫 실행 때 내 초대 코드가 자동으로 들어가요. " +
+                    "당첨 시 수령 인증은 이 화면(내 코드·" +
+                    (if (eventPeriod) "이벤트 인정 인원" else "이번 달 인정 인원") +
+                    "·현재 순위) 캡처로 해요."
+            ),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(8f) }
         )
@@ -200,7 +228,7 @@ class ReferralActivity : AppCompatActivity() {
                 )
                 inviteCard.addView(
                     textView(
-                        "${ReferralCode.monthLabel(store.sentMonth.ifBlank { month })} 추천 인원으로 집계됐어요 · 기기당 1번만 넣을 수 있어요",
+                        "${ReferralEvent.shortLabel(store.sentMonth.ifBlank { month })} 추천 인원으로 집계됐어요 · 기기당 1번만 넣을 수 있어요",
                         12f, R.color.text_secondary
                     ).apply { setPadding(0, dp(4f), 0, 0) }
                 )
@@ -277,7 +305,7 @@ class ReferralActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         headRow.addView(
-            textView("실시간 TOP 10 · ${ReferralCode.monthLabel(month)}", 14f, R.color.text_primary, bold = true),
+            textView("실시간 TOP 10 · ${ReferralEvent.shortLabel(month)}", 14f, R.color.text_primary, bold = true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         headRow.addView(
@@ -345,7 +373,8 @@ class ReferralActivity : AppCompatActivity() {
             if (state.fetchedAt > 0L) {
                 boardCard.addView(
                     textView(
-                        "최근 갱신 ${clock(state.fetchedAt)} · 5분마다 자동 새로고침 · 매달 1일(KST) 새로 시작",
+                        if (eventPeriod) "최근 갱신 ${clock(state.fetchedAt)} · 5분마다 자동 새로고침 · ${ReferralEvent.PERIOD_TEXT}"
+                        else "최근 갱신 ${clock(state.fetchedAt)} · 5분마다 자동 새로고침 · 매달 1일(KST) 새로 시작",
                         11f, R.color.text_tertiary
                     ).apply { setPadding(0, dp(6f), 0, 0) }
                 )
@@ -358,7 +387,13 @@ class ReferralActivity : AppCompatActivity() {
             background = getDrawable(R.drawable.bg_card_soft)
             setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
         }
-        rewardCard.addView(textView("보상 안내 · 최대 월 ${Money.won(ReferralReward.maxMonthlyWon)}", 14f, R.color.text_primary, bold = true))
+        // v1.1.46 — 실기기 피드백: 금액 총합 문구(`· 최대 월 49,000원`)를 빼고 `보상 안내`만 깔끔하게
+        rewardCard.addView(textView("보상 안내", 14f, R.color.text_primary, bold = true))
+        // v1.1.46 — 이벤트 기간을 보상 안내 카드에도 명확히
+        rewardCard.addView(
+            textView(ReferralEvent.PERIOD_TEXT, 12f, R.color.accent, bold = true)
+                .apply { setPadding(0, dp(4f), 0, dp(2f)) }
+        )
         ReferralReward.TIERS.forEach { tier ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -392,7 +427,11 @@ class ReferralActivity : AppCompatActivity() {
         column.addView(rewardCard, columnLp(bottom = 12f))
 
         column.addView(
-            noteText("순위표는 이번 달(KST)에 인정된 친구 수로 매겨요 · 서버 기록 시각 기준이라 기기 시계와 상관없어요 · 5분 캐시라 새로고침해야 바로 보여요."),
+            noteText(
+                if (eventPeriod) "순위표는 오픈 기념 1차 이벤트 기간(2026-12-01 ~ 2027-01-30 23:59 KST)에 인정된 친구 수로 매겨요 · " +
+                    "서버 기록 시각 기준이라 기기 시계와 상관없어요 · 5분 캐시라 새로고침해야 바로 보여요."
+                else "순위표는 이번 달(KST)에 인정된 친구 수로 매겨요 · 서버 기록 시각 기준이라 기기 시계와 상관없어요 · 5분 캐시라 새로고침해야 바로 보여요."
+            ),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(6f)
                 marginEnd = dp(6f)
@@ -441,13 +480,8 @@ class ReferralActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- 동작
 
     private fun shareCode(code: String) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "대리장부 초대 코드 $code")
-            putExtra(Intent.EXTRA_TEXT, ReferralShare.message(code, packageName))
-        }
-        runCatching { startActivity(Intent.createChooser(send, "초대 코드 공유")) }
-            .onFailure { toast("공유할 앱이 없어요") }
+        // v1.1.46 — 홈 이벤트 배너 `초대하기` 버튼과 같은 공유 로직(ReferralManager.shareInvite)
+        if (!ReferralManager.shareInvite(this, code, packageName)) toast("공유할 앱이 없어요")
     }
 
     private fun submitInviteCode(raw: String) {

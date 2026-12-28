@@ -116,6 +116,103 @@ class ReferralCodeTest {
         assertEquals("2026-12", ReferralCode.monthKey(Instant.parse("2026-12-28T05:18:00Z").toEpochMilli()))
     }
 
+    // ------------------------------------------------------------ 오픈 기념 1차 이벤트 기간 (v1.1.46)
+
+    @Test
+    fun `이벤트 기간 키는 2026-12 와 2027-01 을 2027-01 하나로 합친다`() {
+        // 2026-12-01 00:00:00 KST = 2026-11-30 15:00:00 UTC
+        assertEquals("2027-01", ReferralCode.eventPeriodKey(Instant.parse("2026-11-30T15:00:00Z").toEpochMilli()))
+        // 2026-12-28 15:00 KST
+        assertEquals("2027-01", ReferralCode.eventPeriodKey(Instant.parse("2026-12-28T06:00:00Z").toEpochMilli()))
+        // 2026-12-31 23:59:59 KST = 2026-12-31 14:59:59 UTC
+        assertEquals("2027-01", ReferralCode.eventPeriodKey(Instant.parse("2026-12-31T14:59:59Z").toEpochMilli()))
+        // 2027-01-01 00:00:00 KST = 2026-12-31 15:00:00 UTC
+        assertEquals("2027-01", ReferralCode.eventPeriodKey(Instant.parse("2026-12-31T15:00:00Z").toEpochMilli()))
+        // 마감 순간 2027-01-30 23:59:59 KST = 2027-01-30 14:59:59 UTC
+        assertEquals("2027-01", ReferralCode.eventPeriodKey(Instant.parse("2027-01-30T14:59:59Z").toEpochMilli()))
+        // 2027-02-01 00:00:00 KST = 2027-01-31 15:00:00 UTC → 다음 달
+        assertEquals("2027-02", ReferralCode.eventPeriodKey(Instant.parse("2027-01-31T15:00:00Z").toEpochMilli()))
+        // 자연 월(monthKey)은 바뀌지 않는다
+        assertEquals("2026-12", ReferralCode.monthKey(Instant.parse("2026-12-28T06:00:00Z").toEpochMilli()))
+        assertEquals("2027-01", ReferralCode.monthKey(Instant.parse("2027-01-15T06:00:00Z").toEpochMilli()))
+    }
+
+    @Test
+    fun `이벤트는 2027-01-30 23시 59분 59초까지고 1월 31일 0시부터 끝난다`() {
+        // 2026-12-01 00:00:00 KST — 시작
+        assertTrue(ReferralEvent.isActive(Instant.parse("2026-11-30T15:00:00Z").toEpochMilli()))
+        // 시작 직전은 아직 아니다
+        assertFalse(ReferralEvent.isActive(Instant.parse("2026-11-30T14:59:59Z").toEpochMilli()))
+        // 마감일 2027-01-30 23:59:59 KST — 활성
+        assertTrue(ReferralEvent.isActive(Instant.parse("2027-01-30T14:59:59Z").toEpochMilli()))
+        assertTrue(ReferralEvent.isActive(Instant.parse("2027-01-30T14:59:59.999Z").toEpochMilli()))
+        // 2027-01-31 00:00:00 KST — 마감 (종료)
+        assertFalse(ReferralEvent.isActive(Instant.parse("2027-01-30T15:00:00Z").toEpochMilli()))
+        assertFalse(ReferralEvent.isActive(Instant.parse("2027-02-01T00:00:00Z").toEpochMilli()))
+    }
+
+    @Test
+    fun `마감 뒤에는 홈 배너와 안내 팝업이 모두 숨는다`() {
+        val lastSecond = Instant.parse("2027-01-30T14:59:59Z").toEpochMilli() // 2027-01-30 23:59:59 KST
+        val ended = Instant.parse("2027-01-30T15:00:00Z").toEpochMilli()    // 2027-01-31 00:00:00 KST
+        // 마감 직전
+        assertTrue(ReferralEvent.bannerVisible(lastSecond))
+        assertTrue(ReferralEvent.popupDue(lastSecond, hiddenForever = false, snoozedDay = ""))
+        // 숨김 플래그가 없으면 마감 날에도 뜬다
+        assertTrue(ReferralEvent.popupDue(lastSecond, hiddenForever = false, snoozedDay = "2027-01-29"))
+        // 마감 뒤 — 배너 숨김 · 팝업 미표시 (숨김 플래그와 상관없이)
+        assertFalse(ReferralEvent.bannerVisible(ended))
+        assertFalse(ReferralEvent.popupDue(ended, hiddenForever = false, snoozedDay = ""))
+        assertFalse(ReferralEvent.popupDue(ended, hiddenForever = false, snoozedDay = "2027-01-29"))
+        assertFalse(ReferralEvent.popupDue(ended, hiddenForever = true, snoozedDay = ""))
+        assertFalse(ReferralEvent.bannerVisible(Instant.parse("2027-01-31T14:59:59Z").toEpochMilli()))
+    }
+
+    @Test
+    fun `팝업은 다시 보지 않기 전까지 하루에 한 번이고 닫은 날만 숨는다`() {
+        // 2026-12-28 15:00 KST
+        val day1 = Instant.parse("2026-12-28T06:00:00Z").toEpochMilli()
+        // 2026-12-28 23:59:59 KST — 같은 날 마지막 초
+        val day1Late = Instant.parse("2026-12-28T14:59:59Z").toEpochMilli()
+        // 2026-12-29 00:00:00 KST — 다음 날 첫 초
+        val day2 = Instant.parse("2026-12-28T15:00:00Z").toEpochMilli()
+        assertEquals("2026-12-28", ReferralEvent.dayKey(day1))
+        assertEquals("2026-12-28", ReferralEvent.dayKey(day1Late))
+        assertEquals("2026-12-29", ReferralEvent.dayKey(day2))
+
+        // 아직 닫은 적 없음 → 뜬다
+        assertTrue(ReferralEvent.popupDue(day1, hiddenForever = false, snoozedDay = ""))
+        // 오늘 닫았다 → 같은 날(자정 직전까지)은 안 뜬다
+        assertFalse(ReferralEvent.popupDue(day1, hiddenForever = false, snoozedDay = "2026-12-28"))
+        assertFalse(ReferralEvent.popupDue(day1Late, hiddenForever = false, snoozedDay = "2026-12-28"))
+        // 다음 날(KST 00:00) → 다시 1회 뜬다
+        assertTrue(ReferralEvent.popupDue(day2, hiddenForever = false, snoozedDay = "2026-12-28"))
+        // 다시 보지 않기 → 같은 날이든 다음 날이든 영구 미표시
+        assertFalse(ReferralEvent.popupDue(day1, hiddenForever = true, snoozedDay = ""))
+        assertFalse(ReferralEvent.popupDue(day2, hiddenForever = true, snoozedDay = "2026-12-28"))
+        assertFalse(ReferralEvent.popupDue(day2, hiddenForever = true, snoozedDay = ""))
+    }
+
+    @Test
+    fun `이벤트 문구는 1월 30일 밤 12시 마감으로 통일돼 있다`() {
+        assertEquals("이벤트 기간: ~ 2027-01-30 23:59 (밤 12시) 마감", ReferralEvent.PERIOD_TEXT)
+        assertEquals("이달의 추천왕 · 1등 2만 원권 (1/30 마감)", ReferralEvent.BANNER_TEXT)
+        assertTrue(ReferralEvent.BANNER_TEXT.contains("1/30 마감"))
+        assertFalse(ReferralEvent.BANNER_TEXT.contains("1/31"))
+        assertEquals("이달의 추천왕 이벤트 (오픈 기념)", ReferralEvent.POPUP_TITLE)
+        assertEquals(
+            "친구 초대하고 운행 3건 기록되면 인정! 1등 GS25/CU 2만 원권 등 총 10명 증정 (~2027년 1월 30일 24:00 마감)",
+            ReferralEvent.POPUP_MESSAGE
+        )
+        assertEquals("닫기", ReferralEvent.POPUP_CLOSE)
+        assertEquals("추천왕 보기", ReferralEvent.POPUP_VIEW)
+        assertEquals("다시 보지 않기", ReferralEvent.POPUP_HIDE_FOREVER)
+        // 기간 이름 — 이벤트 키는 오픈 기념 1차 이벤트, 그 밖은 자연 월 라벨
+        assertEquals("오픈 기념 1차 이벤트", ReferralEvent.shortLabel("2027-01"))
+        assertEquals("2026년 12월", ReferralEvent.shortLabel("2026-12"))
+        assertEquals("2027년 2월", ReferralEvent.shortLabel("2027-02"))
+    }
+
     @Test
     fun `월 라벨을 한국어로 바꾼다`() {
         assertEquals("2026년 12월", ReferralCode.monthLabel("2026-12"))

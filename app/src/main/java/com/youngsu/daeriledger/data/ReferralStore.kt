@@ -11,6 +11,9 @@ import android.content.SharedPreferences
  * - `eventSent`: 운행 3건이 차서 인정 이벤트를 서버에 보냈는지 (한 번만)
  * - `referrerChecked` · `referrerAttempts`: 설치 리퍼러(install referrer) 확인은 첫 실행에 한 번만
  * - `profile*`: 내 코드의 닉네임을 서버(`referral_profiles`)에 마지막으로 올린 상태
+ * - `popup_hide_forever`(v1.1.46): 오픈 기념 이벤트 안내 팝업 `다시 보지 않기` — 영구 숨김
+ *   (`SharedPreferences referral` 파일의 `referral_popup_hide_forever`)
+ * - `popup_snoozed_day`: `닫기`·뒤로가기·바깥 터치·`추천왕 보기` 로 오늘(KST `YYYY-MM-DD`) 하루 숨긴 날
  */
 class ReferralStore(context: Context) {
 
@@ -31,6 +34,8 @@ class ReferralStore(context: Context) {
         private const val KEY_REFERRER_CHECKED = "referrer_checked"
         private const val KEY_REFERRER_ATTEMPTS = "referrer_attempts"
         private const val KEY_REFERRER_APPLIED = "referrer_applied"
+        private const val KEY_POPUP_HIDE_FOREVER = "popup_hide_forever"
+        private const val KEY_POPUP_SNOOZED_DAY = "popup_snoozed_day"
     }
 
     var nickname: String
@@ -81,6 +86,22 @@ class ReferralStore(context: Context) {
     var referrerApplied: String
         get() = prefs.getString(KEY_REFERRER_APPLIED, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_REFERRER_APPLIED, value).apply()
+
+    /**
+     * 오픈 기념 이벤트 안내 팝업 `다시 보지 않기` — 한 번 누르면 다시는 띄우지 않는다 (v1.1.46).
+     * `SharedPreferences referral` 파일의 `referral_popup_hide_forever`.
+     */
+    var eventPopupHideForever: Boolean
+        get() = prefs.getBoolean(KEY_POPUP_HIDE_FOREVER, false)
+        set(value) = prefs.edit().putBoolean(KEY_POPUP_HIDE_FOREVER, value).apply()
+
+    /**
+     * 오늘 하루는 팝업을 안 띄우기로 한 날 — KST `YYYY-MM-DD` (v1.1.46).
+     * `닫기`·뒤로가기·바깥 터치·`추천왕 보기` 로 닫으면 오늘 날짜가 남고, 다음 날 앱에 들어오면 다시 한 번 띄운다.
+     */
+    var eventPopupSnoozedDay: String
+        get() = prefs.getString(KEY_POPUP_SNOOZED_DAY, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_POPUP_SNOOZED_DAY, value).apply()
 
     /** 초대 코드를 넣었는지 (인정 전·후 모두) */
     val hasEntered: Boolean get() = enteredCode.isNotBlank()

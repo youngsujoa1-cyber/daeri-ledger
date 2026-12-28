@@ -3,6 +3,7 @@ package com.youngsu.daeriledger.ui
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -17,12 +18,15 @@ import com.youngsu.daeriledger.ads.InterstitialHelper
 import com.youngsu.daeriledger.data.BackupManager
 import com.youngsu.daeriledger.data.LedgerRepository
 import com.youngsu.daeriledger.data.LedgerSyncManager
+import com.youngsu.daeriledger.data.ReferralEvent
 import com.youngsu.daeriledger.data.ReferralManager
+import com.youngsu.daeriledger.data.ReferralStore
 import com.youngsu.daeriledger.databinding.ActivityMainBinding
 import com.youngsu.daeriledger.location.LocationHelper
 import com.youngsu.daeriledger.settings.AppSettings
 import com.youngsu.daeriledger.ui.calendar.CalendarScreen
 import com.youngsu.daeriledger.ui.entry.AddRideActivity
+import com.youngsu.daeriledger.ui.referral.ReferralActivity
 import com.youngsu.daeriledger.ui.settings.SettingsScreen
 import com.youngsu.daeriledger.ui.spots.SpotsScreen
 import com.youngsu.daeriledger.ui.stats.StatsScreen
@@ -90,7 +94,8 @@ class MainActivity : AppCompatActivity() {
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            binding.contentContainer.updatePadding(top = bars.top)
+            // v1.1.46 — 맨 위 이벤트 배너까지 상태 바 아래에 오도록 루트 열에 준다
+            binding.rootColumn.updatePadding(top = bars.top)
             bottomInset = bars.bottom
             applyBottomInset()
             insets
@@ -124,6 +129,22 @@ class MainActivity : AppCompatActivity() {
         // 통계 탭용 전면 광고를 미리 받아 둔다.
         InterstitialHelper.attach(this)
 
+        // v1.1.46 — 홈 맨 위 오픈 기념 이벤트 배너
+        //  · 본문(텍스트 영역) 탭 → 이달의 추천왕 화면(순위표·코드 입력·보상 안내)
+        //  · `초대하기` 버튼 → 초대 공유 시트를 바로: Play 링크(referrer=ref%3D<코드>) + 수동 6자리 코드
+        binding.eventBannerArea.setOnClickListener {
+            startActivity(ReferralActivity.intent(this))
+        }
+        binding.eventBannerInvite.setOnClickListener {
+            // 서버 프로필이 없어도 기기 해시에서 만든 결정적 6자리 코드로 바로 공유된다
+            val code = ReferralManager.myCode(this)
+            if (!ReferralManager.shareInvite(this, code)) {
+                toast("공유할 앱이 없어요")
+            }
+            // 친구가 내 코드를 넣을 수 있게 프로필(닉네임)을 백그라운드로 올려 둔다 — 실패해도 공유는 그대로
+            ReferralManager.ensureMyProfile(this)
+        }
+
         maybeShowAccessibilityGuide()
         // v1.1.45 — 이달의 추천왕: 초대 링크(Play 설치 리퍼러)로 설치했으면 첫 실행에 한 번만 코드를 자동 적용한다.
         //  확인이 끝났거나 서비스가 없는 기기(에뮬레이터·직접 설치)에서는 곧바로 돌아가고, 실패해도 앱 실행을 막지 않는다.
@@ -144,6 +165,52 @@ class MainActivity : AppCompatActivity() {
         binding.root.post {
             com.youngsu.daeriledger.update.AppUpdate.check(this, binding.root, binding.bottomNav)
         }
+        // v1.1.46 — 오픈 기념 1차 이벤트 안내 팝업 (`다시 보지 않기` 전까지 하루 1번, 마감 뒤에는 안 띄운다)
+        binding.root.post {
+            maybeShowReferralEventPopup()
+        }
+        refreshEventBanner()
+    }
+
+    /**
+     * v1.1.46 — 홈(오늘) 탭 맨 위 오픈 기념 1차 이벤트 배너.
+     * 홈 탭일 때만 보이고, 마감(`2027-01-30 23:59:59 KST`) 뒤에는 자동으로 숨긴다.
+     */
+    private fun refreshEventBanner() {
+        val show = currentTab == R.id.nav_today && ReferralEvent.bannerVisible(ReferralEvent.now())
+        binding.eventBanner.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * v1.1.46 — 오픈 기념 1차 이벤트 안내 팝업.
+     *
+     * - `다시 보지 않기` → 영구 숨김(`referral.popup_hide_forever = true`)
+     * - `닫기` · 뒤로가기 · 바깥 터치 → 오늘(KST `YYYY-MM-DD`) 하루만 숨김 → 다음 날 다시 1회
+     * - `추천왕 보기` → 오늘 하루 숨김 + 이달의 추천왕 화면으로 이동
+     * - 마감(`2027-01-30 23:59:59 KST`) 뒤에는 기존·신규 모두 띄우지 않는다
+     */
+    private fun maybeShowReferralEventPopup() {
+        if (isFinishing || isDestroyed) return
+        val store = ReferralStore(this)
+        val now = ReferralEvent.now()
+        if (!ReferralEvent.popupDue(now, store.eventPopupHideForever, store.eventPopupSnoozedDay)) return
+        val today = ReferralEvent.dayKey(now)
+        var hideForever = false
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(ReferralEvent.POPUP_TITLE)
+            .setMessage(ReferralEvent.POPUP_MESSAGE)
+            .setNeutralButton(ReferralEvent.POPUP_HIDE_FOREVER) { _, _ -> hideForever = true }
+            .setNegativeButton(ReferralEvent.POPUP_CLOSE, null)
+            .setPositiveButton(ReferralEvent.POPUP_VIEW) { _, _ ->
+                startActivity(ReferralActivity.intent(this))
+            }
+            .create()
+        // 닫기가 어떻게 끝나든(버튼·뒤로가기·바깥 터치) 오늘 하루는 숨긴다 — `다시 보지 않기`만 영구 숨김
+        dialog.setOnDismissListener {
+            if (hideForever) store.eventPopupHideForever = true
+            store.eventPopupSnoozedDay = today
+        }
+        dialog.show()
     }
 
     override fun onResume() {
@@ -151,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         // 화면이 다시 보이면(탭 전환·잠금 해제·다른 앱에서 복귀) 지금 탭을 새로 그린다 —
         // 콜밭 화면은 이때 새 GPS 측정을 다시 건다 (v1.0.31)
         screens[currentTab]?.refresh()
+        refreshEventBanner()
         // 내려받아 둔 새 판이 있으면 `지금 재시작` 단추를 다시 보여 준다 (v1.1.21)
         com.youngsu.daeriledger.update.AppUpdate.resume(this, binding.root, binding.bottomNav)
         // v1.1.26 — 투폰·쓰리폰 묶기: 화면이 떠 있는 동안 일지와 가볍게 맞추고, 다른 폰의 기록이 오면 다시 그린다
@@ -195,6 +263,7 @@ class MainActivity : AppCompatActivity() {
         // 탭을 떠나는 화면은 GPS 감시를 멈춘다 (돌아오면 refresh 에서 다시 건다)
         if (itemId != currentTab) screens[currentTab]?.onPause()
         currentTab = itemId
+        refreshEventBanner()
         val screen = screens.getOrPut(itemId) { createScreen(itemId) }
         if (binding.contentContainer.childCount == 1 &&
             binding.contentContainer.getChildAt(0) === screen.view
