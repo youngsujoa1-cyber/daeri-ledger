@@ -1,6 +1,7 @@
 package com.youngsu.daeriledger.auto
 
 import android.content.Context
+import com.youngsu.daeriledger.data.CallExternalKey
 import com.youngsu.daeriledger.data.CallSpotPing
 import com.youngsu.daeriledger.data.CallStatus
 import com.youngsu.daeriledger.data.LedgerRepository
@@ -183,11 +184,17 @@ class CallIntake(
         if (duplicate != null) {
             // 같은 콜이 화면 갱신으로 다시 잡혔다 — 상태만 앞으로 옮긴다
             val nextStatus = duplicate.status.upgrade(parsed.status)
+            // v1.1.48 — 같은 오더 번호(발주사 이용개시번호·오더번호·운행번호)가 겹치는 화면이면
+            //   사무실이 요금을 고친 같은 콜이다. 그때는 새 금액을 기존 줄에 반영한다 (v1.0.51 '처음 요금 유지'는
+            //   번호가 없는 화면으로 금액만 다르게 다시 읽혔을 때만).
+            val sameOrder = parsed.externalKey.isNotBlank() &&
+                CallExternalKey.overlaps(duplicate.externalKey, parsed.externalKey)
             // v1.0.51 — 잡은 콜의 요금은 처음 읽힌 값을 지킨다. `0원`(법인콜)이던 줄이면 이번에 읽힌 요금을 채운다.
-            //   이미 요금이 있던 잡은 콜에서 요금만 달라진 경우는 새 줄도 새 금액도 만들지 않는다 (중복 무시).
+            // v1.1.48 — 잠시 `0원`(요금 수정 중)으로 온 화면은 기존 요금을 지키고, 같은 오더 번호면 요금 변경을 반영한다.
             val nextAmount = when {
-                parsed.amount <= 0 -> duplicate.amount
-                duplicate.amount <= 0 -> parsed.amount
+                parsed.amount <= 0 -> duplicate.amount       // `0원` 은 "요금 미정" 표시 — 기존 요금 유지
+                duplicate.amount <= 0 -> parsed.amount       // `0원` 으로 잡혔던 콜의 요금 채우기
+                sameOrder -> parsed.amount                   // 같은 오더의 요금 정정(대기 추가 등)은 새 금액으로
                 duplicate.status.isDriven -> duplicate.amount
                 else -> parsed.amount
             }
@@ -252,6 +259,11 @@ class CallIntake(
             //  (목록·배차 표에서 `현금` 기본값으로 먼저 들어간 콜이 상세 화면에서 `후불`로 확인된 경우)
             if (nextPayment != duplicate.payment) {
                 repaired = repairEnteredPayment(routeBase.copy(payment = nextPayment)) || repaired
+            }
+            // v1.1.48 — 요금이 바뀌었으면(같은 오더의 요금 정정·`0원` 콜의 요금 채우기) **이미 장부에 들어간 기록**의
+            //  총매출·수수료·팁·보험료도 새 금액으로 다시 계산한다. 결제 보정 뒤에 돈다(바뀐 결제 수단으로 역산).
+            if (nextAmount != duplicate.amount) {
+                repaired = repairEnteredAmount(routeBase.copy(amount = nextAmount, payment = nextPayment)) || repaired
             }
             // v1.1.1 — 운행을 마친 콜이면 배차→완료 사이 시간을 계산해 **이미 장부에 들어간 기록**의
             //  운행 시간을 채운다(적어 둔 값이 있으면 그대로 둔다). 계산이 안 되면 아무것도 안 한다
@@ -559,6 +571,51 @@ class CallIntake(
             )
             ride.copy(payment = call.payment, gross = rebuilt.gross, feeAmount = rebuilt.feeAmount)
         }
+        if (fixed == ride) return false
+        repo.saveRide(fixed)
+        return true
+    }
+
+    /**
+     * 이미 장부에 들어간 기록의 **요금·수수료·팁·보험료를 새 금액으로 다시 계산한다** (v1.1.48).
+     *
+     * 실기기 제보(2026-12-28): 로지에서 잡은 `30,000원` 콜을 사무실이 요금을 고쳐 다시 보여 줬다.
+     * `떴던 콜` 줄의 금액만 고치고 장부 기록은 그대로면 `오늘` 카드가 옛 금액·옛 실수익을 계속 쓴다.
+     * 같은 오더 번호의 요금 정정이나 `0원` 으로 잡힌 콜의 요금 채우기 때 [AutoRideBuilder.build] 로
+     * 다시 계산해 **금액에서 나오는 값만** 바꾼다:
+     * - 바꿔 준다: `gross`(총매출) · `feeAmount`(수수료) · `tip` · `insuranceAmount`(건당 보험료)
+     * - 지킨다: 저장해 둔 수수료율(`ride.feePercent`) · 결제 수단 · 운행 시각·영업일 · 운행 시간 · 경로 ·
+     *   GPS · 메모 · spot · 정산 여부(`settled`)
+     *
+     * 바뀔 것이 없으면 저장하지 않고 `false` — 화면(미니 팝업·오늘 카드) 갱신에 쓴다.
+     */
+    private fun repairEnteredAmount(call: SeenCall): Boolean {
+        if (!call.autoEntered || call.rideId <= 0L) return false
+        val ride = repo.rideById(call.rideId) ?: return false
+        // 로지·콜마너처럼 화면 금액이 총매출인 플랫폼은 gross = amount, 수수료 = amount×수수료율.
+        //  카카오T·티맵 후불은 저장된 결제 수단 그대로 역산한다.
+        val rebuilt = AutoRideBuilder.build(
+            terms = termsFor(call.programId).copy(feePercent = ride.feePercent),
+            amount = call.amount,
+            capturedAt = ride.timeMillis,
+            fromPlace = ride.fromPlace,
+            viaPlace = ride.viaPlace,
+            toPlace = ride.toPlace,
+            cutoffHour = settings.cutoffHour,
+            memo = ride.memo,
+            payment = ride.payment,
+            durationMinutes = ride.durationMinutes,
+            fromLat = ride.fromLat,
+            fromLng = ride.fromLng,
+            toLat = ride.toLat,
+            toLng = ride.toLng
+        )
+        val fixed = ride.copy(
+            gross = rebuilt.gross,
+            feeAmount = rebuilt.feeAmount,
+            tip = rebuilt.tip,
+            insuranceAmount = rebuilt.insuranceAmount
+        )
         if (fixed == ride) return false
         repo.saveRide(fixed)
         return true

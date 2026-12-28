@@ -451,6 +451,12 @@ class SeenCallStore(context: Context) {
         if (newExternalKey.isNotBlank()) {
             findExternalKeyTwin(programId, newExternalKey)?.let { return it }
         }
+        // 0-000. **요금이 잠시 `0원` 으로 보이는 잡은 콜** (v1.1.48) — 사무실이 요금을 고치는 동안 화면에
+        //   `0원` 이 잠깐 보여도 같은 콜의 새 줄을 만들지 않는다. 금액을 견주지 않고 같은 프로그램·
+        //   같은 구간의 잡은 콜을 돌려준다 ([CallIntake] 가 기존 요금을 그대로 지킨다).
+        if (newStatus.isDriven && amount <= 0) {
+            findZeroFareDrivenTwin(programId, fromPlace, toPlace, now)?.let { return it }
+        }
         // 0. **경유지 유무·순서만 다르게 읽힌 같은 콜** (v1.1.38 — 티맵 `경유지1:` 화면)
         //   `구갈동 → 신갈동` ↔ `구갈동 → 구갈동 → 신갈동` ↔ `구갈동 → 신갈동 → 구갈동`
         //   화면을 다시 읽어 5~6분 뒤 들어와도 한 줄로 합치고 더 나은 경로(경유지 포함)를 남긴다.
@@ -725,6 +731,44 @@ class SeenCallStore(context: Context) {
             value.startsWith("$word)") || value.startsWith("$word]") ||
                 value.startsWith("$word:") || value.startsWith("$word：") || value.startsWith("$word ")
         }
+    }
+
+    /**
+     * **요금이 잠시 `0원` 으로 보여도 같은 콜** — [DRIVEN_DEDUPE_WINDOW_MS] 안 (v1.1.48).
+     *
+     * 실기기 제보(2026-12-28 19:31·21:35): 로지에서 탄 `정자동 → 운중동` `30,000원` 콜을 2시간 4분 뒤
+     * 카드가 요금을 고치는 중(`0원`)으로 다시 보여 줬다. `0원`은 "요금 미정" 표시일 뿐이라 금액 비교
+     * 규칙(전부 `amount <= 0 → null`)이 모두 빗나가, 같은 콜이 `0원` 잡은 콜로 새 줄이 생기고 나중에
+     * 30,000원이 채워져 장부에 두 건이 됐다.
+     *
+     * 그래서 들어온 화면이 **잡은 콜인데 금액이 `0원` 이하**면 금액을 견주지 않고, 같은 프로그램·
+     * 같은 구간([PlaceNormalizer.samePlace], v1.1.48 지역 약칭 포함)의 잡은 콜을 돌려준다.
+     * 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 차단을 풀어 새 콜로 받는다([hasNewerDifferentDrivenCall]).
+     * [CallIntake] 는 돌려받은 줄의 기존 요금을 그대로 두므로, 잠깐 `0원` 인 화면이 요금을 지우지도 않는다.
+     */
+    private fun findZeroFareDrivenTwin(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        now: Long
+    ): SeenCall? {
+        if (fromPlace.isBlank() || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ?",
+            arrayOf((now - DRIVEN_DEDUPE_WINDOW_MS).toString(), programId),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
+                if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                if (hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)) continue
+                return call
+            }
+        }
+        return null
     }
 
     /**

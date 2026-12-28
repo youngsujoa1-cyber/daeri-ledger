@@ -1439,4 +1439,90 @@ class SeenCallStoreTest {
             store.mergeExternalKey(id, "logi:launch:92201490447")
         )
     }
+
+    // ============================================================ v1.1.48 — 로지 2시간 4분 뒤 약칭 카드 · 0원 요금 수정
+    // 실기기 제보(2026-12-28 19:31·21:35): `정자동 → 운중동` 30,000원 콜을 탄 뒤 2시간 4분 뒤 같은 앱 카드가
+    // `분당정자 → 분당운중동.산운1단…` 으로 다시 보여 주었고(번호 없음), 그 사이 요금을 고치는 동안 `0원` 으로도 보였다.
+
+    @Test
+    fun `v1_1_48 - 2시간 4분 뒤 약칭 카드로 다시 읽혀도 24시간 안의 같은 잡은 콜로 찾는다`() {
+        val t = 1_767_300_000_000L
+        val id = store.insert(
+            call(
+                t, from = "분당정자동.SKU타워", to = "분당운중동.산운1단지아파트", amount = 30_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
+        val later = t + 124 * 60_000L
+        // 번호 없는 카드 — `분당정자 → 분당운중동.산운1단…`, 같은 30,000원
+        val twin = store.findRecentDuplicate(
+            "roji", "분당정자", "분당운중동.산운1단...", 30_000, later,
+            newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("같은 콜을 2시간 4분 뒤 약칭 카드로 다시 읽었는데 못 찾았어요", twin)
+        assertEquals(id, twin!!.id)
+        // 다른 동네·다른 프로그램이면 그대로 새 콜이다
+        assertNull(
+            store.findRecentDuplicate(
+                "roji", "분당정자", "수내동", 30_000, later, newStatus = CallStatus.ASSIGNED
+            )
+        )
+        assertNull(
+            store.findRecentDuplicate(
+                "kakao", "분당정자", "분당운중동.산운1단...", 30_000, later,
+                newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_1_48 - 요금 수정 중 잠긴 0원 화면은 금액을 견주지 않고 같은 구간 잡은 콜을 돌려준다`() {
+        val t = 1_767_300_000_000L
+        val id = store.insert(
+            call(
+                t, from = "분당정자동.SKU타워", to = "분당운중동.산운1단지아파트", amount = 30_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
+        // 2시간 4분 뒤 `0원` 카드 (번호 없음)
+        val zero = store.findRecentDuplicate(
+            "roji", "분당정자", "분당운중동.산운1단...", 0, t + 124 * 60_000L,
+            newStatus = CallStatus.ASSIGNED
+        )
+        assertNotNull("0원으로 보인 같은 콜을 새 줄로 받았어요", zero)
+        assertEquals(id, zero!!.id)
+        // 24시간이 지나면 같은 구간이라도 새 콜이다
+        assertNull(
+            store.findRecentDuplicate(
+                "roji", "분당정자", "분당운중동.산운1단...", 0, t + 25 * 60 * 60_000L,
+                newStatus = CallStatus.ASSIGNED
+            )
+        )
+        // 구간이 다르면 0원이라도 다른 콜이다
+        assertNull(
+            store.findRecentDuplicate(
+                "roji", "분당정자", "수내동", 0, t + 124 * 60_000L,
+                newStatus = CallStatus.ASSIGNED
+            )
+        )
+    }
+
+    @Test
+    fun `v1_1_48 - 0원 화면이라도 그 사이 다른 콜을 새로 잡았으면 차단을 풀어 새 콜로 받는다`() {
+        val t = 1_767_300_000_000L
+        store.insert(
+            call(t, from = "분당정자동.SKU타워", to = "분당운중동.산운1단지아파트", amount = 30_000,
+                status = CallStatus.ASSIGNED, program = "roji")
+        )
+        // 30분 뒤 다른 구간의 콜을 실제로 잡았다
+        store.insert(
+            call(t + 30 * 60_000L, from = "수내동", to = "역삼동", amount = 38_000,
+                status = CallStatus.ASSIGNED, program = "roji")
+        )
+        val zero = store.findRecentDuplicate(
+            "roji", "분당정자", "분당운중동.산운1단...", 0, t + 124 * 60_000L,
+            newStatus = CallStatus.ASSIGNED
+        )
+        assertNull("다른 콜을 잡은 뒤에는 차단이 풀려야 해요", zero)
+    }
 }

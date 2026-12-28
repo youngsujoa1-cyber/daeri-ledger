@@ -3010,10 +3010,15 @@ class CallIntakeTest {
             now = later
         )!!
         assertFalse("같은 발주사 이용개시번호인데 요금이 달라 새 콜로 들어갔어요", again.storedNew)
-        assertEquals("처음 읽은 40,000원을 지킨다", 40_000, again.call.amount)
+        // v1.1.48 — 같은 오더 번호의 요금 정정은 기존 줄과 장부 기록에 반영한다 (처음 40,000원을 지키지 않는다)
+        assertEquals("같은 오더 번호의 새 요금 45,000원으로 고친다", 45_000, again.call.amount)
         assertEquals(1, store.count())
         assertEquals(1, repo.counts().first)
-        assertEquals(40_000, repo.rideById(first.ride!!.id)!!.gross)
+        val updated = repo.rideById(first.ride!!.id)!!
+        assertEquals(45_000, updated.gross)
+        assertEquals("수수료 20% = 9,000원", 9_000, updated.feeAmount)
+        assertEquals("건당 보험료 1,500원", 1_500, updated.insuranceAmount)
+        assertEquals("순수익 34,500원", 34_500, updated.net)
     }
 
     @Test
@@ -3061,9 +3066,11 @@ class CallIntakeTest {
         )!!
         assertFalse("같은 운행번호인데 새 콜로 들어갔어요", again.storedNew)
         assertEquals(first.call.id, again.call.id)
-        assertEquals(37_000, again.call.amount)
+        // v1.1.48 — 같은 고유 번호(운행번호)의 요금 정정은 기존 줄에 반영한다 (37,000 → 38,000)
+        assertEquals(38_000, again.call.amount)
         assertEquals(1, store.count())
         assertEquals(1, repo.counts().first)
+        assertEquals(38_000, repo.rideById(first.ride!!.id)!!.gross)
     }
 
     @Test
@@ -3100,7 +3107,8 @@ class CallIntakeTest {
         assertEquals(first.call.id, againKakao.call.id)
         assertEquals(1, store.count())
         assertEquals(1, repo.counts().first)
-        assertEquals(37_000, againKakao.call.amount)
+        // 같은 운행번호의 요금 정정(37,000 → 38,000)이 기존 줄에 반영된다 (v1.1.48)
+        assertEquals(38_000, againKakao.call.amount)
     }
 
     @Test
@@ -3142,5 +3150,172 @@ class CallIntakeTest {
             store.byId(first.call.id)!!.externalKey
         )
         assertEquals(1, store.count())
+    }
+
+    // ============================================================ v1.1.48 — 로지 약칭 · 0원 요금 수정 · 같은 오더 요금 정정
+    // 실기기 제보(2026-12-28 19:31·21:35): `정자동 → 운중동` 30,000원 콜(실수익 21,842원)을 2시간 4분 뒤
+    // 같은 앱 카드가 `분당정자 → 분당운중동.산운1단...` 으로 다시 보여 주어 장부에 두 건이 들어갔다.
+
+    /** 로지 `상세배차정보` 한 화면 — `분당정자동.SKU타워 → 분당운중동.산운1단지아파트` (발주사 이용개시번호·오더번호 있음) */
+    private fun logiBundangDetail(
+        launchNo: String? = "92201500111",
+        orderNo: String? = "1355900222",
+        fare: String = "30000원",
+        destination: String = "분당운중동.산운1단지아파트"
+    ): List<String> {
+        val lines = ArrayList<String>()
+        lines += listOf("상세배차정보", "상황실", "070-8949-0208", "전화", "성심대리(이코노미) 더원드라이브")
+        if (launchNo != null) lines += listOf("발주사 이용개시번호", launchNo)
+        lines += listOf("요금", fare, "서명", "입금액", "6000원", "고객", "일반 일반", "메모", "적요")
+        lines += "[성심대리(이코노미) 070-8949-0208 19:30] {후불30,000/종료10분후자동충전}"
+        lines += listOf("전화 먼저! 안전운행!", "전화", "000-0000-5569", "전화2")
+        lines += listOf("출발지", "분당정자동.SKU타워", "상세:경기 성남시 분당구 정자동 25-1 SKU타워")
+        lines += listOf("도착지", destination)
+        lines += listOf("고객ID", "5569")
+        if (orderNo != null) lines += listOf("오더번호", orderNo)
+        lines += listOf("경로 안내", "출발지 지도", "특이사항입력", "갱신", "닫기")
+        return lines
+    }
+
+    @Test
+    fun `v1_1_48 - 로지 상세로 잡은 콜을 2시간 4분 뒤 약칭 카드로 다시 읽어도 한 건이다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_000_000_000L
+        val first = intake.handleScreen(roji, logiBundangDetail(), now = t0)!!
+        assertTrue(first.storedNew)
+        assertEquals(CallStatus.ASSIGNED, first.call.status)
+        assertEquals(30_000, first.call.amount)
+        assertEquals(PaymentType.CARD, first.call.payment)
+        assertEquals("logi:launch:92201500111|logi:order:1355900222", first.call.externalKey)
+        assertEquals("분당정자동.SKU타워", first.call.fromPlace)
+        assertEquals("운중동", PlaceNormalizer.dongOf(first.call.toPlace))
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        val ride = repo.rideById(first.ride!!.id)!!
+        assertEquals("정자동", ride.fromPlace)
+        assertEquals("운중동", ride.toPlace)
+        assertEquals(30_000, ride.gross)
+        assertEquals(6_000, ride.feeAmount)
+        assertEquals(1_500, ride.insuranceAmount)
+        assertEquals(22_500, ride.net)
+
+        // 2시간 4분 뒤 로지 카드 — 고유 번호 없이 생활권 약칭 지명과 요금만 보인다
+        val t2135 = t0 + 124 * 60_000L
+        val card = listOf("로지D1", "분당정자 → 분당운중동.산운1단...", "30,000원", "배차완료")
+        val again = intake.handleScreen(roji, card, now = t2135)!!
+        assertFalse("같은 콜인데 새 줄이 생겼어요", again.storedNew)
+        assertEquals(first.call.id, again.call.id)
+        assertEquals("새 줄이 생기면 안 돼요", 1, store.count())
+        assertEquals("장부에도 한 건이어야 해요", 1, repo.counts().first)
+        assertEquals("기존 금액 그대로", 30_000, store.byId(first.call.id)!!.amount)
+        assertEquals("처음 요금 30,000원 그대로", 30_000, again.call.amount)
+        assertEquals(
+            "번호 없는 카드로 다시 읽어도 기존 고유 번호를 지킨다",
+            "logi:launch:92201500111|logi:order:1355900222",
+            store.byId(first.call.id)!!.externalKey
+        )
+        assertEquals(22_500, repo.rideById(first.ride.id)!!.net)
+    }
+
+    @Test
+    fun `v1_1_48 - 2시간 4분 뒤 요금 수정 중 0원 카드로 다시 읽혀도 새 줄도 0원도 생기지 않는다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_000_000_000L
+        val first = intake.handleScreen(roji, logiBundangDetail(), now = t0)!!
+        assertEquals(1, store.count())
+
+        // 2시간 4분 뒤, 요금을 고치는 동안 화면에 `0원` 이 보이는 배차 카드 — 번호 없음
+        val t2135 = t0 + 124 * 60_000L
+        val zeroCard = listOf(
+            "로지D1", "출발", "분당정자", "도착", "분당운중동.산운1단...", "예상요금 0원", "배차완료"
+        )
+        val again = intake.handleScreen(roji, zeroCard, now = t2135)
+        assertNotNull("0원 배차 카드를 놓쳤어요", again)
+        assertFalse("0원 카드가 새 줄을 만들었어요", again!!.storedNew)
+        assertEquals(first.call.id, again.call.id)
+        assertEquals(1, store.count())
+        assertEquals("기존 30,000원 요금을 지킨다", 30_000, store.byId(first.call.id)!!.amount)
+        assertEquals(30_000, again.call.amount)
+        assertEquals(1, repo.counts().first)
+        val ride = repo.rideById(first.ride!!.id)!!
+        assertEquals("장부 금액을 0원으로 지우면 안 돼요", 30_000, ride.gross)
+        assertEquals(22_500, ride.net)
+    }
+
+    @Test
+    fun `v1_1_48 - 같은 오더 번호의 요금 정정은 0원을 거쳐도 기존 줄과 장부 금액에 반영된다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_000_000_000L
+        val first = intake.handleScreen(roji, logiBundangDetail(fare = "30000원"), now = t0)!!
+        assertEquals(30_000, first.call.amount)
+        val rideId = first.ride!!.id
+        assertEquals(30_000, repo.rideById(rideId)!!.gross)
+
+        // 30,000 → 0원(수정 중) → 35,000 → 0원 → 40,000 (모두 같은 발주사 이용개시번호·오더번호)
+        val zero1 = intake.handleScreen(roji, logiBundangDetail(fare = "0원"), now = t0 + 5 * 60_000L)!!
+        assertFalse(zero1.storedNew)
+        assertEquals(first.call.id, zero1.call.id)
+        assertEquals("0원은 기존 금액을 지킨다", 30_000, zero1.call.amount)
+        assertEquals(30_000, repo.rideById(rideId)!!.gross)
+
+        val fare35 = intake.handleScreen(roji, logiBundangDetail(fare = "35000원"), now = t0 + 10 * 60_000L)!!
+        assertFalse(fare35.storedNew)
+        assertEquals(first.call.id, fare35.call.id)
+        assertEquals("같은 오더의 요금 정정은 새 금액으로", 35_000, fare35.call.amount)
+        val ride35 = repo.rideById(rideId)!!
+        assertEquals(35_000, ride35.gross)
+        assertEquals("수수료 20% = 7,000원", 7_000, ride35.feeAmount)
+        assertEquals(1_500, ride35.insuranceAmount)
+        assertEquals("순수익 26,500원", 26_500, ride35.net)
+        assertEquals("운행 시각은 그대로", t0, ride35.timeMillis)
+
+        val zero2 = intake.handleScreen(roji, logiBundangDetail(fare = "0원"), now = t0 + 15 * 60_000L)!!
+        assertFalse(zero2.storedNew)
+        assertEquals("0원은 기존 35,000원을 지킨다", 35_000, zero2.call.amount)
+        assertEquals(35_000, repo.rideById(rideId)!!.gross)
+
+        val fare40 = intake.handleScreen(roji, logiBundangDetail(fare = "40000원"), now = t0 + 20 * 60_000L)!!
+        assertFalse(fare40.storedNew)
+        assertEquals(first.call.id, fare40.call.id)
+        assertEquals("최종 금액 40,000원", 40_000, fare40.call.amount)
+        val ride40 = repo.rideById(rideId)!!
+        assertEquals(40_000, ride40.gross)
+        assertEquals(8_000, ride40.feeAmount)
+        assertEquals(1_500, ride40.insuranceAmount)
+        assertEquals(30_500, ride40.net)
+        assertEquals("수수료율·경로·결제·시각은 지킨다", 20.0, ride40.feePercent, 0.001)
+        assertEquals("정자동", ride40.fromPlace)
+        assertEquals("운중동", ride40.toPlace)
+        assertEquals(PaymentType.CARD, ride40.payment)
+        assertEquals(t0, ride40.timeMillis)
+
+        assertEquals("줄은 하나", 1, store.count())
+        assertEquals("운행 기록도 하나", 1, repo.counts().first)
+        assertEquals(40_000, store.byId(first.call.id)!!.amount)
+    }
+
+    @Test
+    fun `v1_1_48 - 0원으로 자동 등록된 운행도 같은 오더의 요금이 오면 장부 금액을 다시 계산한다`() {
+        settings.autoEntryEnabled = true
+        val t0 = 1_767_000_000_000L
+        // 법인 후불 0원으로 먼저 들어간 콜 — 장부에도 0원 기록이 만들어진다
+        val zero = intake.handleScreen(roji, logiBundangDetail(fare = "0원"), now = t0)!!
+        assertTrue(zero.storedNew)
+        val rideId = zero.ride!!.id
+        assertEquals(0, zero.call.amount)
+        assertEquals(0, repo.rideById(rideId)!!.gross)
+        assertEquals(0, repo.rideById(rideId)!!.net)
+
+        // 같은 오더에 실제 요금이 붙어 다시 읽혔다
+        val filled = intake.handleScreen(roji, logiBundangDetail(fare = "30000원"), now = t0 + 10 * 60_000L)!!
+        assertFalse(filled.storedNew)
+        assertEquals(zero.call.id, filled.call.id)
+        assertEquals(30_000, filled.call.amount)
+        assertEquals("0원 운행이 하나 더 생기면 안 돼요", 1, repo.counts().first)
+        val ride = repo.rideById(rideId)!!
+        assertEquals("0원 운행이 그대로 남았어요", 30_000, ride.gross)
+        assertEquals(6_000, ride.feeAmount)
+        assertEquals(1_500, ride.insuranceAmount)
+        assertEquals(22_500, ride.net)
     }
 }

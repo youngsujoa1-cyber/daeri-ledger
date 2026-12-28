@@ -259,8 +259,15 @@ android {
         //    본문 탭 → ReferralActivity 유지 · 마감(2027-01-30 23:59:59 KST) 뒤 배너 전체 숨김 유지 · 광고 배너 최하단 유지
         //  · 단위 테스트 네트워크 가드(`daeri.unitTests`): Robolectric 이 실제 Firestore 에 테스트 프로필을 만들지 않게
         //  · 기존 파싱/정산/DB(v11) 로직 무수정 · 새 권한 0개
-        versionCode = 88
-        versionName = "1.1.47"
+        // 대리장부 v1.1.48 — 로지 2시간 4분 뒤 약칭 카드(`분당정자 → 분당운중동.산운1단…`) 중복 수정 (2026-12-28)
+        //  · PlaceNormalizer: 생활권 약칭(`분당정자`→`정자동`·`분당운중`→`운중동` 등 분당권)을 견주기(`dongOf`·`isBareAreaName`)에서만 풀어 준다
+        //    — 장부·카드에 보이는 `shortArea` 표시는 종전 그대로, 2시간 창은 넓히지 않는다
+        //  · SeenCallStore.findRecentDuplicate: 잡은 콜이 `0원`(요금 수정 중)으로 다시 읽히면 금액을 견주지 않고 같은 구간 잡은 콜을 돌려준다
+        //    (`findZeroFareDrivenTwin` · 24시간 · 다른 콜을 잡았으면 차단 해제)
+        //  · CallIntake: 같은 고유 번호(발주사 이용개시번호·오더번호·운행번호)면 요금 변경을 기존 줄에 반영하고,
+        //    이미 장부에 들어간 기록의 총매출·수수료·팁·보험료를 새 금액으로 다시 계산한다(`repairEnteredAmount`)
+        versionCode = 89
+        versionName = "1.1.48"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

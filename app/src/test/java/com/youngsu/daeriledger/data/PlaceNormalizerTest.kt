@@ -548,4 +548,57 @@ class PlaceNormalizerTest {
         assertEquals("", PlaceNormalizer.callDetailAddress("경기 고양 덕양구 화정동"))
         assertEquals("", PlaceNormalizer.callQueryPlace(""))
     }
+
+    // ============================================================ v1.1.48 — 생활권 약칭(분당정자·분당운중)을 동 이름으로 풀기
+    // 실기기 제보(2026-12-28 19:31·21:35): `정자동 → 운중동` 30,000원 콜을 2시간 4분 뒤 같은 앱 카드가
+    // `분당정자 → 분당운중동.산운1단…` 으로 다시 보여 줘 같은 콜이 장부에 한 건 더 들어갔다.
+
+    @Test
+    fun `v1_1_48 - 동을 빼고 적은 생활권 약칭은 동 이름으로 풀어 견준다`() {
+        assertEquals("정자동", PlaceNormalizer.dongOf("분당정자"))
+        assertEquals("운중동", PlaceNormalizer.dongOf("분당운중"))
+        assertEquals("운중동", PlaceNormalizer.dongOf("분당운중동.산운1단지"))
+        assertEquals("정자동", PlaceNormalizer.dongOf("카드]정장)분당정자"))
+        assertTrue(PlaceNormalizer.samePlace("정자동", "분당정자"))
+        assertTrue(PlaceNormalizer.samePlace("분당정자", "정자동"))
+        assertTrue(PlaceNormalizer.samePlace("정자동 25-1 SKU타워", "분당정자"))
+        assertTrue(PlaceNormalizer.samePlace("분당운중동.산운1단지", "분당운중"))
+        assertTrue(PlaceNormalizer.samePlace("운중동", "분당운중동.산운1단..."))
+        // 분당의 같은 꼴 약칭도 함께 푼다
+        assertEquals("서현동", PlaceNormalizer.dongOf("분당서현"))
+        assertEquals("수내동", PlaceNormalizer.dongOf("분당수내"))
+        assertEquals("야탑동", PlaceNormalizer.dongOf("분당야탑"))
+        assertEquals("이매동", PlaceNormalizer.dongOf("분당이매"))
+        assertEquals("백현동", PlaceNormalizer.dongOf("분당백현"))
+        assertEquals("금곡동", PlaceNormalizer.dongOf("분당금곡"))
+        assertEquals("구미동", PlaceNormalizer.dongOf("분당구미"))
+        assertEquals("삼평동", PlaceNormalizer.dongOf("분당삼평"))
+        assertEquals("판교동", PlaceNormalizer.dongOf("분당판교"))
+        assertEquals("판교동", PlaceNormalizer.dongOf("분당동판교"))
+        // 다른 동네는 여전히 다른 곳 — 서로 다른 분당 약칭을 하나로 묶지 않는다
+        assertFalse(PlaceNormalizer.samePlace("분당정자", "금곡동"))
+        assertFalse(PlaceNormalizer.samePlace("분당정자", "수내동"))
+        assertFalse(PlaceNormalizer.samePlace("분당운중", "백현동"))
+    }
+
+    @Test
+    fun `v1_1_48 - 약칭은 동네 전체 이름이라 동 이름뿐인 칸으로 본다`() {
+        assertTrue(PlaceNormalizer.isBareAreaName("분당정자"))
+        assertTrue(PlaceNormalizer.isBareAreaName("분당운중"))
+        assertTrue(PlaceNormalizer.isBareAreaName("카드]정장)분당정자"))
+        // 상세 건물 이름이 붙었으면 동네 이름만 있는 칸이 아니다
+        assertFalse(PlaceNormalizer.isBareAreaName("분당운중동.산운1단지"))
+        assertFalse(PlaceNormalizer.isBareAreaName("분당정자동.SKU타워"))
+        assertFalse(PlaceNormalizer.isBareAreaName("분당정자파크부점"))
+    }
+
+    @Test
+    fun `v1_1_48 - 장부에 보이는 짧은 이름은 종전처럼 분당정자 그대로다`() {
+        assertEquals("분당정자", PlaceNormalizer.shortArea("카드]정장)분당정자"))
+        assertEquals("분당정자", PlaceNormalizer.shortArea("분당정자"))
+        assertEquals("분당운중", PlaceNormalizer.shortArea("정장)분당운중"))
+        // 상세 주소 비교는 종전처럼 건물까지 보므로 다른 표기는 다르다 (건물 구분 보존)
+        assertFalse(PlaceNormalizer.sameDetailPlace("정자동 25-1 SKU타워", "분당정자"))
+        assertFalse(PlaceNormalizer.sameDetailPlace("정자동 젤존빌딩", "정자동 백궁빌딩"))
+    }
 }

@@ -35,6 +35,35 @@ object PlaceNormalizer {
     private val GA_TOKEN = Regex("""^[가-힣]+\d+가$""")
 
     /**
+     * **로지·콜마너 카드의 생활권 약칭 — `동` 을 빼고 적는 짧은 지역 이름** (v1.1.48).
+     *
+     * 실기기 제보(2026-12-28 19:31·21:35): `정자동 → 운중동`(로지 상세)으로 잡은 `30,000원` 콜을
+     * 2시간 4분 뒤 같은 앱 카드가 **`분당정자 → 분당운중동.산운1단…`** 으로 다시 보여 줬다. 카드에는
+     * 고유 번호(발주사 이용개시번호·오더번호)가 없어 [SeenCallStore.findDrivenTwin] 의 24시간 fallback
+     * (상세 주소 대신 동 이름으로 견주는 규칙)으로 넘어갔는데, [dongOf] 가 `분당정자` 를 동으로
+     * 읽지 못해 `정자동` ↔ `분당정자` 가 다른 곳이 되어 같은 콜이 장부에 한 건 더 들어갔다.
+     *
+     * 그래서 **견주기([dongOf])에서만** 이 약칭을 동 이름으로 풀어 준다 — [shortArea] 의 표시 글자는
+     * 종전처럼 `분당정자` 그대로 둔다(장부 카드·기존 표시 규칙 보존).
+     *
+     * 분당권에서 같은 꼴(`분당`+동 이름 두 글자)으로 헷갈림 없이 풀리는 것만 넣는다.
+     */
+    private val AREA_ALIASES = mapOf(
+        "분당정자" to "정자동",
+        "분당운중" to "운중동",
+        "분당서현" to "서현동",
+        "분당수내" to "수내동",
+        "분당야탑" to "야탑동",
+        "분당이매" to "이매동",
+        "분당백현" to "백현동",
+        "분당금곡" to "금곡동",
+        "분당구미" to "구미동",
+        "분당삼평" to "삼평동",
+        "분당판교" to "판교동",
+        "분당동판교" to "판교동"
+    )
+
+    /**
      * 낱말을 끊는 글자 — 띄어쓰기·가운데점·슬래시·쉼표·괄호·화살표·`>` (v1.1.41).
      *
      * 로지 `상세배차정보` 출발지 칸은 경유지를 `>` 로 이어 보낸다 — `정자동백궁프라자1차지하1층>이매동106-6>`.
@@ -56,6 +85,8 @@ object PlaceNormalizer {
             if (token.length < 2) continue
             // 시·생활권 이름이 붙어 읽힌 동(`남양주별내동`·`분당정자동`)은 **동 이름만** 남긴다 (v1.1.14)
             if (DONG_TOKEN.matches(token)) return dongPart(token)
+            // `분당정자`·`분당운중` 처럼 `동` 을 빼고 적은 생활권 약칭은 동 이름으로 풀어 준다 (v1.1.48)
+            AREA_ALIASES[token]?.let { return it }
             if (RI_TOKEN.matches(token) || GA_TOKEN.matches(token)) return token
         }
         return ""
@@ -899,6 +930,9 @@ object PlaceNormalizer {
     fun isBareAreaName(name: String?): Boolean {
         val text = name?.replace(" ", "")?.trim().orEmpty()
         if (text.isEmpty()) return false
+        // `분당정자`·`분당운중` 같은 생활권 약칭도 동네 전체를 가리키는 이름이다 (v1.1.48)
+        //  앞 표시기호·결제 태그(`카드]정장)분당정자`)를 뗀 글자가 약칭 그대로면 동네 이름만 있는 칸이다
+        if (AREA_ALIASES.containsKey(clean(name).replace(" ", ""))) return true
         return dongOf(text) == text
     }
 
