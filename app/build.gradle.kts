@@ -293,8 +293,13 @@ android {
         //  · ReportPlaces: 시·군·구 단서(`adminHints`)가 있는 이름은 역변환 예산 소진(UNAVAILABLE)도 통과시키지 않는다
         //    (verify · doGeocode · verifiedByName · ref==null) / GEOCODE_CACHE_VERSION 5 → 6
         //  · PlacePick.hintTownQueries: 광역시와 겹치는 `광주` 는 `경기 광주시 고산동`·`경기도 광주시 고산동` 질의도 추가
-        versionCode = 93
-        versionName = "1.1.52"
+        // 대리장부 v1.1.53 — 전국 법정동·읍·면 5,070개 좌표 내장 (2026-12-29)
+        //  · res/raw/towns.tsv (dongnae-kr 2026.11.2, MIT — docs/THIRD_PARTY_NOTICES.md) + data/TownCoords.kt
+        //  · ReportPlaceResolver: 내 콜밭·내장 콜밭 다음 · 지오코딩 앞에서 내장 법정동 좌표표(townPoint)로 먼저 찾는다
+        //    (도로명 제외 · 이름 안의 동/동 이름 하나 · adminHints 필터 · 1행 즉시 · 여러 행은 PlacePick.choose)
+        //  · GEOCODE_CACHE_VERSION 6 → 7
+        versionCode = 94
+        versionName = "1.1.53"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

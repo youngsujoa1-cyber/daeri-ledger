@@ -144,6 +144,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = cheongdam,
             // 장부 기록 id 7 → 콜카드가 읽힌 원문
             callPlaces = mapOf(7L to RideCallPlaces(from = "서울 강남 청담동", to = "경기 고양 덕양구 화정동")),
@@ -555,6 +556,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = gwangju,
             lookup = { query, _ ->
                 queries.add(query)
@@ -623,6 +625,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = yangjaeRd,
             lookup = { query, _ ->
                 when {
@@ -685,6 +688,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = pangyoRd,
             lookup = { query, _ ->
                 val tight = query.replace(" ", "")
@@ -725,6 +729,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = pangyoRd,
             lookup = { query, _ ->
                 when {
@@ -1588,6 +1593,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = yeoksam,
             callPlaces = mapOf(
                 81L to RideCallPlaces(from = raw, to = "서울 강남구 역삼동)역삼아이파크207동")
@@ -1768,6 +1774,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = ilsan,
             callPlaces = mapOf(
                 101L to RideCallPlaces(
@@ -1865,6 +1872,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             geocodeBudgetMillis = 1_000L,
             deviceFix = yeoksam,
             lookup = { query, _ ->
@@ -1900,6 +1908,7 @@ class ReportPlaceResolverTest {
         val fresh = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = yeoksam,
             lookup = { _, _ -> misses++; emptyList() },
             reverse = { _, _ -> null },
@@ -1955,7 +1964,8 @@ class ReportPlaceResolverTest {
         // v1.1.51 — 붙여 쓴 시·군·구 접두어(`광주고산동…`)도 단서로 꺼내 `광주 고산동` 질의로 찾는다 (4 → 5)
         // v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산 소진(UNAVAILABLE)을 통과시키지 않고,
         //  `광주`(광역시와 겹치는 시)는 도를 붙인 `경기 광주시 고산동` 질의도 함께 묻는다 (5 → 6)
-        assertEquals("시·군·구 단서 규칙(v1.1.50·v1.1.51·v1.1.52)으로 버전을 올렸다", 6, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
+        // v1.1.53 — 지오코딩 앞에 전국 법정동 좌표표(towns.tsv)를 먼저 보는 규칙이 바뀌었다 (6 → 7)
+        assertEquals("시·군·구 단서 규칙(v1.1.50~52)·내장 좌표표(v1.1.53)로 버전을 올렸다", 7, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
     }
 
     // ============================================================ v1.1.50 — `창곡동 → 다산동` 서울 중구 오매칭
@@ -1996,6 +2006,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = changgok,
             callPlaces = mapOf(
                 66L to RideCallPlaces(from = "경기 성남시 수정구 창곡동", to = "경기 남양주시 다산동 4152-1")
@@ -2102,6 +2113,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = gugalGps,
             callPlaces = mapOf(
                 67L to RideCallPlaces(
@@ -2296,6 +2308,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = gugalGps,
             callPlaces = mapOf(
                 70L to RideCallPlaces(
@@ -2337,6 +2350,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = gugalGps,
             callPlaces = mapOf(
                 71L to RideCallPlaces(
@@ -2384,6 +2398,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = gugalGps,
             callPlaces = mapOf(
                 72L to RideCallPlaces(
@@ -2434,6 +2449,7 @@ class ReportPlaceResolverTest {
         val resolver = ReportPlaceResolver(
             context = context,
             mySpots = emptyList(),
+            towns = emptyList(), // v1.1.53 — 내장 법정동 표와 겹치는 지오코딩 규칙만 본다
             deviceFix = gugalGps,
             callPlaces = mapOf(
                 73L to RideCallPlaces(
@@ -2469,4 +2485,190 @@ class ReportPlaceResolverTest {
         )
         assertNull("리포트에도 의정부 고산동 핀이 나오면 안 된다 (${report.rows.single().toPoint})", report.rows.single().toPoint)
     }
+
+    // ============================================================ v1.1.53 — 전국 법정동·읍·면 5,070곳 좌표 내장
+    // 실기기 제보(2026-12-29): 12/28 하루 리포트 ③ `용인구갈동 → 고산동`(콜마너 50,000원)이 의정부 고산동(48.3km)으로
+    // 찍혔다. v1.1.51·52 가 단서(`광주`)로 의정부 후보를 막았지만, 기기 Geocoder 가 아무것도 못 주면(지하·오프라인)
+    // 핀은 비었다. 이제 `res/raw/towns.tsv`(dongnae-kr 2026.11.2, MIT) 5,070곳을 지오코딩 앞에서 먼저 본다.
+
+    /** 내장표의 경기도 광주시 고산동 — towns.tsv `경기 / 광주시 / 고산동 / 37.37344 / 127.22186` */
+    private val tableGwangjuGosan = GeoPoint(37.37344, 127.22186)
+
+    /** 내장표의 경기 의정부시 고산동 — `경기 / 의정부시 / 고산동 / 37.73049 / 127.10371` */
+    private val tableUijeongbuGosan = GeoPoint(37.73049, 127.10371)
+
+    /** 내장표의 경기 남양주시 다산동 — `경기 / 남양주시 / 다산동 / 37.61302 / 127.16028` */
+    private val tableNamyangjuDasan = GeoPoint(37.61302, 127.16028)
+
+    @Test
+    fun `v1_1_53 - 용인구갈동에서 고산동은 지오코더가 완전히 실패해도 내장표로 경기 광주시 고산동에 찍힌다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                91L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            // 기기 Geocoder 가 완전히 실패하는 상황 — 빈 결과만 돌려준다
+            lookup = { query, _ ->
+                queries.add(query)
+                emptyList()
+            },
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> null }
+        )
+        val one = ride(
+            id = 91L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000,
+            fromGps = gugalGps
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 28),
+            rides = listOf(one),
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve,
+            blockedOf = resolver::isBlocked
+        )
+        val to = report.rows.single().toPoint ?: error("내장표로 경기 광주시 고산동을 못 찾았다")
+        val toGwangju = PlacePick.distanceKm(to.lat, to.lng, tableGwangjuGosan.lat, tableGwangjuGosan.lng)
+        val toUijeongbu = PlacePick.distanceKm(to.lat, to.lng, tableUijeongbuGosan.lat, tableUijeongbuGosan.lng)
+        assertTrue(
+            "내장표의 경기 광주시 고산동(37.37344/127.22186)이어야 한다 (${to.lat}/${to.lng} · 광주까지 ${toGwangju}km)",
+            toGwangju < 0.3
+        )
+        assertTrue("의정부시 고산동(48km)이 채택되면 안 된다", toUijeongbu > 20.0)
+        assertEquals("내장표로 바로 찾으므로 지오코딩을 부르지 않아야 한다 — $queries", 0, queries.size)
+        // 출발지 구갈동은 저장 GPS 그대로
+        val from = report.rows.single().fromPoint!!
+        assertTrue("출발지 구갈동 GPS 유지", PlacePick.distanceKm(from.lat, from.lng, gugalGps.lat, gugalGps.lng) < 0.3)
+    }
+
+    @Test
+    fun `v1_1_53 - 창곡동에서 다산동은 지오코더가 실패해도 내장표로 남양주 다산동에 찍힌다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = changgok,
+            callPlaces = mapOf(
+                92L to RideCallPlaces(from = "경기 성남시 수정구 창곡동", to = "경기 남양주시 다산동 4152-1")
+            ),
+            lookup = { query, _ ->
+                queries.add(query)
+                emptyList()
+            },
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> null }
+        )
+        val one = ride(
+            id = 92L, minute = 138, from = "창곡동", to = "다산동", gross = 44_000,
+            fromGps = changgok
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO) ?: error("내장표로 남양주 다산동을 못 찾았다")
+        val toNamyangju = PlacePick.distanceKm(to.lat, to.lng, tableNamyangjuDasan.lat, tableNamyangjuDasan.lng)
+        val toSeoul = PlacePick.distanceKm(to.lat, to.lng, seoulJungguDasan.lat, seoulJungguDasan.lng)
+        assertTrue(
+            "내장표의 경기 남양주시 다산동이어야 한다 (${to.lat}/${to.lng} · 남양주까지 ${toNamyangju}km)",
+            toNamyangju < 0.3
+        )
+        assertTrue("서울 중구 다산동이면 안 된다", toSeoul > 10.0)
+        assertEquals("내장표로 바로 찾으므로 지오코딩을 부르지 않아야 한다 — $queries", 0, queries.size)
+    }
+
+    @Test
+    fun `v1_1_53 - 동명이인 화정동·정자동·시흥동은 내장표에서도 기준점이 가까운 자리를 고른다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = null
+        )
+        fun near(name: String, lat: Double, lng: Double): GeoPoint =
+            resolver.townPoint(name, GeoPoint(lat, lng), hint = null, fareWon = 0, preferNearby = false)
+                ?: error("$name 좌표를 못 찾았다")
+        // 화정동 — 고양 덕양구 / 안산 단원구 / 시흥시 / 광주 서구 / 울산 동구 / 남원시
+        val goyangHwajeong = near("화정동", 37.6300, 126.8300)
+        assertEquals(37.63737, goyangHwajeong.lat, 0.002)
+        assertEquals(126.83468, goyangHwajeong.lng, 0.002)
+        val ansanHwajeong = near("화정동", 37.3500, 126.8300)
+        assertEquals(37.35613, ansanHwajeong.lat, 0.002)
+        assertEquals(126.82828, ansanHwajeong.lng, 0.002)
+        // 정자동 — 성남 분당구 / 수원 장안구 / 울산 북구
+        val bundangJeongja = near("정자동", 37.3600, 127.1150)
+        assertEquals(37.36441, bundangJeongja.lat, 0.002)
+        assertEquals(127.11550, bundangJeongja.lng, 0.002)
+        val suwonJeongja = near("정자동", 37.3000, 127.0000)
+        assertEquals(37.29762, suwonJeongja.lat, 0.002)
+        assertEquals(126.99254, suwonJeongja.lng, 0.002)
+        // 시흥동 — 성남 수정구(판교) / 서울 금천구
+        val pangyoSiheung = near("시흥동", 37.4180, 127.1020)
+        assertEquals(37.41876, pangyoSiheung.lat, 0.002)
+        assertEquals(127.10204, pangyoSiheung.lng, 0.002)
+        val geumcheonSiheung = near("시흥동", 37.4500, 126.9100)
+        assertEquals(37.44953, geumcheonSiheung.lat, 0.002)
+        assertEquals(126.90929, geumcheonSiheung.lng, 0.002)
+    }
+
+    @Test
+    fun `v1_1_53 - 도로명 지명에는 내장 법정동 표가 끼어들지 않는다`() {
+        val resolver = ReportPlaceResolver(context = context, mySpots = emptyList(), deviceFix = null)
+        assertNull(
+            "언남로29번길 은 도로명이라 내장표 대상이 아니다",
+            resolver.townPoint("언남로29번길", GeoPoint(37.37, 127.11), hint = null, fareWon = 0, preferNearby = false)
+        )
+        assertNull(
+            "동 이름이 앞에 붙어도 도로명(`정자동내정로107번길`)이면 내장표를 쓰지 않는다",
+            resolver.townPoint("정자동내정로107번길", GeoPoint(37.37, 127.11), hint = null, fareWon = 0, preferNearby = false)
+        )
+    }
+
+    @Test
+    fun `v1_1_53 - 표에 없는 시·군 조합은 null 을 돌려 다른 동네로 지어내지 않는다`() {
+        val resolver = ReportPlaceResolver(context = context, mySpots = emptyList(), deviceFix = null)
+        val ref = GeoPoint(37.37, 127.22)
+        assertNull(
+            "부산시 고산동 — 고산동은 경기 광주시·의정부시에만 있다",
+            resolver.townPoint("부산시 고산동", ref, hint = null, fareWon = 50_000, preferNearby = false)
+        )
+        assertNull(
+            "광주광역시 고산동 — 표에 없는 조합",
+            resolver.townPoint("광주광역시 고산동", ref, hint = null, fareWon = 50_000, preferNearby = false)
+        )
+        // 단서가 맞으면 경기 광주시 고산동 — 붙여 쓴 단서(`광주`), 도까지 붙인 질의 모두
+        val glued = resolver.townPoint("광주고산동.오포자이디오브4블록405동|", ref, hint = null, fareWon = 50_000, preferNearby = false)
+            ?: error("광주고산동 원문을 내장표에서 못 찾았다")
+        assertEquals(37.37344, glued.lat, 0.001)
+        assertEquals(127.22186, glued.lng, 0.001)
+        val withProvince = resolver.townPoint("경기 광주시 고산동", ref, hint = null, fareWon = 50_000, preferNearby = false)
+            ?: error("경기 광주시 고산동을 내장표에서 못 찾았다")
+        assertEquals(37.37344, withProvince.lat, 0.001)
+        assertEquals(127.22186, withProvince.lng, 0.001)
+    }
+
+    @Test
+    fun `v1_1_53 - ~가 로 갈린 동은 접두 이름 성수동으로 성수동1가·2가를 찾는다`() {
+        val resolver = ReportPlaceResolver(context = context, mySpots = emptyList(), deviceFix = null)
+        // 서울 성동구 성수동2가 중심에 가까운 기준점 → 성수동2가
+        val second = resolver.townPoint("성수동", GeoPoint(37.54069, 127.05663), hint = null, fareWon = 0, preferNearby = false)
+            ?: error("성수동 을 성수동1가/2가로 못 찾았다")
+        assertEquals(37.54069, second.lat, 0.002)
+        assertEquals(127.05663, second.lng, 0.002)
+        // 성수동1가 쪽 기준점 → 성수동1가
+        val first = resolver.townPoint("성수동", GeoPoint(37.54361, 127.04282), hint = null, fareWon = 0, preferNearby = false)
+            ?: error("성수동 을 성수동1가로 못 찾았다")
+        assertEquals(37.54361, first.lat, 0.002)
+        assertEquals(127.04282, first.lng, 0.002)
+        // 시·군·구 단서와 함께
+        val withHint = resolver.townPoint("서울 성동구 성수동", GeoPoint(37.54069, 127.05663), hint = null, fareWon = 0, preferNearby = false)
+            ?: error("서울 성동구 성수동 을 못 찾았다")
+        assertTrue(
+            "성수동1가/2가 안이어야 한다 (${withHint.lat}/${withHint.lng})",
+            PlacePick.distanceKm(withHint.lat, withHint.lng, 37.5420, 127.0500) < 1.5
+        )
+    }
+
 }

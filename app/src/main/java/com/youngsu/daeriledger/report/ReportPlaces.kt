@@ -7,6 +7,7 @@ import com.youngsu.daeriledger.data.PlaceNormalizer
 import com.youngsu.daeriledger.data.Ride
 import com.youngsu.daeriledger.data.RideCallPlaces
 import com.youngsu.daeriledger.data.SpotLocator
+import com.youngsu.daeriledger.data.TownCoords
 import com.youngsu.daeriledger.location.LastKnownGps
 import com.youngsu.daeriledger.settings.AppSettings
 
@@ -255,10 +256,21 @@ class ReportPlaceResolver(
      */
     private val addressBudgetMillis: Long = ADDRESS_BUDGET_MILLIS,
     /** 시간 재기 — 테스트가 지오코딩·역변환이 느린 상황을 그대로 흉내 낼 수 있게 시계를 바꿔 끼운다 (v1.1.43) */
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    /**
+     * 내장 **법정동·읍·면 좌표표** (v1.1.53) — 기본 `null` 이면 `res/raw/towns.tsv` ([TownCoords.all]) 를 쓴다.
+     * 테스트는 정해진 표를 넣거나 `emptyList()` 로 격리해 **기기 지오코딩 규칙만** 확인한다.
+     */
+    private val towns: List<TownCoords.Town>? = null
 ) {
     private val cache = HashMap<String, GeoPoint?>()
     private val builtIn by lazy { CallSpots.all(context) }
+
+    /** 법정동 좌표표 조회표 (v1.1.53) — 내장표는 앱 전체에서 한 벌, 주입한 표는 그 목록으로 한 번만 만든다 */
+    private val townIndex by lazy {
+        val injected = towns
+        if (injected == null) TownCoords.index(context) else TownCoords.build(injected)
+    }
     private var geocodeSpent = 0L
 
     /**
@@ -335,7 +347,11 @@ class ReportPlaceResolver(
             if (hit == null || !dropStaleCache(key, hit)) return hit
         }
         geocodeStarved = false
-        val point = fromMySpots(key) ?: fromBuiltIn(key) ?: geocodeSmart(key, fareWon = 0, hint = null, ref = nowPoint())
+        val here = nowPoint()
+        // v1.1.53 — 내 콜밭·내장 콜밭 다음, 지오코딩 앞에서 전국 법정동 좌표표로 먼저 찾는다
+        val point = fromMySpots(key) ?: fromBuiltIn(key)
+            ?: townPoint(key, ref = here, hint = null, fareWon = 0, preferNearby = false)
+            ?: geocodeSmart(key, fareWon = 0, hint = null, ref = here)
         if (point != null) return remember(key, point)
         val starved = geocodeStarved
         // v1.1.42 — `정자동백궁프라자1차지하1층` 처럼 동 이름이 박힌 긴 지명이 다른 동네로 풀리거나 못 찾았으면
@@ -802,7 +818,9 @@ class ReportPlaceResolver(
             if (hit == null || !dropStaleCache(key, hit)) return hit
         }
         geocodeStarved = false
+        // v1.1.53 — 내 콜밭·내장 콜밭 다음, 지오코딩 앞에서 전국 법정동 좌표표로 먼저 찾는다
         var point = fromMySpots(key) ?: fromBuiltIn(key)
+            ?: townPoint(key, ref, hint, fareWon, preferNearby)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
         var starved = geocodeStarved
         // v1.1.42 — 정제한 콜카드 원문(긴 건물 이름 등)으로 못 찾았거나 주소가 다른 동네라 버렸으면
@@ -911,9 +929,68 @@ class ReportPlaceResolver(
             val hit = cache[key]
             if (hit == null || !dropStaleCache(key, hit)) return hit
         }
+        // v1.1.53 — 내 콜밭·내장 콜밭 다음, 지오코딩 앞에서 전국 법정동 좌표표로 먼저 찾는다
         val point = fromMySpots(key) ?: fromBuiltIn(key)
+            ?: townPoint(key, ref, hint, fareWon, preferNearby)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
         return remember(key, point, starved = geocodeStarved)
+    }
+
+    /**
+     * **내장 법정동·읍·면 좌표표**에서 지명을 찾는다 (v1.1.53) — 지오코딩(네트워크)을 타지 않는다.
+     *
+     * 실기기 제보(2026-12-29): 12/28 하루 리포트 ③ `용인구갈동 → 고산동`(콜마너 · 50,000원)이
+     * 경기도 광주시 고산동이 아니라 의정부시 고산동(48.3km)으로 찍혔다. v1.1.51·52 가 단서(`광주`)로
+     * 의정부 후보는 막았지만, 지하·비행기모드처럼 **기기 Geocoder 가 아무것도 못 주면** 핀은 그대로 비었다.
+     * 이제 동·읍·면 이름 5,070곳의 좌표를 앱에 들고 있어, 지오코딩이 실패해도 정확한 자리를 바로 찾는다.
+     *
+     * 1. 도로명(`언남로29번길`)은 표에 없으므로 건드리지 않는다 → `null`
+     * 2. 이름 안의 동·읍·면([embeddedTown], `광주고산동.오포…` → `고산동`) 또는 이름 자체가 동 하나(`고산동`)면
+     *    [TownCoords.Index.find] — 같은 이름이 없으면 `~가` 접두 그룹(`성수동` → 성수동1가/2가)
+     * 3. 이름에 시·도·시·군·구 단서([PlacePick.adminHints], `광주`·`경기`·`남양주시`)가 있으면 그에 맞는 행만 남긴다.
+     *    **단서가 있는데 맞는 행이 0이면 `null`** — `부산시 고산동` 처럼 표에 없는 조합을 다른 동네로 지어내지 않는다
+     * 4. 한 행이면 즉시 그 좌표 (지오코딩 시간 예산 0)
+     * 5. 여러 행이면 동명이인(`화정동`·`정자동`·`시흥동`) — 기존 [PlacePick.choose] 규칙 그대로
+     *    (기준점·다음 콜 힌트·요금·출발지 preferNearby)으로 고르고, 120km 밖뿐이면 `null`
+     */
+    internal fun townPoint(
+        name: String?,
+        ref: GeoPoint?,
+        hint: GeoPoint?,
+        fareWon: Int,
+        preferNearby: Boolean
+    ): GeoPoint? {
+        val key = name?.trim().orEmpty()
+        if (key.isEmpty()) return null
+        if (PlacePick.isRoadName(key)) return null
+        val index = townIndex
+        if (index.isEmpty) return null
+        // 시·도·시·군·구·동을 띄어 쓰지 않고 붙여 쓴 전체 이름(`경기광주시고산동`)은 통째로 찾는다
+        index.exact(key)?.let { return GeoPoint(it.lat, it.lng) }
+        val squeezed = PlacePick.squeeze(key)
+        val town = embeddedTown(key).ifEmpty {
+            if (squeezed.endsWith("동") || squeezed.endsWith("읍") || squeezed.endsWith("면")) squeezed else ""
+        }
+        if (town.isEmpty()) return null
+        var rows = index.find(town)
+        if (rows.isEmpty()) return null
+        val hints = PlacePick.adminHints(key)
+        if (hints.isNotEmpty()) {
+            rows = rows.filter { row -> hints.all { TownCoords.matchesHint(row, it) } }
+            // 단서가 있는데 맞는 행이 0이면 다른 동네 좌표를 지어내지 않는다
+            if (rows.isEmpty()) return null
+        }
+        if (rows.size == 1) return GeoPoint(rows[0].lat, rows[0].lng)
+        val picked = PlacePick.choose(
+            candidates = rows.map { PlacePick.Candidate(it.lat, it.lng) },
+            refLat = (ref ?: nowPoint())?.lat,
+            refLng = (ref ?: nowPoint())?.lng,
+            hintLat = hint?.lat,
+            hintLng = hint?.lng,
+            fareWon = fareWon,
+            preferNearby = preferNearby
+        ) ?: return null
+        return GeoPoint(picked.lat, picked.lng)
     }
 
     private fun remember(key: String, point: GeoPoint?, alias: String? = null, starved: Boolean = false): GeoPoint? {
@@ -1701,8 +1778,9 @@ class ReportPlaceResolver(
          *  `광주 고산동` 질의로 다시 찾는 **규칙**이 바뀌었다 (`구갈동 → 고산동` 의정부 고산동 오매칭). 4 → 5.
          * v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산 소진(UNAVAILABLE)도 통과시키지 않고,
          *  `광주`(광역시와 겹치는 시·군)는 도를 붙인 `경기 광주시 고산동` 질의도 함께 묻는다. 5 → 6.
+         * v1.1.53 — 지오코딩 앞에 **내장 법정동 좌표표**(`towns.tsv`, 5,070곳)를 먼저 보는 규칙이 바뀌었다. 6 → 7.
          */
-        const val GEOCODE_CACHE_VERSION = 6
+        const val GEOCODE_CACHE_VERSION = 7
 
         /**
          * 지오코딩 규칙 버전이 바뀐 첫 화면에서 남아 있던 캐시를 한 번 비운다 (v1.1.37).
