@@ -460,8 +460,80 @@ object PlacePick {
         val n = squeeze(name)
         if (n.isEmpty()) return null
         if (r.isEmpty()) return null
+        // v1.1.50 — 이미 시·군·구가 적힌 주소 꼴 이름(`경기 남양주시 다산동`)에 다른 시를 앞에 붙이지 않는다
+        if (adminHints(name).isNotEmpty()) return null
         if (n.contains(r) || r.contains(n)) return name
         return "$region $name"
+    }
+
+    // ============================================================ v1.1.50 — 주소의 시·군·구 단서
+    // 실기기 제보(2026-12-29 04:34, 하루 운행 리포트 ⑥ `창곡동 → 다산동` 카카오T 14.6km 44,000원):
+    //  `다산동` 은 경기 남양주시 다산동과 서울 중구 다산동이 같은 이름이다. 콜카드에 `경기 남양주시`
+    //  주소가 있었는데도 역변환 주소 확인([ReportPlaceResolver.checkCandidate])이 **동 이름(다산동)만**
+    //  견주어 서울 중구 다산동 후보를 "확인됨"으로 통과 시켰고, 출발지(창곡동)에 살짝 더 가까운 서울이 그려졌다
+    //  (사용자: `"창곡에서다산이 남양주다"` · `"주소있는건주소로매치안돼?"`).
+    //  이제 이름에 시·도·시·군·구가 적혀 있으면 그 행정 지역이 맞는지 먼저 견준다.
+
+    /** 시·도 단신 이름 — `경기`·`서울`·`충남` 처럼 짧게 적은 머리 */
+    private val PROVINCES = setOf(
+        "서울", "경기", "인천", "부산", "대구", "광주", "대전", "울산", "세종",
+        "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주"
+    )
+
+    /**
+     * 이름에 적힌 **시·도·시·군·구 토막** — `경기 남양주시 다산동 4152-1` → [`경기`, `남양주시`] (v1.1.50).
+     *
+     * 띄어 쓴 토막 중 행정 단위로 끝나는 것만 모은다 (`시`·`군`·`구`·`도`·`특별시`·`광역시`).
+     * 동·읍·면 이름 토막(`다산동`)은 넣지 않는다 — 동명이인을 가르는 단서가 바로 이 시·군·구다.
+     */
+    fun adminHints(name: String?): List<String> {
+        val tokens = name?.trim().orEmpty().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+        val out = ArrayList<String>(3)
+        tokens.forEach { raw ->
+            val token = squeeze(raw).trim(',', '.', '(', ')')
+            if (token.length < 2) return@forEach
+            val admin = token.length in 2..7 && (
+                token.endsWith("시") || token.endsWith("군") || token.endsWith("구") ||
+                    token.endsWith("도") || token.endsWith("특별시") || token.endsWith("광역시")
+                )
+            if (admin || token in PROVINCES) out.add(token)
+        }
+        return out.distinct()
+    }
+
+    /** 역변환 주소에 시·도·시·군·구가 적혀 있는지 — 견줄 기준이 있는지 */
+    fun areaHasAdmin(area: String?): Boolean = adminHints(area).isNotEmpty()
+
+    /** 시·도·시·군·구 힌트에서 끝 행정 글자를 뗀 뿌리 — `남양주시` → `남양주`, `경기도` → `경기` (v1.1.50) */
+    fun adminStems(hints: List<String>): List<String> = hints.map { raw ->
+        val h = squeeze(raw)
+        when {
+            h.endsWith("특별시") || h.endsWith("광역시") -> h.dropLast(3)
+            h.endsWith("도") || h.endsWith("시") || h.endsWith("군") || h.endsWith("구") -> h.dropLast(1)
+            else -> h
+        }
+    }.filter { it.length >= 2 }.distinct()
+
+    /**
+     * 역변환 주소가 이름에 적힌 시·도·시·군·구와 맞는지 (v1.1.50).
+     *
+     * `경기도` ↔ `경기`, `남양주시` ↔ `남양주` 처럼 끝 행정 글자 한둘을 뺀 뿌리로도 견준다.
+     * `경기도 남양주시 다산동` 은 [`경기`, `남양주시`] 와 `true`, `서울특별시 중구 다산동` 은 `false` 다.
+     */
+    fun regionMatchesHint(area: String?, hints: List<String>): Boolean {
+        val tight = squeeze(area)
+        if (tight.isEmpty() || hints.isEmpty()) return false
+        return hints.all { hint ->
+            val h = squeeze(hint)
+            if (tight.contains(h)) return@all true
+            val stem = when {
+                h.endsWith("특별시") || h.endsWith("광역시") -> h.dropLast(3)
+                h.endsWith("도") || h.endsWith("시") || h.endsWith("군") || h.endsWith("구") -> h.dropLast(1)
+                else -> h
+            }
+            stem.length >= 2 && tight.contains(stem)
+        }
     }
 
     /** 위경도가 정상 범위인지 — Geocoder 가 0,0 을 줄 때가 있다 */

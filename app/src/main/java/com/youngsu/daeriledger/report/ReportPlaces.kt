@@ -331,6 +331,8 @@ class ReportPlaceResolver(
         //  이름 안의 동네(`정자동`)로 찾는다 — 내장 콜밭의 분당 정자동으로 떨어진다
         val town = embeddedTown(key)
         if (town.isNotEmpty() && PlacePick.squeeze(town) != PlacePick.squeeze(key)) {
+            // v1.1.50 — 주소 꼴 이름이면 시·군·구 단서로 내장 콜밭 주소에서 먼저 찾는다
+            builtInAddressPoint(key)?.let { return remember(key, it) }
             val byTown = knownOrFind(town, fareWon = 0, hint = null, ref = nowPoint(), preferNearby = false)
             if (byTown != null) return remember(key, byTown)
         }
@@ -706,6 +708,40 @@ class ReportPlaceResolver(
      * `UNKNOWN` 으로 미뤄졌고, 기기 Geocoder 가 돌려준 **서울 도심** 좌표가 그대로 채택됐다.
      * 이제 이런 이름은 반드시 주소가 그 동네라고 **확인(CONFIRMED)** 될 때만 쓴다.
      */
+    /**
+     * **주소 꼴 이름의 시·군·구 단서 + 동네 이름으로 내장 콜밭 주소 글자에서 찾는다** (v1.1.50).
+     *
+     * `경기 남양주시 다산동 4152-1` → 단서 `[경기, 남양주시]` + 동네 `다산동` → 내장 콜밭
+     * `경기 남양주시 다산동 4152-1`(`다산동 셔틀`, 37.605791/127.156949)을 네트워크 없이 찾는다.
+     * 기기 Geocoder 가 `다산동` 이 들어간 질의에 서울 중구 다산동만 돌려줘도(또는 예산이 바닥나도)
+     * 남양주 다산동으로 떨어진다. 주소 꼴 이름(시·군·구 단서 + 박힌 동네)에만 쓰므로
+     * 일반 `화정동`(안산·고양) 을 콜밭 주소로 가로채지는 않는다 (v1.1.8 규칙 유지).
+     */
+    private fun builtInAddressPoint(name: String): GeoPoint? {
+        val hints = PlacePick.adminHints(name)
+        if (hints.isEmpty()) return null
+        val town = embeddedTown(name)
+        if (town.isEmpty()) return null
+        val stems = PlacePick.adminStems(hints)
+        if (stems.isEmpty()) return null
+        val tightTown = PlacePick.squeeze(town)
+        val hits = builtIn.filter { spot ->
+            val text = PlacePick.squeeze(spot.name + " " + spot.area + " " + spot.city + " " + spot.tip)
+            text.contains(tightTown) && stems.all { text.contains(it) }
+        }
+        if (hits.isEmpty()) return null
+        val ref = referencePoint() ?: anchor
+        val picked = PlacePick.choose(
+            candidates = hits.map { PlacePick.Candidate(it.lat, it.lng) },
+            refLat = ref?.lat,
+            refLng = ref?.lng,
+            hintLat = null,
+            hintLng = null,
+            fareWon = 0
+        ) ?: return null
+        return GeoPoint(picked.lat, picked.lng)
+    }
+
     private fun embeddedTown(name: String?): String {
         val key = name?.trim().orEmpty()
         if (key.isEmpty()) return ""
@@ -787,6 +823,8 @@ class ReportPlaceResolver(
         }
         val town = embeddedTown(key)
         if (town.isNotEmpty() && PlacePick.squeeze(town) != PlacePick.squeeze(key)) {
+            // v1.1.50 — 주소 꼴 이름(`경기 남양주시 다산동 …`)이면 시·군·구 단서로 내장 콜밭 주소에서 먼저 찾는다
+            builtInAddressPoint(key)?.let { return it }
             knownOrFind(town, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
             starvedAny = starvedAny || geocodeStarved
         }
@@ -1168,6 +1206,14 @@ class ReportPlaceResolver(
         val area = addressOf(point) ?: return PlaceCheck.UNKNOWN
         val tightArea = PlacePick.squeeze(area)
         val tightName = PlacePick.squeeze(name)
+        // v1.1.50 — 이름에 시·도·시·군·구가 적혀 있으면(`경기 남양주시 다산동 …`) 역변환 주소가 **그 행정 지역**인지 먼저 본다.
+        //  예전에는 동 이름(`다산동`)만 견주어 서울 중구 다산동 후보도 "확인됨"이 되어, 출발지에 가까운 서울이 그려졌다
+        //  (실기기 2026-12-29 `창곡동 → 다산동`, 사용자: `"창곡에서다산이 남양주다"` · `"주소있는건주소로매치안돼?"`).
+        //  역변환 주소에 시·군·구가 아예 없으면(행정 글자 못 읽음) 종전처럼 동 이름으로 견준다.
+        val hints = PlacePick.adminHints(name)
+        if (hints.isNotEmpty() && PlacePick.areaHasAdmin(area) && !PlacePick.regionMatchesHint(area, hints)) {
+            return PlaceCheck.REJECTED
+        }
         if (PlacePick.isRoadName(name)) {
             return if (PlacePick.roadInAddress(name, area)) PlaceCheck.CONFIRMED else PlaceCheck.REJECTED
         }
@@ -1467,7 +1513,9 @@ class ReportPlaceResolver(
                         .toMutableList()
                     var found: GeoPoint? = null
                     var tries = 0
-                    while (remaining.isNotEmpty() && tries < ROAD_CHECK_TRIES) {
+                    // v1.1.50 — 주소 꼴 이름은 같은 동의 다른 시 후보가 여럿일 수 있어 확인을 더 해 본다
+                    val maxTries = if (PlacePick.adminHints(name).isNotEmpty()) ROAD_CHECK_TRIES + 3 else ROAD_CHECK_TRIES
+                    while (remaining.isNotEmpty() && tries < maxTries) {
                         val next = pickRemaining(remaining) ?: break
                         val check = verify(next)
                         if (check == PlaceCheck.REJECTED) {
@@ -1564,8 +1612,10 @@ class ReportPlaceResolver(
          * v1.1.43 — 규칙(좌표를 고르는 법)은 그대로 두고 예산·실패 캐시만 고쳤으므로 **버전을 올리지 않는다** —
          *  또 올리면 멀쩡히 찾아 둔 좌표 캐시까지 한 번 더 날리게 된다. 예산 소진으로 못 찾은 `null` 은
          *  이제 캐시에 남지 않으므로([remember]) 다시 열면 그 자리만 새로 찾는다.
+         * v1.1.50 — 이름에 적힌 시·군·구([PlacePick.adminHints])로 후보의 역변환 주소를 먼저 거르는 **규칙**이 바뀌었다
+         *  (`창곡동 → 다산동` 서울 중구 오매칭). 3 → 4.
          */
-        const val GEOCODE_CACHE_VERSION = 3
+        const val GEOCODE_CACHE_VERSION = 4
 
         /**
          * 지오코딩 규칙 버전이 바뀐 첫 화면에서 남아 있던 캐시를 한 번 비운다 (v1.1.37).

@@ -1589,4 +1589,123 @@ class SeenCallStoreTest {
         assertEquals("가장 최근 같은 구간 줄(50,000원)에 이어야 해요", newerId, zero!!.id)
         assertEquals(50_000, zero.amount)
     }
+
+    // ============================================================ v1.1.50 — 번호가 한쪽에만 있는 같은 오더 · 서로 다른 번호 다툼
+    // 실기기 제보(2026-12-29 01:18): 22:03 로지 `정자동 → 운중동` 50,000원 →(다른 콜 4건)→ 01:18 같은 오더 57,000원.
+
+    @Test
+    fun `v1_1_50 - 번호 없는 22시03분 줄은 24시간 안 같은 구간 완료 화면의 오더번호를 받아들인다`() {
+        val t = 1_767_400_000_000L
+        val rojiId = store.insert(
+            call(
+                t, from = "분당정자", to = "분당운중동.산운1단...", amount = 50_000,
+                status = CallStatus.ASSIGNED, program = "roji"
+            )
+        )
+        // 그 사이 다른 콜 네 건을 실제로 잡았다
+        store.insert(call(t + 33 * 60_000L, from = "삼평동", to = "경기 용인시 기흥구 보정동", amount = 50_000, status = CallStatus.ASSIGNED, program = "kakao"))
+        store.insert(call(t + 82 * 60_000L, from = "용인구갈동", to = "고산동", amount = 50_000, status = CallStatus.ASSIGNED, program = "colmaner"))
+        store.insert(call(t + 151 * 60_000L, from = "야탑동", to = "언남동", amount = 35_000, status = CallStatus.ASSIGNED, program = "kakao"))
+        store.insert(call(t + 195 * 60_000L, from = "신갈동", to = "서울)송파위례중앙...", amount = 45_000, status = CallStatus.ASSIGNED, program = "roji"))
+
+        val twin = store.findRecentDuplicate(
+            "roji", "분당정자동.우텐더정자점", "운중동)분당운중동.산운1단지월든힐스", 57_000,
+            t + 195 * 60_000L + 10_000L,
+            newStatus = CallStatus.COMPLETED,
+            newExternalKey = "logi:launch:92201484897|logi:order:1355993101"
+        )
+        assertNotNull("같은 오더의 요금 정정인데 찾지 못했어요", twin)
+        assertEquals(rojiId, twin!!.id)
+        assertEquals("기존 50,000원을 그대로 돌려준다", 50_000, twin.amount)
+
+        // 같은 구간이어도 **다른 종류의 번호가 다투면** 받아들이지 않는다 (오더번호 A ↔ B = 다른 오더)
+        // 번호 없는 22:03 줄에도 이번에 읽은 번호를 보태 두고 본다
+        store.mergeExternalKey(rojiId, "logi:launch:92201484897|logi:order:1355993101")
+        val stored = store.insert(
+            SeenCall(
+                capturedAt = t + 10 * 60 * 60_000L, programId = "roji", fromPlace = "정자동", toPlace = "운중동",
+                amount = 40_000, status = CallStatus.COMPLETED,
+                externalKey = "logi:launch:92201490447|logi:order:1355900111"
+            )
+        )
+        assertNull(
+            "서로 다른 오더번호의 새 콜을 같은 콜로 받아들이면 안 돼요",
+            store.findRecentDuplicate(
+                "roji", "정자동", "운중동", 48_000, t + 12 * 60 * 60_000L,
+                newStatus = CallStatus.COMPLETED,
+                newExternalKey = "logi:launch:92201490555|logi:order:1355900222"
+            )
+        )
+        assertEquals(stored, store.findRecentDuplicate(
+            "roji", "정자동", "운중동", 48_000, t + 12 * 60 * 60_000L,
+            newStatus = CallStatus.COMPLETED, newExternalKey = "logi:order:1355900111"
+        )!!.id)
+    }
+
+    @Test
+    fun `v1_1_50 - 오더 번호를 아는 줄은 그 사이 다른 콜을 잡았어도 같은 구간 요금 변경 화면을 새 줄로 갈라내지 않는다`() {
+        val t = 1_767_400_000_000L
+        val rojiId = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "roji", fromPlace = "분당정자", toPlace = "분당운중동.산운1단...",
+                amount = 50_000, status = CallStatus.COMPLETED,
+                externalKey = "logi:launch:92201484897|logi:order:1355993101"
+            )
+        )
+        // 그 사이 다른 콜 네 건
+        store.insert(call(t + 33 * 60_000L, from = "삼평동", to = "경기 용인시 기흥구 보정동", amount = 50_000, status = CallStatus.ASSIGNED, program = "kakao"))
+        store.insert(call(t + 82 * 60_000L, from = "용인구갈동", to = "고산동", amount = 50_000, status = CallStatus.ASSIGNED, program = "colmaner"))
+        store.insert(call(t + 151 * 60_000L, from = "야탑동", to = "언남동", amount = 35_000, status = CallStatus.ASSIGNED, program = "kakao"))
+        store.insert(call(t + 195 * 60_000L, from = "신갈동", to = "서울)송파위례중앙...", amount = 45_000, status = CallStatus.ASSIGNED, program = "roji"))
+
+        // 01:18 — 번호가 없는 완료 카드 `정자동 → 운중동 57,000원`
+        val twin = store.findRecentDuplicate(
+            "roji", "정자동", "운중동", 57_000, t + 195 * 60_000L + 10_000L,
+            newStatus = CallStatus.COMPLETED
+        )
+        assertNotNull("오더 번호를 아는 줄의 요금 정정을 새 콜으로 갈라냈어요", twin)
+        assertEquals(rojiId, twin!!.id)
+
+        // 번호가 없는 줄은 종전처럼 다른 콜을 잡았으면 차단을 푼다 (v1.0.51)
+        val keyless = store.insert(
+            call(t + 24 * 60 * 60_000L - 60 * 60_000L, from = "수내동", to = "판교동", amount = 30_000, status = CallStatus.ASSIGNED, program = "roji")
+        )
+        store.insert(call(t + 24 * 60 * 60_000L - 30 * 60_000L, from = "정자동", to = "역삼역", amount = 40_000, status = CallStatus.ASSIGNED, program = "roji"))
+        assertNull(
+            "번호 없는 줄은 다른 콜 뒤에 다른 요금이면 새 콜이다",
+            store.findRecentDuplicate(
+                "roji", "수내동", "판교동", 36_000, t + 24 * 60 * 60_000L,
+                newStatus = CallStatus.ASSIGNED
+            )
+        )
+        assertEquals(keyless, store.findRecentDuplicate(
+            "roji", "수내동", "판교동", 30_000, t + 24 * 60 * 60_000L,
+            newStatus = CallStatus.ASSIGNED
+        )!!.id)
+    }
+
+    @Test
+    fun `v1_1_50 - 같은 종류의 오더번호가 다른 줄은 같은 구간·같은 요금이어도 새 콜로 통과한다`() {
+        val t = 1_767_400_000_000L
+        val first = store.insert(
+            SeenCall(
+                capturedAt = t, programId = "roji", fromPlace = "정자동", toPlace = "운중동",
+                amount = 30_000, status = CallStatus.COMPLETED,
+                externalKey = "logi:launch:92201490001|logi:order:1355900001"
+            )
+        )
+        // 30분 뒤 같은 구간·같은 30,000원이지만 오더번호가 다른 새 콜 (종전에는 2시간 안 같은 요금이라 묶였다)
+        assertNull(
+            store.findRecentDuplicate(
+                "roji", "정자동", "운중동", 30_000, t + 30 * 60_000L,
+                newStatus = CallStatus.COMPLETED,
+                newExternalKey = "logi:launch:92201490002|logi:order:1355900002"
+            )
+        )
+        // 같은 오더번호면 30분 뒤에도 같은 줄이다
+        assertEquals(first, store.findRecentDuplicate(
+            "roji", "정자동", "운중동", 30_000, t + 30 * 60_000L,
+            newStatus = CallStatus.COMPLETED, newExternalKey = "logi:order:1355900001"
+        )!!.id)
+    }
 }

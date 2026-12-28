@@ -136,15 +136,35 @@ object LogiDetailParser {
     /**
      * 이 화면이 로지 `상세배차정보`·`상세완료정보` 인지.
      *
-     * 제목을 못 읽은 창(스크롤로 제목이 잘린 경우)은 **칸 이름 조합**으로 알아본다 —
-     * `오더번호` + `출발지` + `도착지` 에 로지 상세에만 있는 `고객ID`·`입금액`·`상황실`·`발주사 이용개시번호`
-     * 가운데 하나가 함께 보일 때. (다른 앱 화면에는 이 조합이 없다 — 콜마너는 `지사명`·`고객명`·`적요`.)
+     * 제목을 못 읽은 창(스크롤로 제목이 잘린 경우)은 **칸 이름 조합**으로 알아본다.
+     * 이 화면은 길어서 위·아래로 나뉘어 읽히므로, **반쪽만 보이는 화면도** 로지 상세로 알아보아야
+     * [LogiDetailHold] 가 두 반쪽을 이어 붙일 수 있다 (v1.1.50):
+     *
+     * - **상단만** — `발주사 이용개시번호`(또는 두 줄로 접힌 `이용개시번호`)와 `요금` 칸
+     *   (`92201484897`·`요금 0원`만 보이고 `출발지`·`도착지`는 아직 화면 밖)
+     * - **하단만** — `출발지`·`도착지` 칸과 로지 상세에만 있는 `오더번호` 또는 `고객ID`
+     *   (다른 앱에는 이 조합이 없다 — 콜마너는 `지사명`·`고객명`·`운행번호`·`적요`)
+     * - 예전 규칙 — `오더번호` + `출발지` + `도착지` + (`고객ID`·`입금액`·`상황실`·`발주사 이용개시번호`)
+     *
+     * 실기기 2026-12-29 00:04 제보(㎠`55524`·`55526`): `상세완료정보`를 위·아래로 나눠 열었을 때
+     * 상단에는 `발주사 이용개시번호 92201484897`·`요금 0원`, 하단에는 `출발지`·`도착지`·`오더번호 1355993101` 이
+     * 보였다. 제목이 잘린 화면에서도 두 반쪽이 버려지지 않아야 오더 번호를 놓치지 않는다.
      */
     fun isDetailScreen(texts: List<String>): Boolean {
         val lines = texts.map { norm(it) }.filter { it.isNotEmpty() }
         if (lines.isEmpty()) return false
         if (lines.any { it == TITLE_DISPATCH || it == TITLE_COMPLETE }) return true
         val labels = lines.toHashSet()
+        // ① 상단만 — 로지 상세에만 있는 `발주사 이용개시번호` 칸과 `요금` 칸
+        val hasLaunch = "발주사 이용개시번호" in labels || "이용개시번호" in labels ||
+            lines.any { LAUNCH_INLINE.containsMatchIn(it) }
+        val hasFareLabel = "요금" in labels || lines.any { it.startsWith("요금") && it.length > 2 }
+        if (hasLaunch && hasFareLabel) return true
+        // ② 하단만 — `출발지`·`도착지` 칸과 로지 상세에만 있는 `오더번호`(또는 `고객ID`+`차량번호`)
+        if ("출발지" in labels && "도착지" in labels &&
+            ("오더번호" in labels || ("고객ID" in labels && "차량번호" in labels))
+        ) return true
+        // ③ 예전 규칙 — 오더번호 + 출발지 + 도착지 + 로지 상세에만 있는 칸 하나
         if ("오더번호" !in labels || "출발지" !in labels || "도착지" !in labels) return false
         return labels.any { it == "고객ID" || it == "입금액" || it == "상황실" || it == "발주사 이용개시번호" }
     }

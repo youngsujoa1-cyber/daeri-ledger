@@ -79,6 +79,32 @@ object CallExternalKey {
     }
 
     /**
+     * 토큰의 **종류**(번호 칸) — 마지막 `:` 앞까지 (`logi:order:1355…` → `logi:order:`).
+     *
+     * 한 콜에는 같은 종류의 번호가 하나뿐이다 — `오더번호`가 두 개, `운행번호`가 두 개 붙지 않는다.
+     * 그래서 같은 종류인데 값이 다르면 **서로 다른 콜**이다 (v1.1.50).
+     */
+    fun family(token: String): String {
+        val at = token.lastIndexOf(':')
+        return if (at > 0) token.substring(0, at + 1) else token
+    }
+
+    /**
+     * 두 키가 **서로 다른 콜을 가리키는지** — 같은 종류의 번호(예: `logi:order:`)가 둘 다 있는데 값이 다를 때 (v1.1.50).
+     *
+     * `logi:launch:A` ↔ `logi:order:B` 처럼 종류가 다르면 다툼이 아니다(같은 오더의 위·아래 번호일 수 있다).
+     * 같은 종류인데 값이 다르면(오더번호 A ↔ B) 두 콜은 절대 같은 오더가 아니다 —
+     * 같은 구간·같은 요금이어도 새 콜로 받아야 한다.
+     */
+    fun conflicts(a: String?, b: String?): Boolean {
+        val left = tokens(a)
+        if (left.isEmpty()) return false
+        val right = tokens(b)
+        if (right.isEmpty()) return false
+        return left.any { l -> right.any { r -> l != r && family(l) == family(r) } }
+    }
+
+    /**
      * 기존 키를 지키며 새 토큰을 보탠다 — **빈 값이 기존 번호를 덮어쓰지 않는다**.
      *
      * 한 화면(상단: `발주사 이용개시번호`)에서 먼저 잡힌 콜에 다른 화면(하단: `오더번호`)의 번호를

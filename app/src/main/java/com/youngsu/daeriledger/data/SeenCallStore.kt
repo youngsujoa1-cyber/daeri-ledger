@@ -450,6 +450,16 @@ class SeenCallStore(context: Context) {
         //   고유 번호는 콜 하나에 한 번만 붙으므로 이 검사를 모든 시간 창 규칙보다 먼저 본다.
         if (newExternalKey.isNotBlank()) {
             findExternalKeyTwin(programId, newExternalKey)?.let { return it }
+            // 0-0-0. **번호가 한쪽에만 있거나, 같은 오더의 다른 종류 번호만 있는 줄** (v1.1.50)
+            //   실기기 제보(2026-12-29 01:18): 22:03 로지 `정자동 → 운중동` 50,000원(번호 없음) 줄에
+            //   00:04 상세완료정보에서 처음 본 `발주사 이용개시번호`·`오더번호`를 보탠 뒤, 01:18 요금이
+            //   57,000원으로 정정돼 다시 보였더니 다른 콜로 잡혔다. 00:04 화면을 절반만
+            //   (상단 `발주사 이용개시번호`만) 읽었거나 00:04 를 놓쳐 22:03 줄에 번호가 비어 있으면
+            //   위 `findExternalKeyTwin` 은 겹치는 번호를 찾지 못한다. 번호가 서로 다툼 없이
+            //   같은 구간의 잡은 콜을 가리키면 **그 줄로 받아들이고** [CallIntake] 가 번호를 보태게 한다.
+            if (newStatus == CallStatus.COMPLETED) {
+                findKeyAdoptionTwin(programId, fromPlace, toPlace, now, newExternalKey)?.let { return it }
+            }
         }
         // 0-000. **요금이 잠시 `0원` 으로 보이는 잡은 콜** (v1.1.48) — 사무실이 요금을 고치는 동안 화면에
         //   `0원` 이 잠깐 보여도 같은 콜의 새 줄을 만들지 않는다. 금액을 견주지 않고 같은 프로그램·
@@ -496,14 +506,14 @@ class SeenCallStore(context: Context) {
             if (fromPlace.isBlank() || isLabelPlace(fromPlace)) {
                 findSameDestinationDriven(programId, toPlace, amount, now)?.let { return it }
             }
-            findDrivenTwin(programId, fromPlace, toPlace, amount, now)?.let { return it }
+            findDrivenTwin(programId, fromPlace, toPlace, amount, now, newExternalKey)?.let { return it }
             // 6. 요금만 바뀐 같은 콜 — `0원` → 실제 요금(법인콜), 요금 정정 (v1.0.51)
-            findFareChangedTwin(programId, fromPlace, toPlace, amount, now)?.let { return it }
+            findFareChangedTwin(programId, fromPlace, toPlace, amount, now, newExternalKey)?.let { return it }
         }
         // 7. 같은 도착지·같은 금액 (2시간) — 출발지 표기만 달라진 같은 콜의 화면 전환 (v1.0.55 · v1.0.64)
         //    상세(잡은 콜) 화면에서 출발지가 다르게 읽힌 경우만 본다 — 스쳐간 떴던 콜끼리 묶지 않는다
         if (newStatus.isDriven) {
-            findSameDestinationTwin(programId, fromPlace, toPlace, amount, now, viaPlace)?.let { return it }
+            findSameDestinationTwin(programId, fromPlace, toPlace, amount, now, viaPlace, newExternalKey)?.let { return it }
         }
         val since = now - maxOf(windowMs, SAME_ROUTE_WINDOW_MS)
         var mergeCandidate: SeenCall? = null
@@ -516,6 +526,8 @@ class SeenCallStore(context: Context) {
         ).use { c ->
             while (c.moveToNext()) {
                 val call = c.toSeenCall()
+                // v1.1.50 — 같은 종류의 번호가 다른 값이면 다른 오더다 — 같은 구간·같은 요금이어도 새 콜
+                if (CallExternalKey.conflicts(call.externalKey, newExternalKey)) continue
                 val sameProgram = call.programId == programId
                 val inFastWindow = call.capturedAt >= now - windowMs
                 if (sameProgram && inFastWindow && (amount <= 0 || call.amount <= 0 || call.amount == amount)) {
@@ -532,7 +544,7 @@ class SeenCallStore(context: Context) {
                 }
             }
         }
-        return routeTwin ?: mergeCandidate ?: findPlaceTwin(programId, fromPlace, toPlace, amount, now)
+        return routeTwin ?: mergeCandidate ?: findPlaceTwin(programId, fromPlace, toPlace, amount, now, newExternalKey)
     }
 
     /**
@@ -561,6 +573,96 @@ class SeenCallStore(context: Context) {
             }
         }
         return null
+    }
+
+    /**
+     * **번호가 비어 있던 줄에 이번 화면의 고유 번호를 받아들이는 짝** (v1.1.50).
+     *
+     * 실기기 제보(2026-12-29 01:18): 22:03 로지 `정자동 → 운중동` 50,000원 배차 카드에는 번호가 없다.
+     * 00:04 에 열었던 `상세완료정보`(㎠`55524`·`55526`)에서 `발주사 이용개시번호 92201484897`·
+     * `오더번호 1355993101` 을 보았지만, 스크를/화면 읽기가 한쪽만 들어와 번호가 줄에 끝까지 붙지 못했거나
+     * 00:04 읽기를 놓쳤더니 01:18 에 요금 57,000원으로 정정된 같은 오더가 **새 줄**로 들어갔다.
+     *
+     * 합치는 조건(모두 만족):
+     * - [DRIVEN_DEDUPE_WINDOW_MS](24시간) 안 · 같은 프로그램 · **잡은 콜**
+     * - 같은 오더를 가리키는 번호가 서로 다투지 않는다 ([CallExternalKey.conflicts] 가 `false`) —
+     *   기존 줄에 번호가 없거나, 다른 종류(상단 `발주사 이용개시번호`만 / 하단 `오더번호`만) 토큰뿐일 때.
+     *   같은 종류의 번호가 다른 값이면(오더번호 A ↔ B) 다른 오더이므로 건너뛴다.
+     * - 구간이 같은 곳 ([PlaceNormalizer.samePlace]) — 번호 없는 카드에서 읽은 `분당정자` 와
+     *   상세의 `분당정자동.우텐더정자점` 같은 표기 차이는 같은 곳이다.
+     *
+     * 금액은 견주지 않는다 — 요금을 고치는 중인 오더를 다시 연 화면이라 금액이 달라졌을 수 있고,
+     * [CallIntake] 가 같은 오더의 요금 정정으로 반영한다.
+     */
+    private fun findKeyAdoptionTwin(
+        programId: String,
+        fromPlace: String,
+        toPlace: String,
+        now: Long,
+        incomingKey: String
+    ): SeenCall? {
+        if (incomingKey.isBlank()) return null
+        if (fromPlace.isBlank() || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ?",
+            arrayOf((now - DRIVEN_DEDUPE_WINDOW_MS).toString(), programId),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (!call.status.isDriven) continue
+                if (CallExternalKey.overlaps(call.externalKey, incomingKey)) continue
+                if (CallExternalKey.conflicts(call.externalKey, incomingKey)) continue
+                if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
+                if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
+                // 두 구간의 상세 주소가 모두 적혔고 다르면 다른 곳에서 띠난 콜이다 — 받아들이지 않는다
+                if (concreteRouteDiffers(call.fromPlace, call.toPlace, fromPlace, toPlace)) continue
+                return call
+            }
+        }
+        return null
+    }
+
+    /**
+     * 두 구간이 **글로 뚜렷이 다른 곳**인지 (v1.1.50) — 한쪽이 동 이름뿐(`정자동`·`운중동`)이면
+     * 어느 건물인지 알 수 없으므로 "다른 곳"으로 단정하지 않는다 ([hasConcreteDetail] 과 같은 결).
+     *
+     * `정자동 젤존빌딩 → 수내동` ↔ `정자동 백궁빌딩 → 수내동` 이면 `true` — 다른 건물에서 띠난 다른 콜이다.
+     */
+    private fun concreteRouteDiffers(
+        storedFrom: String,
+        storedTo: String,
+        fromPlace: String,
+        toPlace: String
+    ): Boolean {
+        if (hasConcreteDetail(storedFrom, fromPlace) && !sameDetailTolerant(storedFrom, fromPlace)) return true
+        if (hasConcreteDetail(storedTo, toPlace) && !sameDetailTolerant(storedTo, toPlace)) return true
+        return false
+    }
+
+    /** 동 이름 뒤 괄호 구분 기호 — `운중동)분당운중동…` → `운중동 분당운중동…` (v1.1.50) */
+    private val DONG_PAREN_TAG = Regex("""(?<=[동읍면리])\s*[)）]\s*""")
+
+    /** 견주기용 글자 — 앞뒤 공백·괄호 구분 기호·띄어쓰기를 털어낸다 (v1.1.50) */
+    private fun detailTight(text: String): String =
+        PlaceNormalizer.clean(text).replace(DONG_PAREN_TAG, " ").replace(" ", "")
+
+    /**
+     * 상세 주소가 같은 곳인지 — [PlaceNormalizer.sameDetailPlace] 에 **한쪽이 다른 쪽을 담고 있는 경우**를 더한다 (v1.1.50).
+     *
+     * `분당운중동.산운1단…`(목록 카드에서 잘린 주소) ↔ `운중동)분당운중동.산운1단지월든힐스`(상세 주소) 처럼
+     * 같은 건물을 화면에 따라 다르게 적은 경우다. `정자동 젤존빌딩` ↔ `정자동 백궁빌딩` 처럼 다른 건물은
+     * 서로를 담고 있지 않아 `false` 다.
+     */
+    private fun sameDetailTolerant(a: String, b: String): Boolean {
+        if (PlaceNormalizer.sameDetailPlace(a, b)) return true
+        val left = detailTight(a)
+        val right = detailTight(b)
+        if (left.isEmpty() || right.isEmpty()) return false
+        val shorter = if (left.length <= right.length) left else right
+        val longer = if (left.length <= right.length) right else left
+        return shorter.length >= 4 && longer.contains(shorter)
     }
 
     /**
@@ -827,7 +929,9 @@ class SeenCallStore(context: Context) {
         fromPlace: String,
         toPlace: String,
         amount: Int,
-        now: Long
+        now: Long,
+        /** 새로 읽힌 화면의 고유 번호 — 서로 다른 오더(번호가 다툼)면 같은 콜로 묶지 않는다 (v1.1.50) */
+        newExternalKey: String = ""
     ): SeenCall? {
         if (amount <= 0) return null
         db.query(
@@ -841,6 +945,8 @@ class SeenCallStore(context: Context) {
                 if (call.programId != programId) continue
                 if (!call.status.isDriven) continue
                 if (call.amount != amount) continue
+                // 같은 종류의 번호(오더번호)가 두 값으로 다툼하면 다른 오더다 — 같은 구간·요금이어도 새 콜 (v1.1.50)
+                if (CallExternalKey.conflicts(call.externalKey, newExternalKey)) continue
                 // 2시간 안에(그 사이 다른 콜을 잡지 않고) 다시 읽혔다 — 목록 ↔ 상세 화면 전환이다.
                 // 동/면만 같아도 같은 콜 (v1.0.58 · v1.0.64 2시간)
                 val nearChange = call.capturedAt >= now - DETAIL_WINDOW_MS &&
@@ -1123,7 +1229,9 @@ class SeenCallStore(context: Context) {
         amount: Int,
         now: Long,
         /** 새로 읽힌 화면의 경유지 — 기존 줄에 비어 있을 때만 채운다 (v1.1.39) */
-        viaPlace: String = ""
+        viaPlace: String = "",
+        /** 새로 읽힌 화면의 고유 번호 — 서로 다른 오더(번호가 다툼)면 같은 콜로 묶지 않는다 (v1.1.50) */
+        newExternalKey: String = ""
     ): SeenCall? {
         if (amount <= 0 || toPlace.isBlank()) return null
         db.query(
@@ -1134,6 +1242,8 @@ class SeenCallStore(context: Context) {
         ).use { c ->
             while (c.moveToNext()) {
                 val call = c.toSeenCall()
+                // 같은 종류의 번호가 다른 값이면 다른 오더다 — 같은 도착지·같은 요금이어도 새 콜 (v1.1.50)
+                if (CallExternalKey.conflicts(call.externalKey, newExternalKey)) continue
                 if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue
                 // 출발지가 서로 다른 동으로 분명하게 읽혔다 — 화면 전환이 아니라 다른 곳에서 떠난 콜이다 (v1.0.64)
                 val differentTown = PlaceNormalizer.dongOf(call.fromPlace).isNotEmpty() &&
@@ -1220,7 +1330,9 @@ class SeenCallStore(context: Context) {
         fromPlace: String,
         toPlace: String,
         amount: Int,
-        now: Long
+        now: Long,
+        /** 새로 읽힌 화면의 고유 번호 — 서로 다른 오더(번호가 다툼)면 같은 콜로 묶지 않는다 (v1.1.50) */
+        newExternalKey: String = ""
     ): SeenCall? {
         if (amount <= 0) return null
         db.query(
@@ -1234,10 +1346,23 @@ class SeenCallStore(context: Context) {
                 // 잡은 콜, 또는 아직 요금을 못 읽은 `0원` 줄만 본다 — 요금이 찍힌 떴던 콜은 각각 남긴다
                 if (!call.status.isDriven && call.amount > 0) continue
                 if (call.amount == amount) continue // 같은 요금은 [findDrivenTwin] 이 먼저 잡는다
+                // 같은 종류의 번호(오더번호 A ↔ B)가 다르면 다른 오더다 — 금액이 달라도 새 콜 (v1.1.50)
+                if (CallExternalKey.conflicts(call.externalKey, newExternalKey)) continue
                 if (!sameRoutePlace(call.fromPlace, fromPlace)) continue
                 if (!sameRoutePlace(call.toPlace, toPlace)) continue
-                // 그 콜을 잡은 뒤에 다른 콜을 새로 잡았으면 이 줄의 차단은 이미 풀렸다
-                if (hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)) continue
+                // v1.1.50 — **오더 번호를 아는 잡은 콜**은 그 뒤 다른 콜을 잡았더라도 차단을 풀지 않는다.
+                //   실기기 제보(2026-12-29 01:18): 22:03 로지 `정자동 → 운중동` 50,000원 → 00:04 `상세완료정보`에서
+                //   `발주사 이용개시번호`·`오더번호`를 보았고 → 01:18 요금이 57,000원으로 정정돼 다시 보였다.
+                //   중간에 다른 콜(`22:36 카카오T`·`23:25 콜마너`·`00:34 카카오T`·`01:18 신갈동`)이 네 건 끼어
+                //   v1.0.51 차단 해제가 걸려 57,000원이 새 줄로 들어갔다. 오더 번호는 콜 하나에 한 번만 붙으므로,
+                //   번호를 아는 줄은 같은 구간의 요금 변경 화면(완료 목록 카드처럼 번호가 안 보이는 재읽기 포함)을
+                //   새 콜로 갈라내지 않는다. 다만 두 구간의 상세 주소가 뚜렷이 다르면(정자동 젤존빌딩 ↔ 백궁빌딩) 다른 콜이다.
+                if (call.externalKey.isNotBlank()) {
+                    if (concreteRouteDiffers(call.fromPlace, call.toPlace, fromPlace, toPlace)) continue
+                } else if (hasNewerDifferentDrivenCall(fromPlace, toPlace, call.capturedAt, now)) {
+                    // 번호 없는 줄은 전부터 다른 콜을 잡았으면 차단을 푼다 (v1.0.51)
+                    continue
+                }
                 return call
             }
         }
@@ -1272,7 +1397,9 @@ class SeenCallStore(context: Context) {
         fromPlace: String,
         toPlace: String,
         amount: Int,
-        now: Long
+        now: Long,
+        /** 새로 읽힌 화면의 고유 번호 — 서로 다른 오더(번호가 다툼)면 같은 콜로 묶지 않는다 (v1.1.50) */
+        newExternalKey: String = ""
     ): SeenCall? {
         if (amount <= 0) return null
         db.query(
@@ -1285,6 +1412,7 @@ class SeenCallStore(context: Context) {
                 val call = c.toSeenCall()
                 if (call.programId != programId) continue
                 if (call.amount != amount) continue
+                if (CallExternalKey.conflicts(call.externalKey, newExternalKey)) continue
                 if (call.autoEntered || call.rideId > 0L) continue
                 if (!PlaceNormalizer.samePlace(call.fromPlace, fromPlace)) continue
                 if (!PlaceNormalizer.samePlace(call.toPlace, toPlace)) continue

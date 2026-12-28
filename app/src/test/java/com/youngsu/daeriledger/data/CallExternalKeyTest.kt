@@ -70,4 +70,30 @@ class CallExternalKeyTest {
         assertEquals(listOf(launch, order), CallExternalKey.tokens("$launch|$order"))
         assertEquals(emptyList<String>(), CallExternalKey.tokens(null))
     }
+
+    // ============================================================ v1.1.50 — 번호 다툼(서로 다른 오더)
+
+    @Test
+    fun `같은 종류의 번호가 다른 값이면 서로 다른 오더로본다`() {
+        val stored = "logi:launch:92201484897|logi:order:1355993101"
+        // 같은 종류(오더번호·발주사 이용개시번호)의 값이 다르면 다른 오더다
+        assertTrue(CallExternalKey.conflicts(stored, "logi:order:1355900222"))
+        assertTrue(CallExternalKey.conflicts(stored, "logi:launch:92201490555"))
+        assertTrue(CallExternalKey.conflicts("logi:order:1355993101", "logi:order:1355900222"))
+        // 종류가 다르면 다툼이 아니다 — 상단·하단에서 서로 다른 종류의 번호만 본 경우
+        assertFalse(CallExternalKey.conflicts("logi:launch:92201484897", "logi:order:1355993101"))
+        // 같은 값이면 다툼이 아니라 겹침이다
+        assertFalse(CallExternalKey.conflicts(stored, "logi:order:1355993101"))
+        assertFalse(CallExternalKey.conflicts(stored, "logi:launch:92201484897"))
+        // 한쪽이 비어 있으면 다툼이 없다
+        assertFalse(CallExternalKey.conflicts("", "logi:order:1355900222"))
+        assertFalse(CallExternalKey.conflicts(stored, ""))
+        assertFalse(CallExternalKey.conflicts(null, null))
+        // 종류가 다르면 같은 숫자여도 다툼이 아니다 (다른 칸의 번호)
+        assertFalse(CallExternalKey.conflicts("logi:launch:92201484897", "logi:order:92201484897"))
+        // 콜마너 운행번호·카카오 ID 도 같다
+        assertTrue(CallExternalKey.conflicts("cm:ride:198050332", "cm:ride:198050999"))
+        assertFalse(CallExternalKey.conflicts("cm:ride:198050332", "cm:kakao:507618352"))
+        assertEquals("logi:order:", CallExternalKey.family("logi:order:1355993101"))
+    }
 }

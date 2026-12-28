@@ -1950,6 +1950,114 @@ class ReportPlaceResolverTest {
     fun `v1_1_43 - 지오코딩 예산은 25초 이상, 캐시 버전은 올리지 않는다`() {
         assertTrue(ReportPlaceResolver.GEOCODE_BUDGET_MILLIS >= 25_000L)
         assertTrue(ReportPlaceResolver.ADDRESS_BUDGET_MILLIS >= 10_000L)
-        assertEquals("규칙 변경이 아니므로 정상 좌표 캐시를 다시 날리지 않는다", 3, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
+        // v1.1.50 — 주소에 적힌 시·군·구 단서로 후보를 가리는 규칙이 바뀌어 버전을 올렸다 (3 → 4)
+        assertEquals("시·군·구 단서 규칙(v1.1.50)으로 버전을 올렸다", 4, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
+    }
+
+    // ============================================================ v1.1.50 — `창곡동 → 다산동` 서울 중구 오매칭
+    // 실기기 제보(2026-12-29 04:34, `55559`): 하루 운행 리포트 ⑥ `창곡동 → 다산동`(카카오T · 02:18 ·
+    // 14.6km · 44,000원) 이 **남양주시 다산동**이 아니라 **서울 중구 다산동** 쪽에 찍혔다.
+    // 사용자: `"창곡에서다산이 남양주다"` · `"주소도있었는데"` · `"주소있는건주소로매치안돼?"`.
+    // `다산동` 은 경기 남양주시(다산신도시)와 서울 중구에 둘 다 있고, 콜카드 주소의 `경기 남양주시` 를
+    // 보지 않고 동 이름만 견줘 서울 후보를 통과시켰다.
+
+    /** 경기 남양주시 다산동 4152-1 — callspots.tsv `다산동 셔틀` (37.605791 / 127.156949) */
+    private val namyangjuDasan = GeoPoint(37.605791, 127.156949)
+
+    /** 서울 중구 다산동 — 동 이름만 같은 다른 동네 (숙대입구·용산 쪽) */
+    private val seoulJungguDasan = GeoPoint(37.5540, 127.0080)
+
+    /** 성남 수정구 창곡동(위례) — ⑥ 의 출발지, 주소 대신 배차 때 저장된 GPS */
+    private val changgok = GeoPoint(37.4640, 127.1460)
+
+    /** ⑥ `창곡동 → 다산동` 카카오T 44,000원 — 장부에는 짧게, 콜카드 원문에는 `경기 남양주시` 주소가 있었다 */
+    private fun dasanRide(rawTo: String? = "경기 남양주시 다산동 4152-1") = ride(
+        id = 66L, minute = 138, from = "창곡동", to = "다산동", gross = 44_000,
+        fromGps = changgok
+    )
+
+    private fun dasanReverse(lat: Double, lng: Double): String? = when {
+        PlacePick.distanceKm(lat, lng, seoulJungguDasan.lat, seoulJungguDasan.lng) < 2.0 ->
+            "서울특별시 중구 다산동 100"
+        PlacePick.distanceKm(lat, lng, namyangjuDasan.lat, namyangjuDasan.lng) < 2.0 ->
+            "경기도 남양주시 다산동 4152-1"
+        PlacePick.distanceKm(lat, lng, changgok.lat, changgok.lng) < 2.0 ->
+            "경기도 성남시 수정구 창곡동 123"
+        else -> null
+    }
+
+    @Test
+    fun `v1_1_50 - 창곡동에서 다산동은 콜카드 원문의 경기 남양주시 주소로 찾아 남양주 다산동에 찍힌다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = changgok,
+            callPlaces = mapOf(
+                66L to RideCallPlaces(from = "경기 성남시 수정구 창곡동", to = "경기 남양주시 다산동 4152-1")
+            ),
+            // 기기 Geocoder 처럼 `다산동` 이 들어간 질의에는 서울과 남양주 후보를 함께 돌려준다 (서울이 먼저)
+            lookup = { query, _ ->
+                queries.add(query)
+                if (query.contains("다산")) {
+                    listOf(seoulJungguDasan.lat to seoulJungguDasan.lng, namyangjuDasan.lat to namyangjuDasan.lng)
+                } else emptyList()
+            },
+            reverse = { lat, lng -> dasanReverse(lat, lng) },
+            regionOf = { _, _ -> "성남시 수정구" }
+        )
+        val one = dasanRide()
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO) ?: error("⑥ 다산동 좌표를 못 찾았다 — 물어본 글자: $queries")
+        val toNamyangju = PlacePick.distanceKm(to.lat, to.lng, namyangjuDasan.lat, namyangjuDasan.lng)
+        val toSeoul = PlacePick.distanceKm(to.lat, to.lng, seoulJungguDasan.lat, seoulJungguDasan.lng)
+        assertTrue("남양주 다산동이어야 한다 (남양주까지 ${toNamyangju}km · 서울까지 ${toSeoul}km · ${to.lat}/${to.lng})", toNamyangju < 1.0)
+        assertTrue("서울 중구 다산동이 채택되면 안 된다", toSeoul > 10.0)
+        // 주소의 `남양주시` 를 버리고 `다산동` 만으로 묻지 않는다
+        assertTrue("콜카드 원문 주소에 남양주가 들어간 질의여야 한다 — $queries", queries.any { it.contains("남양주") })
+        // 출발지 창곡동은 저장 GPS 그대로
+        val from = resolver.coordsOf(one, DayReportCalc.Slot.FROM)!!
+        assertEquals(changgok.lat, from.lat, 0.001)
+    }
+
+    @Test
+    fun `v1_1_50 - 주소 꼴 이름 경기 남양주시 다산동 은 서울 중구 후보를 걸러 남양주 다산동으로 찍힌다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = changgok,
+            // 기기 Geocoder 가 서울 중구 후보를 먼저 돌려준다
+            lookup = { _, _ -> listOf(seoulJungguDasan.lat to seoulJungguDasan.lng, namyangjuDasan.lat to namyangjuDasan.lng) },
+            reverse = { lat, lng -> dasanReverse(lat, lng) },
+            regionOf = { _, _ -> "성남시 수정구" }
+        )
+        val point = resolver.resolve("경기 남양주시 다산동 4152-1") ?: error("다산동 좌표를 못 찾았다")
+        val toNamyangju = PlacePick.distanceKm(point.lat, point.lng, namyangjuDasan.lat, namyangjuDasan.lng)
+        val toSeoul = PlacePick.distanceKm(point.lat, point.lng, seoulJungguDasan.lat, seoulJungguDasan.lng)
+        assertTrue("남양주 다산동이어야 한다 (남양주 ${toNamyangju}km · 서울 ${toSeoul}km)", toNamyangju < 1.0)
+    }
+
+    @Test
+    fun `v1_1_50 - 지오코더가 서울 중구 다산동만 돌려줘도 주소 확인으로 버리고 남양주 다산동으로 떨어진다`() {
+        // 기기 Geocoder 가 `경기 남양주시 다산동 …` 질의에도 서울 중구 다산동만 돌려주는 상황
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = changgok,
+            callPlaces = mapOf(
+                66L to RideCallPlaces(from = "경기 성남시 수정구 창곡동", to = "경기 남양주시 다산동 4152-1")
+            ),
+            lookup = { query, _ ->
+                if (query.contains("다산")) listOf(seoulJungguDasan.lat to seoulJungguDasan.lng) else emptyList()
+            },
+            reverse = { lat, lng -> dasanReverse(lat, lng) },
+            regionOf = { _, _ -> "성남시 수정구" }
+        )
+        val one = dasanRide()
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO) ?: error("⑥ 다산동 좌표를 못 찾았다")
+        val toNamyangju = PlacePick.distanceKm(to.lat, to.lng, namyangjuDasan.lat, namyangjuDasan.lng)
+        val toSeoul = PlacePick.distanceKm(to.lat, to.lng, seoulJungguDasan.lat, seoulJungguDasan.lng)
+        assertTrue("서울 중구 다산동은 버리고 남양주 다산동으로 가야 한다 (남양주 ${toNamyangju}km · 서울 ${toSeoul}km)", toNamyangju < 4.0 && toSeoul > 10.0)
     }
 }

@@ -189,12 +189,22 @@ class CallIntake(
             //   번호가 없는 화면으로 금액만 다르게 다시 읽혔을 때만).
             val sameOrder = parsed.externalKey.isNotBlank() &&
                 CallExternalKey.overlaps(duplicate.externalKey, parsed.externalKey)
+            // v1.1.50 — 오더 번호가 **한쪽에만** 있어도(22:03 줄엔 비어 있고 00:04·01:18 상세에만 있거나,
+            //   상단 `발주사 이용개시번호`만 / 하단 `오더번호`만 번갈아 보이는 경우) 서로 다른 주문(같은 종류 번호가
+            //   다름)이 아니면 같은 오더의 요금 정정으로 본다. 실기기 2026-12-29 01:18 로지 `정자동 → 운중동`
+            //   50,000원 → 57,000원 정정이 새 줄로 잡힌 문제.
+            val orderKeyConflict = CallExternalKey.conflicts(duplicate.externalKey, parsed.externalKey)
+            val orderFareCorrection = !orderKeyConflict && !sameOrder && parsed.amount > 0 &&
+                (duplicate.externalKey.isNotBlank() || parsed.externalKey.isNotBlank()) &&
+                (parsed.status == CallStatus.COMPLETED || duplicate.status == CallStatus.COMPLETED)
             // v1.0.51 — 잡은 콜의 요금은 처음 읽힌 값을 지킨다. `0원`(법인콜)이던 줄이면 이번에 읽힌 요금을 채운다.
             // v1.1.48 — 잠시 `0원`(요금 수정 중)으로 온 화면은 기존 요금을 지키고, 같은 오더 번호면 요금 변경을 반영한다.
+            // v1.1.50 — 번호가 한쪽에만 있어도 같은 오더로 묶인 완료 화면이면 요금 정정을 반영한다.
             val nextAmount = when {
                 parsed.amount <= 0 -> duplicate.amount       // `0원` 은 "요금 미정" 표시 — 기존 요금 유지
                 duplicate.amount <= 0 -> parsed.amount       // `0원` 으로 잡혔던 콜의 요금 채우기
                 sameOrder -> parsed.amount                   // 같은 오더의 요금 정정(대기 추가 등)은 새 금액으로
+                orderFareCorrection -> parsed.amount         // 번호가 한쪽에만 있어도 같은 오더의 요금 정정
                 duplicate.status.isDriven -> duplicate.amount
                 else -> parsed.amount
             }

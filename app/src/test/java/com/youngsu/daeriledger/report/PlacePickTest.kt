@@ -384,4 +384,34 @@ class PlacePickTest {
         assertEquals("", PlacePick.leadingTown(""))
         assertEquals("", PlacePick.leadingTown(null))
     }
+
+    // ============================================================ v1.1.50 — 주소의 시·군·구 단서
+    // 실기기 2026-12-29 04:34: ⑥ `창곡동 → 다산동`(카카오T · 14.6km · 44,000원) 이 서울 중구 다산동으로 찍혔다.
+    // 콜카드에 `경기 남양주시 다산동` 주소가 있었는데도 동 이름(다산동)만 견줘 서울 후보를 통과시켰다.
+
+    @Test
+    fun `v1_1_50 - 주소에 적힌 시·도·시·군·구를 단서로 빼낸다`() {
+        assertEquals(listOf("경기", "남양주시"), PlacePick.adminHints("경기 남양주시 다산동 4152-1"))
+        assertEquals(listOf("서울", "강남구"), PlacePick.adminHints("서울 강남구 역삼동)역삼아이파크207동"))
+        assertEquals(listOf("경기도", "성남시", "분당구"), PlacePick.adminHints("경기도 성남시 분당구 정자동 159-1"))
+        // 동·읍·면 이름만 있으면 시·군·구 단서는 없다
+        assertEquals(emptyList<String>(), PlacePick.adminHints("다산동"))
+        assertEquals(emptyList<String>(), PlacePick.adminHints("정자동백궁프라자1차지하1층"))
+        assertEquals(emptyList<String>(), PlacePick.adminHints("내정로107번길"))
+        assertEquals(emptyList<String>(), PlacePick.adminHints(null))
+    }
+
+    @Test
+    fun `v1_1_50 - 역변환 주소가 이름에 적힌 시·군·구와 같은 지역인지 본다`() {
+        val hints = PlacePick.adminHints("경기 남양주시 다산동 4152-1")
+        assertTrue(PlacePick.regionMatchesHint("경기도 남양주시 다산동 4152-1", hints))
+        // 서울 중구 다산동은 동 이름만 같을 뿐 다른 지역이다
+        assertTrue(!PlacePick.regionMatchesHint("서울특별시 중구 다산동 100", hints))
+        assertTrue(!PlacePick.regionMatchesHint("", hints))
+        // 끝 행정 글자가 달라도 뿌리가 같으면 같은 지역 (`경기도` ↔ `경기`, `남양주시` ↔ `남양주`)
+        assertTrue(PlacePick.regionMatchesHint("경기 남양주 다산동", hints))
+        // 주소 꼴 이름에는 다른 시를 앞에 붙이지 않는다
+        assertNull(PlacePick.qualified("성남시 수정구", "경기 남양주시 다산동 4152-1"))
+        assertEquals("성남시 시흥동", PlacePick.qualified("성남시", "시흥동"))
+    }
 }

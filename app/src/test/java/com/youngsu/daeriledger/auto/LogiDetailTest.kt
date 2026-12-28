@@ -672,4 +672,74 @@ class LogiDetailTest {
         val next = hold.resolve(roji, LogiDetailParser.read(otherTop)!!, 120_000L)
         assertNull("번호가 다른 새 콜의 상단에 앞 콜의 지명을 물려주면 안 됩니다", next)
     }
+
+    // ============================================================ v1.1.50 — 제목이 잘린 반쪽 상세 화면
+    // 실기기 캡처 `55524`(상단) · `55526`(하단) — 2026-12-29 00:04 `상세완료정보`.
+    // 상단에는 `발주사 이용개시번호 92201484897`·`요금 0원`, 하단에는 `출발지`·`도착지`·`오더번호 1355993101` 이 보인다.
+
+    private val top55524minusTitle = listOf(
+        "상황실", "07089490500", "전화", "굿서비스 굿서비스", "발주사 이용개시번호", "92201484897",
+        "요금", "0원", "서명", "입금액", "0원", "고객", "법인", "법인명:삼성전자.␐ 백종수/부사장/기획팀/",
+        "삼성전자", "메모", "★운행종료지종료하지말것/", "차변&지정석보고및기재요망★",
+        "[회사]수원시 영통구 삼성로 129(매탄동) 삼성전자",
+        "[자택]분당운중동.산운1단지월든힐스108동", "[차량]G80-195누9112(R4지하2층)", "적요",
+        "[굿서비스 07089490500 19:37]", "[대기1시간36분]할증1.0/편도/",
+        "배정후두분문자(접)010-6249-0996+", "(부사장님)010-8691-9700", "고객과의 거리: 3714미터",
+        "★대기,경유 발생시 종료후 상황실연락必★", "전화", "000-0000-3643", "전화",
+        "경로 안내", "출발지 지도", "특이사항입력", "갱신", "닫기"
+    )
+
+    private val bottom55526minusTitle = listOf(
+        "메모", "[회사]수원시 영통구 삼성로 129(매탄동) 삼성전자",
+        "[자택]분당운중동.산운1단지월든힐스108동", "[차량]G80-195누9112(R4지하2층)", "적요",
+        "[굿서비스 07089490500 19:37]", "[대기1시간36분]할증1.0/편도/",
+        "배정후두분문자(접)010-6249-0996+", "(부사장님)010-8691-9700", "고객과의 거리: 3714미터",
+        "★대기,경유 발생시 종료후 상황실연락必★", "전화", "000-0000-3643", "전화2", "전화",
+        "출발지", "20:00/분당정자동.우텐더정자점", "상세:경기 성남시 분당구 정자동 116-2 우텐더정자점",
+        "정자점", "도착지", "경기 성남시", "운중동)분당운중동.산운1단지월든힐스",
+        "고객ID", "오더번호", "1355993101", "차량번호", "G80195누911",
+        "경로 안내", "출발지 지도", "특이사항입력", "갱신", "닫기"
+    )
+
+    @Test
+    fun `v1_1_50 - 제목이 잘려도 상단만 보이는 화면을 로지 상세로 알아본다`() {
+        val fields = LogiDetailParser.read(top55524minusTitle)
+        assertNotNull("제목이 없는 상단을 로지 상세로 알아보지 못했어요", fields)
+        assertEquals(0, fields!!.amount)
+        assertTrue(fields.fareRead)
+        assertEquals("92201484897", fields.clientOrderNo)
+        assertFalse(fields.hasRoute)
+        assertTrue(CallScreenParser.parseAll(top55524minusTitle).isEmpty())
+    }
+
+    @Test
+    fun `v1_1_50 - 제목이 잘려도 출발지·도착지·오더번호가 보이는 하단만 로지 상세로 알아본다`() {
+        val fields = LogiDetailParser.read(bottom55526minusTitle)
+        assertNotNull("제목이 없는 하단을 로지 상세로 알아보지 못했어요", fields)
+        assertEquals("1355993101", fields!!.orderNo)
+        assertEquals("20:00/분당정자동.우텐더정자점", fields.fromPlace)
+        assertEquals("정자동", PlaceNormalizer.shortArea(fields.fromPlace))
+        assertEquals("운중동)분당운중동.산운1단지월든힐스", fields.toPlace)
+        assertFalse(fields.hasFare)
+        // 고객ID 값이 비어 이름표가 안 읽혀도 오더번호만으로 로지 상세다
+        val noCustomerLabel = bottom55526minusTitle.filterNot { it == "고객ID" }
+        assertNotNull(LogiDetailParser.read(noCustomerLabel))
+    }
+
+    @Test
+    fun `v1_1_50 - 제목 없는 상단·하단을 이어 붙이면 0원 완료 콜로 두 번호가 모두 남는다`() {
+        val hold = LogiDetailHold()
+        val roji = "com.logisoft.Logi4"
+        assertNull("상단만으로는 지명이 없어 콜이 아닙니다", hold.resolve(roji, LogiDetailParser.read(top55524minusTitle)!!, 1_000L))
+        val merged = hold.resolve(roji, LogiDetailParser.read(bottom55526minusTitle)!!, 3_000L)
+        assertNotNull("제목 없는 상단·하단을 잇지 못했어요", merged)
+        assertEquals(0, merged!!.amount)
+        assertEquals("92201484897", merged.clientOrderNo)
+        assertEquals("1355993101", merged.orderNo)
+        val call = CallScreenParser.logiDetailCall(merged)!!
+        assertEquals(0, call.amount)
+        assertEquals("logi:launch:92201484897|logi:order:1355993101", call.externalKey)
+        assertEquals("정자동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("운중동", PlaceNormalizer.shortArea(call.toPlace))
+    }
 }

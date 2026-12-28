@@ -272,8 +272,14 @@ android {
         //  · CallIntake: `0원` 운행 완료(COMPLETED) 화면은 자동으로 장부에 새 운행을 만들지 않는다(잡은 콜 대기로만 두고 실제 요금이 오면 등록)
         //    — 법인 후불 `0원` 배차(ASSIGNED) 콜의 기존 자동 등록 규칙(v1.1.1)은 그대로
         //  · 두 겹 모두 기존 파싱/정산/DB(v11) 로직과 새 권한 0개
-        versionCode = 90
-        versionName = "1.1.49"
+        // 대리장부 v1.1.50 — 로지 오더번호·금액변경 중복 수정 (2026-12-29)
+        //  · SeenCallStore.findKeyAdoptionTwin: 번호가 비어 있던 줄·다른 종류 번호만 있던 줄에 같은 구간 완료 화면의
+        //    번호를 받아들이고(번호 다툼이 없을 때만), findFareChangedTwin 은 오더 번호를 아는 줄의 요금 변경을
+        //    다른 콜 뒤에도 차단 유지 — 실기기 22:03 50,000 → 00:04 상세완료정보 → 01:18 57,000 새 줄 방지
+        //  · CallExternalKey.conflicts: 같은 종류 번호가 다르면 다른 오더 (같은 구간·요금이어도 새 콜)
+        //  · LogiDetailParser.isDetailScreen: 제목이 잘린 상/하단 반쪽 상세 화면도 로지 상세로 인식
+        versionCode = 91
+        versionName = "1.1.50"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
