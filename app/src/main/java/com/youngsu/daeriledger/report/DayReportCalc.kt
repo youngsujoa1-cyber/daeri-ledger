@@ -179,6 +179,10 @@ object DayReportCalc {
      * @param expenses 그 영업일 지출 합계 (앱 화면 보조 줄에 쓴다)
      * @param coordsOf 장부에 저장된 **실제 GPS 좌표** — 있으면 지명 지오코딩보다 먼저 쓴다 (v1.1.1)
      * @param pointOf 이름 → 좌표 (지도에 그릴 좌표). 없으면 null
+     * @param blockedOf `coordsOf` 가 **일부러 비운 칸**인지 (v1.1.52) — true 인 칸은 단서 없는 짧은 지명으로
+     *   [pointOf] 2차 폴백을 다시 묻지 않는다. `광주고산동…` 원문을 단서(`광주`)로 가렸는데 확인된 자리가
+     *   없어 비운 칸을 `고산동` 만으로 다시 찾으면 의정부시 고산동 같은 동명이인이 찍히기 때문이다.
+     *   원문 자체가 없는 일반·수동 콜은 false 그대로다
      */
     fun build(
         day: LocalDate,
@@ -188,7 +192,8 @@ object DayReportCalc {
         cutoffHour: Int = 12,
         expenses: Int = 0,
         coordsOf: ((Ride, Slot) -> GeoPoint?)? = null,
-        pointOf: (String) -> GeoPoint? = { null }
+        pointOf: (String) -> GeoPoint? = { null },
+        blockedOf: ((Ride, Slot) -> Boolean)? = null
     ): Report {
         // 정렬은 '영업일 안에서의 시각' 기준 — 장부는 새벽 콜을 그 영업일 날짜로 저장하기 때문에
         // (예: 영업일 12/11 의 02:10 콜 = 12/11 02:10) 그냥 시각으로 줄 세우면 자정을 넘긴 새벽 콜이
@@ -216,12 +221,14 @@ object DayReportCalc {
             if (index > 0 && !waitComputed && gap >= WAIT_GAP_MINUTES) legacyWaitTotal += gap
             recordedDrive += ride.durationMinutes.toLong()
             if (index < sorted.size - 1) driveBeforeLast += ride.durationMinutes.toLong()
+            // v1.1.52 — coordsOf 가 단서 있는 원문으로 찾다가 일부러 비운 칸(blockedOf)은 장부의 짧은 지명
+            //  (`고산동`)으로 pointOf 2차 폴백을 다시 묻지 않는다 — 단서가 빠진 이름은 동명이인(의정부 고산동)에 찍힌다
             val fromPoint = coordsOf?.invoke(ride, Slot.FROM)
-                ?: ride.fromPlace.takeIf { it.isNotBlank() }?.let(pointOf)
+                ?: ride.fromPlace.takeIf { it.isNotBlank() && blockedOf?.invoke(ride, Slot.FROM) != true }?.let(pointOf)
             val viaPoint = coordsOf?.invoke(ride, Slot.VIA)
-                ?: ride.viaPlace.takeIf { it.isNotBlank() }?.let(pointOf)
+                ?: ride.viaPlace.takeIf { it.isNotBlank() && blockedOf?.invoke(ride, Slot.VIA) != true }?.let(pointOf)
             val toPoint = coordsOf?.invoke(ride, Slot.TO)
-                ?: ride.toPlace.takeIf { it.isNotBlank() }?.let(pointOf)
+                ?: ride.toPlace.takeIf { it.isNotBlank() && blockedOf?.invoke(ride, Slot.TO) != true }?.let(pointOf)
             // v1.1.5 — 거리: 손님 태운 구간(출발→경유→도착) 과 직전 콜 뒤 공차 이동
             val paidKm = kmAlong(listOfNotNull(fromPoint, viaPoint, toPoint))
             // v1.1.43 — 공차 이동은 **직전 콜의 도착지 좌표를 아는 경우에만** 잰다.

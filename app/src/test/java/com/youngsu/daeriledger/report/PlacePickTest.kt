@@ -457,8 +457,10 @@ class PlacePickTest {
 
     @Test
     fun `v1_1_51 - 단서와 동 이름을 붙여 다시 물어볼 질의를 만든다`() {
+        // v1.1.52 — `광주` 는 광주광역시와 이름이 겹치는 시·군이라 도까지 붙인 질의(`경기 광주시 고산동`·
+        //  `경기도 광주시 고산동`)도 함께 만든다
         assertEquals(
-            listOf("광주 고산동", "광주시 고산동"),
+            listOf("광주 고산동", "광주시 고산동", "경기 광주시 고산동", "경기도 광주시 고산동"),
             PlacePick.hintTownQueries("광주고산동.오포자이디오브4블록405동|", "고산동")
         )
         assertEquals(
@@ -478,5 +480,35 @@ class PlacePickTest {
         assertEquals(emptyList<String>(), PlacePick.hintTownQueries("경기 고산동", "고산동"))
         assertEquals(emptyList<String>(), PlacePick.hintTownQueries("정자동", "정자동"))
         assertEquals(emptyList<String>(), PlacePick.hintTownQueries("광주고산동", ""))
+    }
+
+    // ============================================================ v1.1.52 — 광역시 이름과 겹치는 `광주`
+    // v1.1.51 의 `광주 고산동`·`광주시 고산동` 질의는 기기 Geocoder 가 광주광역시로 해석해 120km 컷에 걸려 버릴 수 있다.
+
+    @Test
+    fun `v1_1_52 - 광역시와 겹치는 광주는 도까지 붙인 질의를 함께 만들고 광주광역시를 적은 이름에는 안 붙인다`() {
+        assertEquals(
+            listOf("광주 고산동", "광주시 고산동", "경기 광주시 고산동", "경기도 광주시 고산동"),
+            PlacePick.hintTownQueries("광주고산동.오포자이디오브4블록405동|", "고산동")
+        )
+        // 띄어 쓴 `광주시 고산동` 도 같은 도 질의를 함께 묻고, 자기 자신은 뺀다
+        assertEquals(
+            listOf("광주 고산동", "경기 광주시 고산동", "경기도 광주시 고산동"),
+            PlacePick.hintTownQueries("광주시 고산동", "고산동")
+        )
+        // 광역시를 분명히 적은 이름에는 경기도 광주시 질의를 더하지 않는다
+        assertEquals(
+            listOf("광주 고산동"),
+            PlacePick.hintTownQueries("광주광역시 고산동", "고산동")
+        )
+        // 겹치지 않는 시·군(용인·남양주)은 종전 그대로
+        assertEquals(
+            listOf("용인 구갈동", "용인시 구갈동"),
+            PlacePick.hintTownQueries("용인구갈동.기흥ICT밸리A동||", "구갈동")
+        )
+        assertEquals(
+            listOf("남양주 다산동", "남양주시 다산동"),
+            PlacePick.hintTownQueries("경기 남양주시 다산동 4152-1", "다산동")
+        )
     }
 }

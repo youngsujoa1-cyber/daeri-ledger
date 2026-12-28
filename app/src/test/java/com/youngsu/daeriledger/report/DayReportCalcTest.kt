@@ -463,6 +463,23 @@ class DayReportCalcTest {
     }
 
     @Test
+    fun `v1_1_52 - 일부러 비운 칸은 짧은 지명 pointOf 2차 폴백을 다시 묻지 않는다`() {
+        // v1.1.52 — `광주고산동…` 원문이 의정부 고산동이라며 비워진 칸(blockedOf)을
+        //  짧은 지명 `고산동` 으로 다시 묻으면 의정부 고산동이 다시 채택된다.
+        //  비운 칸만 건너뛰고, 원문이 없는 일반 칸은 종전처럼 pointOf 를 묻는다.
+        val asked = ArrayList<String>()
+        val report = DayReportCalc.build(
+            day,
+            listOf(ride(LocalTime.of(19, 5), 50_000)),
+            coordsOf = { _, _ -> null },
+            pointOf = { name -> asked.add(name); null },
+            blockedOf = { _, slot -> slot == DayReportCalc.Slot.TO }
+        )
+        assertEquals(listOf("사우동"), asked)
+        assertNull(report.rows[0].toPoint)
+    }
+
+    @Test
     fun `색은 번호마다 고정이고 열두 번째 다음은 처음 색으로 돌아온다`() {
         assertEquals(ReportPalette.colorFor(1), ReportPalette.colorFor(13))
         assertEquals(ReportPalette.colorFor(2), ReportPalette.colorFor(14))

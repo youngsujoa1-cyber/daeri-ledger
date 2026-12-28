@@ -287,8 +287,14 @@ android {
         //    `용인구갈동` → `구갈동` 이 되도록 trimAreaPrefix·adminTail 가드 개선
         //  · GPS 우선: 운행 시작·첫 완료 전환 때만 출발지·도착지 GPS 를 1회 저장하고 잠금(CallIntake),
         //    최근 5분·정확도 200m 안의 마지막 위치만 사용(LastKnownGps), 리포트는 유효 GPS 를 지오코딩 없이 1순위로 사용
-        versionCode = 92
-        versionName = "1.1.51"
+        // 대리장부 v1.1.52 — 고산동 2차 폴백·UNAVAILABLE 오매칭 차단 + 경기 광주시 질의 (2026-12-29)
+        //  · DayReportCalc.build: coordsOf 가 단서 있는 원문으로 찾다 일부러 비운 칸(blockedOf)은 짧은 지명(`고산동`)으로
+        //    pointOf 2차 폴백을 다시 묻지 않는다 (의정부 고산동 48.3km 재채택 차단)
+        //  · ReportPlaces: 시·군·구 단서(`adminHints`)가 있는 이름은 역변환 예산 소진(UNAVAILABLE)도 통과시키지 않는다
+        //    (verify · doGeocode · verifiedByName · ref==null) / GEOCODE_CACHE_VERSION 5 → 6
+        //  · PlacePick.hintTownQueries: 광역시와 겹치는 `광주` 는 `경기 광주시 고산동`·`경기도 광주시 고산동` 질의도 추가
+        versionCode = 93
+        versionName = "1.1.52"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

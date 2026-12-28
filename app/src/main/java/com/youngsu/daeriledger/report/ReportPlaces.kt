@@ -262,6 +262,17 @@ class ReportPlaceResolver(
     private var geocodeSpent = 0L
 
     /**
+     * 시·군·구 단서가 있는 원문으로 찾았지만 확인된 자리를 못 찾아 **일부러 비워 둔** 장부의 짧은 지명 (v1.1.52).
+     *
+     * 실기기 12/28 ③ `용인구갈동 → 고산동`(콜마너)에서 `resolveFor("광주고산동…")` 가 의정부 고산동을
+     * 단서(`광주`)로 잘 막아 `null` 을 돌려줬는데, 직후 [DayReportCalc.build] 가 `coordsOf == null` 이라며
+     * **장부의 짧은 지명 `고산동` 으로 한 번 더** [resolve] 를 불렀다. 그 두 번째 길에는 단서가 없어
+     * 의정부시 고산동(48.3km)이 그대로 다시 채택됐다. 이제 그런 짧은 지명은 [isBlocked] 로 표시해
+     * `build` 가 2차 폴백을 다시 묻지 않는다.
+     */
+    private val deliberatelyBlocked = HashSet<String>()
+
+    /**
      * 마지막 지오코딩이 **예산에 막혀** 시도조차 못 했거나 결과 없이 끊겼는지 (v1.1.43).
      * 이때의 `null` 은 "없는 지명"이 아니라 "아직 몰랐다"이므로 캐시에 확정하지 않는다([remember]).
      */
@@ -801,6 +812,13 @@ class ReportPlaceResolver(
             point = resolveFallback(key, detail, alias, fareWon, hint, ref, preferNearby, localAnchors)
             starved = starved || geocodeStarved
         }
+        // v1.1.52 — 시·군·구 단서가 있는 원문(`광주고산동…` → `광주`)으로 찾았는데 확인된 자리를 못 얻었으면
+        //  장부의 짧은 지명(`고산동`)도 "일부러 비운 칸"으로 표시한다 — DayReportCalc.build 가 단서 없는
+        //  짧은 이름으로 pointOf 2차 폴백(resolver.resolve("고산동"))을 다시 불러 의정부 고산동을 채택하지 못하게.
+        if (point == null && PlacePick.adminHints(key).isNotEmpty()) {
+            val aliasKey = alias?.trim().orEmpty()
+            if (aliasKey.isNotEmpty()) deliberatelyBlocked.add(aliasKey)
+        }
         // v1.1.43 — 지오코딩 예산에 막혀 못 찾은 실패는 캐시에 박지 않는다 — 뒤에서 다시 찾을 수 있게
         if (point == null && starved) return null
         return remember(key, point, alias)
@@ -859,6 +877,19 @@ class ReportPlaceResolver(
         }
         geocodeStarved = starvedAny
         return null
+    }
+
+    /**
+     * 이 장부 칸이 **단서 있는 원문으로 찾았지만 확인된 자리를 못 찾아 일부러 비워 둔 칸**인지 (v1.1.52).
+     *
+     * 예) 콜카드 원문 `광주고산동.오포자이디오브4블록405동|` 은 시·군 단서(`광주`)로 후보를 가렸는데
+     * 확인된 자리를 얻지 못해 `null` 이 됐다. 그렇다고 장부의 짧은 지명 `고산동` 만으로 다시 찾으면
+     * 의정부시 고산동 같은 동명이인이 찍힌다 — [DayReportCalc.build] 는 이 칸에 한해 `pointOf` 2차 폴백을 묻지 않는다.
+     * 원문 자체가 없는 일반·수동 콜(단서 없음)은 false 라 종전처럼 짧은 지명으로 찾는다.
+     */
+    fun isBlocked(ride: Ride, slot: DayReportCalc.Slot): Boolean {
+        val name = placeNameOf(ride, slot)
+        return name.isNotEmpty() && name in deliberatelyBlocked
     }
 
     /** 테스트용 — 이 이름의 결과가 이미 캐시에 "확정"됐는지 (null 실패를 박았는지 확인한다, v1.1.43) */
@@ -1311,12 +1342,15 @@ class ReportPlaceResolver(
         }
         // v1.1.42 — 이름 안에 동네가 박힌 긴 지명(`정자동백궁프라자1차지하1층`)은 주소로 그 동네가 확인될 때만 받는다
         val strict = embeddedTown(name).isNotEmpty()
+        // v1.1.52 — 시·군·구 단서가 있는 이름(`광주고산동…`)은 역변환 예산 소진(UNAVAILABLE)도 통과시키지 않는다
+        val hasAdminHints = PlacePick.adminHints(name).isNotEmpty()
         return candidates.filter { c ->
             val verdict = checkCandidate(name, GeoPoint(c.lat, c.lng))
             when {
                 verdict == PlaceCheck.CONFIRMED -> true
                 // v1.1.43 — 역변환 예산 소진으로 못 읽은 것뿐이면(오프라인 UNKNOWN 과 같은 처지) 버리지 않는다
-                verdict == PlaceCheck.UNAVAILABLE -> true
+                //  — 단, 시·군·구 단서가 있는 이름은 예외다 (v1.1.52)
+                verdict == PlaceCheck.UNAVAILABLE -> !hasAdminHints
                 strict -> false
                 else -> verdict != PlaceCheck.REJECTED
             }
@@ -1455,6 +1489,9 @@ class ReportPlaceResolver(
         localAnchors: List<GeoPoint> = emptyList()
     ): GeoPoint? {
         val ref = refIn ?: nowPoint()
+        // v1.1.52 — 이름에 시·군·구 단서(`광주고산동…` → `광주`)가 있으면 역변환 예산이 바닥나 주소를 못 읽은
+        //  UNAVAILABLE 도 "확인된 후보"가 아니다 — 의정부 고산동 같은 동명이인을 그대로 통과시키지 않는다.
+        val hasAdminHints = PlacePick.adminHints(name).isNotEmpty()
         fun pick(candidates: List<PlacePick.Candidate>): GeoPoint? = PlacePick.choose(
             candidates = candidates,
             refLat = ref?.lat,
@@ -1475,13 +1512,14 @@ class ReportPlaceResolver(
             // v1.1.42 — 동 이름이 박힌 긴 지명(`정자동백궁프라자1차지하1층`)도 주소로 확인되는 후보만
             val road = PlacePick.isRoadName(name)
             val townInName = if (road) "" else embeddedTown(name)
-            if (road || PlacePick.isBareTownName(name) || townInName.isNotEmpty()) {
+            if (road || PlacePick.isBareTownName(name) || townInName.isNotEmpty() || hasAdminHints) {
                 // v1.1.35 (Rule B) — 기준점이 없어도 도로명은 주소에 그 도로가 있는 후보만
                 // v1.1.36 — 접미사 없는 동네 이름(`장호원`)도 주소의 동네 이름과 맞는 후보만
+                // v1.1.52 — 시·군·구 단서가 있는 이름은 CONFIRMED 일 때만 (예산 소진 UNAVAILABLE 도 안 받는다)
                 candidates.firstOrNull { checkCandidate(name, GeoPoint(it.lat, it.lng)) == PlaceCheck.CONFIRMED }
                     ?.let { return GeoPoint(it.lat, it.lng) }
                 if (checkCandidate(name, firstPoint) == PlaceCheck.REJECTED) return null
-                if (townInName.isNotEmpty()) return null
+                if (townInName.isNotEmpty() || hasAdminHints) return null
             }
             return firstPoint
         }
@@ -1499,6 +1537,9 @@ class ReportPlaceResolver(
         //  `상세:` 주소→동네 이름(`정자동`)→내장 콜밭 순서의 차선책([resolveFallback])으로 확실한 자리를 찾는다.
         fun verify(point: GeoPoint): PlaceCheck {
             val verdict = checkCandidate(name, point)
+            // v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산이 바닥나 주소를 못 읽었어도(UNAVAILABLE)
+            //  확인된 후보가 아니다 — 단서(`광주`)가 있는데 확인을 못 받은 의정부 후보를 통과시키지 않는다
+            if (hasAdminHints && verdict == PlaceCheck.UNAVAILABLE) return PlaceCheck.REJECTED
             return if (strictTown && verdict == PlaceCheck.UNKNOWN) PlaceCheck.REJECTED else verdict
         }
 
@@ -1544,7 +1585,9 @@ class ReportPlaceResolver(
         //  (`장호원숯불갈비` = 수원 구운동)을 가까우니 먼저 고르면, 주소의 동네 이름과 맞지 않아 버린다.
         if (checkable && picked != null) {
             when (verify(picked!!)) {
-                PlaceCheck.UNAVAILABLE -> {}   // v1.1.43 — 예산 소진이면 판단을 미룬다 (정상 후보를 버리지 않는다)
+                // v1.1.43 — 예산 소진이면 판단을 미룬다 (정상 후보를 버리지 않는다)
+                // v1.1.52 — 시·군·구 단서가 있는 이름은 위 verify 가 UNAVAILABLE 을 REJECTED 로 돌려준다
+                PlaceCheck.UNAVAILABLE -> {}
                 PlaceCheck.REJECTED -> {
                     // 버린 후보 대신 **주소로 확인되는** 기본 후보가 있으면 그걸 쓴다 (확인 시도는 몇 번만)
                     val firstPick = picked!!
@@ -1656,8 +1699,10 @@ class ReportPlaceResolver(
          *  (`창곡동 → 다산동` 서울 중구 오매칭). 3 → 4.
          * v1.1.51 — 붙여 쓴 시·군·구 접두어(`광주고산동…`)를 단서로 꺼내([PlacePick.gluedHints]) 주소를 거르고
          *  `광주 고산동` 질의로 다시 찾는 **규칙**이 바뀌었다 (`구갈동 → 고산동` 의정부 고산동 오매칭). 4 → 5.
+         * v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산 소진(UNAVAILABLE)도 통과시키지 않고,
+         *  `광주`(광역시와 겹치는 시·군)는 도를 붙인 `경기 광주시 고산동` 질의도 함께 묻는다. 5 → 6.
          */
-        const val GEOCODE_CACHE_VERSION = 5
+        const val GEOCODE_CACHE_VERSION = 6
 
         /**
          * 지오코딩 규칙 버전이 바뀐 첫 화면에서 남아 있던 캐시를 한 번 비운다 (v1.1.37).

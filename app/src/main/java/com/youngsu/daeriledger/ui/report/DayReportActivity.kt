@@ -137,7 +137,9 @@ class DayReportActivity : AppCompatActivity() {
                 cutoffHour = cutoff,
                 expenses = expenses,
                 coordsOf = resolver::coordsOf,
-                pointOf = resolver::resolve
+                pointOf = resolver::resolve,
+                // v1.1.52 — 단서 있는 원문으로 찾다가 일부러 비운 칸은 짧은 지명으로 2차 폴백하지 않는다
+                blockedOf = resolver::isBlocked
             )
             // v1.1.2 — 지도 칸을 탭해 열리는 동선 지도가 이 리포트를 그대로 쓰게 남긴다.
             //  (지도 화면에서 지명 변환을 다시 돌리지 않아 바로 뜨게)

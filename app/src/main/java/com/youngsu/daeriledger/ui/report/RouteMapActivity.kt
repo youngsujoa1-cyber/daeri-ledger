@@ -114,7 +114,9 @@ class RouteMapActivity : AppCompatActivity() {
                 rides = rides,
                 cutoffHour = cutoff,
                 coordsOf = resolver::coordsOf,
-                pointOf = resolver::resolve
+                pointOf = resolver::resolve,
+                // v1.1.52 — 단서 있는 원문으로 찾다가 일부러 비운 칸은 짧은 지명으로 2차 폴백하지 않는다
+                blockedOf = resolver::isBlocked
             )
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread

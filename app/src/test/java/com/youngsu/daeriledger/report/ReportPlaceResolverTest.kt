@@ -1953,7 +1953,9 @@ class ReportPlaceResolverTest {
         assertTrue(ReportPlaceResolver.ADDRESS_BUDGET_MILLIS >= 10_000L)
         // v1.1.50 — 주소에 적힌 시·군·구 단서로 후보를 가리는 규칙이 바뀌어 버전을 올렸다 (3 → 4)
         // v1.1.51 — 붙여 쓴 시·군·구 접두어(`광주고산동…`)도 단서로 꺼내 `광주 고산동` 질의로 찾는다 (4 → 5)
-        assertEquals("시·군·구 단서 규칙(v1.1.50·v1.1.51)으로 버전을 올렸다", 5, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
+        // v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산 소진(UNAVAILABLE)을 통과시키지 않고,
+        //  `광주`(광역시와 겹치는 시)는 도를 붙인 `경기 광주시 고산동` 질의도 함께 묻는다 (5 → 6)
+        assertEquals("시·군·구 단서 규칙(v1.1.50·v1.1.51·v1.1.52)으로 버전을 올렸다", 6, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
     }
 
     // ============================================================ v1.1.50 — `창곡동 → 다산동` 서울 중구 오매칭
@@ -2321,5 +2323,150 @@ class ReportPlaceResolverTest {
         val toGwangju = PlacePick.distanceKm(to.lat, to.lng, gwangjuGosan.lat, gwangjuGosan.lng)
         assertTrue("GPS 가 없으면 주소 매칭으로 광주 고산동이어야 한다 (${toGwangju}km)", toGwangju < 1.0)
         assertTrue("`광주 고산동` 질의가 있어야 한다 — $queries", queries.any { it == "광주 고산동" })
+    }
+
+    // ============================================================ v1.1.52 — 고산동 2차 폴백·UNAVAILABLE 오매칭 차단
+    // v1.1.51 뒤에도 12/28 ③ `용인구갈동 → 고산동` 은 의정부시 고산동(48.3km)으로 남았다:
+    //  `resolveFor("광주고산동…")` 는 의정부를 단서로 잘 막아 null 을 돌려줬는데, 직후 `DayReportCalc.build` 가
+    //  `coordsOf == null` 이라며 장부의 짧은 지명 `고산동` 으로 `pointOf` 를 한 번 더 불렀다.
+    //  또 역변환 예산이 바닥나 `PlaceCheck.UNAVAILABLE` 이 오면 단서 있는 이름도 후보를 통과시줬다.
+
+    @Test
+    fun `v1_1_52 - DayReportCalc build 는 확인 못 한 광주고산동 칸을 고산동으로 2차 폴백하지 않는다`() {
+        val asked = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                71L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            // 기기 Geocoder 가 경기 광주시 고산동은 못 주고 의정부 고산동만 돌려주는 상황
+            lookup = { query, _ ->
+                when {
+                    query.contains("구갈동") -> listOf(gugalGps.lat to gugalGps.lng)
+                    query.contains("고산동") -> listOf(uijeongbuGosan.lat to uijeongbuGosan.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        val one = ride(
+            id = 71L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000,
+            fromGps = gugalGps
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        assertNull("원문으로 확인된 자리를 못 얻으면 비워 둬야 한다", resolver.coordsOf(one, DayReportCalc.Slot.TO))
+        assertTrue("일부러 비운 칸으로 표시돼야 한다", resolver.isBlocked(one, DayReportCalc.Slot.TO))
+        assertFalse("출발지 구갈동은 막힌 칸이 아니다", resolver.isBlocked(one, DayReportCalc.Slot.FROM))
+
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 28),
+            rides = listOf(one),
+            coordsOf = resolver::coordsOf,
+            pointOf = { name -> asked.add(name); resolver.resolve(name) },
+            blockedOf = resolver::isBlocked
+        )
+        val row = report.rows.single()
+        assertNull("의정부 고산동(48.3km)이 다시 채택되면 안 된다 (${row.toPoint})", row.toPoint)
+        assertTrue("장부의 짧은 이름 `고산동` 으로 2차 폴백을 다시 묻으면 안 된다 — $asked", asked.none { it == "고산동" })
+        // 출발지 구갈동은 저장 GPS 그대로
+        assertEquals(gugalGps.lat, row.fromPoint!!.lat, 0.001)
+    }
+
+    @Test
+    fun `v1_1_52 - 경기 광주시 고산동 질의로만 광주 고산동을 돌려주면 build 에서 경기도 광주시 고산동이 찍힌다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                72L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            // 실기기 재현 — 원문·`광주 고산동`·`광주시 고산동` 질의는 광주광역시로 해석돼 버리고(엉뚱한 결과),
+            //  도까지 붙인 `경기 광주시 고산동`·`경기도 광주시 고산동` 질의에만 경기도 광주시 고산동을 돌려준다
+            lookup = { query, _ ->
+                queries.add(query)
+                when {
+                    query.contains("경기 광주시 고산동") || query.contains("경기도 광주시 고산동") ->
+                        listOf(gwangjuGosan.lat to gwangjuGosan.lng)
+                    query.contains("구갈동") -> listOf(gugalGps.lat to gugalGps.lng)
+                    query.contains("고산동") -> listOf(uijeongbuGosan.lat to uijeongbuGosan.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        val one = ride(
+            id = 72L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000,
+            fromGps = gugalGps
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 28),
+            rides = listOf(one),
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve,
+            blockedOf = resolver::isBlocked
+        )
+        val to = report.rows.single().toPoint ?: error("경기도 광주시 고산동 좌표를 못 찾았다 — 질의: $queries")
+        val toGwangju = PlacePick.distanceKm(to.lat, to.lng, gwangjuGosan.lat, gwangjuGosan.lng)
+        val toUijeongbu = PlacePick.distanceKm(to.lat, to.lng, uijeongbuGosan.lat, uijeongbuGosan.lng)
+        assertTrue("경기도 광주시 고산동이어야 한다 (광주까지 ${toGwangju}km · 의정부까지 ${toUijeongbu}km)", toGwangju < 1.0)
+        assertTrue("의정부 고산동이 채택되면 안 된다", toUijeongbu > 20.0)
+        assertTrue(
+            "도까지 붙인 `경기 광주시 고산동` 질의가 있어야 한다 — $queries",
+            queries.any { it.contains("경기 광주시 고산동") || it.contains("경기도 광주시 고산동") }
+        )
+    }
+
+    @Test
+    fun `v1_1_52 - 역변환 예산이 바닥나 UNAVAILABLE 이어도 단서 있는 이름의 의정부 후보를 통과시키지 않는다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                73L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            lookup = { query, _ ->
+                when {
+                    query.contains("구갈동") -> listOf(gugalGps.lat to gugalGps.lng)
+                    query.contains("고산동") -> listOf(uijeongbuGosan.lat to uijeongbuGosan.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" },
+            // 역변환 예산 0 — checkCandidate 가 항상 PlaceCheck.UNAVAILABLE 을 돌려주는 상황
+            addressBudgetMillis = 0L
+        )
+        val one = ride(
+            id = 73L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000,
+            fromGps = gugalGps
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        assertNull("UNAVAILABLE 이어도 단서(`광주`) 있는 이름은 의정부 고산동을 쓰면 안 된다", resolver.coordsOf(one, DayReportCalc.Slot.TO))
+        assertNull("띄어 쓴 `광주시 고산동` 도 같다", resolver.resolve("광주시 고산동"))
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2026, 12, 28),
+            rides = listOf(one),
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve,
+            blockedOf = resolver::isBlocked
+        )
+        assertNull("리포트에도 의정부 고산동 핀이 나오면 안 된다 (${report.rows.single().toPoint})", report.rows.single().toPoint)
     }
 }

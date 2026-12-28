@@ -487,6 +487,15 @@ object PlacePick {
     private val DO_PROVINCES = setOf("경기", "강원", "충북", "충남", "전북", "전남", "경북", "경남")
 
     /**
+     * 광역시 이름과 겹치는 시·군 뿌리 → 그 시·군이 실제로 있는 도 (v1.1.52).
+     *
+     * `광주` 는 **광주광역시**와 **경기도 광주시**가 같은 이름이다. `광주 고산동`·`광주시 고산동` 만 물으면
+     * 기기 Geocoder 가 광주광역시로 해석해 120km 컷([MAX_REACH_KM])에 걸려 버릴 수 있어, 도까지 붙인 질의
+     * (`경기 광주시 고산동`·`경기도 광주시 고산동`)를 함께 묻는다. 지금은 겹치는 뿌리가 `광주` 하나뿐이다.
+     */
+    private val PROVINCE_OF_AMBIGUOUS: Map<String, String> = mapOf("광주" to "경기")
+
+    /**
      * 붙여 쓴 시·군·구 접두어를 알아볼 때 쓰는 **시·군·구 뿌리 집합** (v1.1.51).
      *
      * 앱 내장 콜밭(`res/raw/callspots.tsv`)의 `city`/`area` 값(`경기 광주시`·`서울 강남구`·`경기 가평군`)에서
@@ -578,6 +587,10 @@ object PlacePick {
      * 붙여 쓴 접두어에서 꺼낸 단서(`광주`)에는 `시` 가 빠져 있어 기기 Geocoder 가 `광주고산동…` 원문만으로는
      * 의정부 고산동만 돌려준다. 시·군을 띄어 쓴 꼴과 행정 접미사를 붙인 꼴을 함께 만들어 후보를 확보한다.
      * 도 단위 뿌리(`경기`)만 있는 이름은 시·군을 가리지 못하므로 건너뛴다.
+     *
+     * v1.1.52 — `광주` 처럼 광역시와 이름이 겹치는 시·군은 도까지 붙인 질의(`경기 광주시 고산동`·
+     * `경기도 광주시 고산동`)도 함께 만든다 — `광주 고산동` 이 광주광역시로 해석돼 120km 컷에 걸려 버릴 수 있다.
+     * 이름에 `광주광역시` 처럼 광역시를 분명히 적은 이름은 도를 붙이지 않는다.
      */
     fun hintTownQueries(name: String?, town: String): List<String> {
         val t = town.trim()
@@ -592,6 +605,12 @@ object PlacePick {
                 h.endsWith("시") || h.endsWith("군") || h.endsWith("구") ||
                     h.endsWith("특별시") || h.endsWith("광역시") -> out.add("$h $t")
                 else -> out.add("${stem}시 $t")
+            }
+            // v1.1.52 — 광역시 이름과 겹치는 시·군(`광주` = 광주광역시 ↔ 경기도 광주시)은 도까지 붙여 함께 묻는다
+            val province = PROVINCE_OF_AMBIGUOUS[stem]
+            if (province != null && h != "${stem}광역시") {
+                out.add("$province ${stem}시 $t")
+                out.add("${province}도 ${stem}시 $t")
             }
         }
         out.removeAll { squeeze(it) == squeeze(name) || it == t }
