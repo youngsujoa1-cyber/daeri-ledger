@@ -481,15 +481,83 @@ object PlacePick {
     )
 
     /**
+     * **도 단위 시·도 뿌리** — `경기 고산동` 처럼 시·군을 가리지 못하는 질의를 만들지 않으려고 쓴다 (v1.1.51).
+     * `서울`·`부산`·`광주` 같은 광역시 단신 이름은 시 이름이기도 해서 넣지 않는다.
+     */
+    private val DO_PROVINCES = setOf("경기", "강원", "충북", "충남", "전북", "전남", "경북", "경남")
+
+    /**
+     * 붙여 쓴 시·군·구 접두어를 알아볼 때 쓰는 **시·군·구 뿌리 집합** (v1.1.51).
+     *
+     * 앱 내장 콜밭(`res/raw/callspots.tsv`)의 `city`/`area` 값(`경기 광주시`·`서울 강남구`·`경기 가평군`)에서
+     * 끝 행정 글자를 뗀 뿌리와 시·도 단신 이름을 모은 것이다. 콜마너 `고객정보` 주소처럼
+     * `광주고산동`·`용인구갈동`·`남양주별내동` 처럼 띄어쓰기·`시` 없이 붙어 온 이름에서 시·군·구 단서를 꺼내는 데 쓴다.
+     * 내장 콜밭 목록에 새 시·군이 생기면 이 목록에도 넣어야 한다 — ReportPlaceResolverTest 가 검사한다.
+     */
+    val AREA_STEMS: Set<String> = setOf(
+        "가평", "강남", "강서", "강북", "강원", "강화", "강릉", "계룡", "계양", "경기",
+        "경남", "경북", "경주", "고양", "공주", "과천", "관악", "광명", "광산", "광주",
+        "광진", "구리", "구로", "구미", "군산", "군포", "금천", "기장", "김제", "김천",
+        "김포", "김해", "나주", "남동", "남양주", "남해", "노원", "논산", "달서", "당진",
+        "대구", "대덕", "대전", "도봉", "동대문", "동두천", "동래", "동작", "마포", "미추홀",
+        "목포", "무안", "밀양", "보령", "부산", "부산진", "부여", "부천", "부평", "사상",
+        "사하", "서귀포", "서대문", "서산", "서울", "서초", "서해", "성남", "성북", "세종",
+        "속초", "송파", "수성", "수영", "수원", "순천", "시흥", "아산", "안산", "안성",
+        "안양", "양산", "양양", "양주", "양천", "양평", "여수", "여주", "연수", "연제",
+        "영등포", "영양", "예산", "오산", "용산", "용인", "울산", "원주", "유성", "은평",
+        "음성", "의왕", "의정부", "이천", "익산", "인천", "전남", "전북", "전주", "제주",
+        "제천", "종로", "중랑", "증평", "진주", "진천", "창원", "천안", "청양", "청주",
+        "춘천", "충남", "충북", "충주", "태안", "파주", "평창", "평택", "포천", "포항",
+        "하남", "합천", "해운대", "홍성", "홍천", "화성", "횡성"
+    )
+
+    /**
+     * 공백·`.`으로 나눈 토막이 4~8글자·숫자 없음·`동|읍|면` 으로 끝나면 꼬리 앞 머리(2~3글자) 중
+     * [stems] 에 있는 **가장 긴 것**을 시·군·구 단서로 꺼낸다 (v1.1.51).
+     *
+     * 실기기 제보(2026-12-29 05:19 콜마너 `용인구갈동 → 고산동`, 사용자 `"광주고산동인데"`):
+     * `고객정보` 주소가 `광주고산동.오포자이디오브4블록405동|` 처럼 시·군과 동 이름이 붙어 오면
+     * 공백 토막은 `동` 으로 끝나 [adminHints] 가 단서를 하나도 못 잡았고, 동 이름(`고산동`)만 견준
+     * 주소 확인이 의정부시 고산동(고산지구)을 "확인됨"으로 통과시켰다.
+     *
+     * - `광주고산동` → `광주` (`광주고` ✗) · `용인구갈동` → `용인` · `남양주별내동` → `남양주` · `의정부민락동` → `의정부`
+     * - `구리인창동` → `구리` · `성남정자동` → `성남` · `수원영통동` → `수원` · `화성반송동` → `화성` · `고양일산동` → `고양`
+     * - `정자동백궁프라자1차지하1층`·`이매동106-6`(숫자) → 없음 · `힐튼호텔서울판교`(동으로 안 끝남) → 없음
+     */
+    fun gluedHints(name: String?, stems: Set<String> = AREA_STEMS): List<String> {
+        val text = name?.trim().orEmpty()
+        if (text.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        text.split(Regex("""[\s.\[\]()·,/>]+""")).forEach { raw ->
+            val token = raw.trim('|', '\'', '"', '*', '#', '^', '-', ':', ';')
+            if (token.length !in 4..8) return@forEach
+            if (token.any { it.isDigit() } || token.any { it !in '가'..'힣' }) return@forEach
+            if (!token.endsWith("동") && !token.endsWith("읍") && !token.endsWith("면")) return@forEach
+            // 꼬리(동네) 앞 머리 — 3글자(남양주·의정부)부터 보고, 없으면 2글자(광주·용인·구리)
+            for (cut in 3 downTo 2) {
+                if (token.length - cut < 2) continue
+                val head = token.substring(0, cut)
+                if (head in stems) {
+                    out.add(head)
+                    break
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /**
      * 이름에 적힌 **시·도·시·군·구 토막** — `경기 남양주시 다산동 4152-1` → [`경기`, `남양주시`] (v1.1.50).
      *
      * 띄어 쓴 토막 중 행정 단위로 끝나는 것만 모은다 (`시`·`군`·`구`·`도`·`특별시`·`광역시`).
      * 동·읍·면 이름 토막(`다산동`)은 넣지 않는다 — 동명이인을 가르는 단서가 바로 이 시·군·구다.
+     * v1.1.51 — 띄어쓰기·`시` 없이 붙어 온 시·군·구 접두어([gluedHints], `광주고산동` → `광주`)도 함께 돌려준다.
      */
-    fun adminHints(name: String?): List<String> {
-        val tokens = name?.trim().orEmpty().split(Regex("""\s+""")).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return emptyList()
-        val out = ArrayList<String>(3)
+    fun adminHints(name: String?, stems: Set<String> = AREA_STEMS): List<String> {
+        val text = name?.trim().orEmpty()
+        if (text.isEmpty()) return emptyList()
+        val tokens = text.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val out = ArrayList<String>(4)
         tokens.forEach { raw ->
             val token = squeeze(raw).trim(',', '.', '(', ')')
             if (token.length < 2) return@forEach
@@ -499,7 +567,35 @@ object PlacePick {
                 )
             if (admin || token in PROVINCES) out.add(token)
         }
+        gluedHints(text, stems).forEach { hint -> if (hint !in out) out.add(hint) }
         return out.distinct()
+    }
+
+    /**
+     * 이름에 적힌 시·군·구 단서([adminHints])와 동네 이름 [town] 을 합쳐 지오코더에 다시 물어볼 질의를 만든다 (v1.1.51).
+     *
+     * `광주고산동.오포자이디오브4블록405동` + `고산동` → [`광주 고산동`, `광주시 고산동`].
+     * 붙여 쓴 접두어에서 꺼낸 단서(`광주`)에는 `시` 가 빠져 있어 기기 Geocoder 가 `광주고산동…` 원문만으로는
+     * 의정부 고산동만 돌려준다. 시·군을 띄어 쓴 꼴과 행정 접미사를 붙인 꼴을 함께 만들어 후보를 확보한다.
+     * 도 단위 뿌리(`경기`)만 있는 이름은 시·군을 가리지 못하므로 건너뛴다.
+     */
+    fun hintTownQueries(name: String?, town: String): List<String> {
+        val t = town.trim()
+        if (t.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        adminHints(name).forEach { hint ->
+            val h = squeeze(hint)
+            val stem = adminStems(listOf(h)).firstOrNull() ?: return@forEach
+            if (stem in DO_PROVINCES) return@forEach
+            out.add("$stem $t")
+            when {
+                h.endsWith("시") || h.endsWith("군") || h.endsWith("구") ||
+                    h.endsWith("특별시") || h.endsWith("광역시") -> out.add("$h $t")
+                else -> out.add("${stem}시 $t")
+            }
+        }
+        out.removeAll { squeeze(it) == squeeze(name) || it == t }
+        return out.toList()
     }
 
     /** 역변환 주소에 시·도·시·군·구가 적혀 있는지 — 견줄 기준이 있는지 */

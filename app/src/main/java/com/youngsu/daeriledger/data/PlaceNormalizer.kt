@@ -469,7 +469,8 @@ object PlaceNormalizer {
         // ④ `역삼동)역삼아이파크207동` — 동 이름 뒤 `)` 는 칸으로
         value = DONG_PAREN.replace(value, " ")
         value = SPACES.replace(value, " ").trim()
-        return value.trim(',', '·', '-')
+        // v1.1.51 — 콜마너 `고객정보` 꼬리에 붙는 칸 구분 기호 `|` 를 뗀다 (`광주고산동.오포자이디오브4블록405동|`)
+        return value.trim('|', ',', '·', '-').trim()
     }
 
     /** 동·읍·면·리 이름 바로 뒤에 붙은 `)` 구분 기호 — `역삼동)…` → `역삼동 …` (v1.1.42) */
@@ -681,7 +682,9 @@ object PlaceNormalizer {
             if (token[i] !in "시군구") continue
             val tail = token.substring(i + 1)
             if (tail.length !in 3..8) continue
-            if (tail.any { it in "시군구" }) continue
+            // v1.1.51 — `구갈동` 처럼 동네 이름 첫 글자가 `구`·`군` 일 수 있다. `시` 로 시작하거나
+            //  꼬리 안쪽에 행정 글자가 든 경우(`성남시분당구정자동`)만 막는다
+            if (tail.first() == '시' || tail.drop(1).any { it in "시군구" }) continue
             // 건물 동 호수(`강남구아이파크207동`·`…래미안101동`)는 동네 이름이 아니다 (v1.1.41)
             val digitRun = DIGITS_IN.find(tail)?.value
             if (digitRun != null && digitRun.length >= 2) continue
@@ -712,7 +715,9 @@ object PlaceNormalizer {
             if (head.any { it !in '가'..'힣' }) continue
             // `성남시분당`·`하남시` 처럼 행정 단위로 끝나는 머리는 생활권 이름이 아니다
             if (head.endsWith("시") || head.endsWith("군") || head.endsWith("구") || head.endsWith("도")) continue
-            if (tail.any { it in "시군구" }) continue
+            // v1.1.51 — `구갈동`·`구서동` 처럼 동네 이름 첫 글자가 `구`·`군` 일 수 있다 (`용인구갈동` → `구갈동`).
+            //  꼬리가 `시` 로 시작하거나(`금천시흥동` — 금천구 시흥동) 안쪽에 행정 글자가 섞인 경우만 막는다
+            if (tail.first() == '시' || tail.drop(1).any { it in "시군구" }) continue
             return tail
         }
         return ""
@@ -771,8 +776,11 @@ object PlaceNormalizer {
     private const val MIN_PREFIX = 4
 
     /** 말줄임 기호를 떼고 앞뒤·중복 공백을 하나로 줄인 글자 — 견주기용 (결제·복장 태그도 뗀다, v1.0.52) */
-    fun clean(place: String?): String =
-        stripLeadNoise(SPACES.replace(ELLIPSIS.replace(place.orEmpty(), " "), " ").trim())
+    fun clean(place: String?): String {
+        val base = stripLeadNoise(SPACES.replace(ELLIPSIS.replace(place.orEmpty(), " "), " ").trim())
+        // v1.1.51 — 콜마너 `고객정보` 칸 끝에 붙는 구분 기호 `|` 를 뗀다 (`용인구갈동.기흥ICT밸리A동||` · `…405동|`)
+        return base.trim().trim('|').trim()
+    }
 
     /** 이 글자가 말줄임으로 잘렸는가 — `경기 용인시 처인구 ...` ○ · `경기 용인시 처인구` ✗ */
     fun isTruncated(place: String?): Boolean = ELLIPSIS.containsMatchIn(place.orEmpty())

@@ -2219,14 +2219,14 @@ class CallIntakeTest {
     // 그 순간의 위치(도착지)를 출발지 좌표에도 같이 남긴 탓이다.
 
     /** 기기의 마지막 위치를 정해 준다 — Robolectric 의 위치 제공자에 넣고 캐시를 비운다 */
-    private fun fixGps(lat: Double, lng: Double) {
+    private fun fixGps(lat: Double, lng: Double, ageMs: Long = 0L, accuracy: Float = 5f) {
         shadowOf(context as Application).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val location = Location(LocationManager.GPS_PROVIDER).apply {
             latitude = lat
             longitude = lng
-            time = System.currentTimeMillis()
-            accuracy = 5f
+            time = System.currentTimeMillis() - ageMs
+            this.accuracy = accuracy
         }
         shadowOf(manager).setLastKnownLocation(LocationManager.GPS_PROVIDER, location)
         LastKnownGps.clear()
@@ -3687,5 +3687,91 @@ class CallIntakeTest {
         // 제목을 못 읽은 화면은 배차(ASSIGNED)로 둔다 — 그래도 잡은 콜·장부 등록은 그대로다
         assertTrue(result.call.status.isDriven)
         assertEquals(1, store.count())
+    }
+
+    // ============================================================ v1.1.51 — GPS 우선: 한 번 저장하고 잠근다
+    // 사용자 승인(2026-12-29 05:49): `"그래그럼gps우선으로하자"` · `"바로 GPS까지 넣어가지고 다시 시작하는 것도 괜찮지 않을까?"`
+    //  · 운행 시작/배차 감지 시 출발지 GPS 를 *없을 때만* 1회 저장한다
+    //  · 첫 운행 완료 감지 시 도착지 GPS 를 *없을 때만* 1회 저장하고 잠근다 — 나중에 집에서 완료창을 다시 열어도
+    //    그 순간 위치로 엎어쓰지 않는다
+    //  · 최근 5분·정확도 200m 안의 마지막 위치만 쓴다 (오래된 집 위치·네트워크 근사 위치를 걸러낸다)
+
+    @Test
+    fun `v1_1_51 - 운행 시작·첫 완료 때 GPS 를 한 번 저장하고 나중에 완료창을 다시 열어도 잠긴 GPS 를 지킨다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_769_500_000_000L
+        // 배차 — 기기는 출발지 구갈동에 있었다
+        fixGps(37.280765, 127.113735)
+        assertNull(intake.handleScreen(roji, detailTop, now = base))
+        val assigned = intake.handleScreen(roji, detailBottom, now = base + 3_000L)!!
+        assertEquals(CallStatus.ASSIGNED, assigned.call.status)
+        assertEquals(37.280765, assigned.call.fromLat!!, 0.0001)
+        assertEquals(127.113735, assigned.call.fromLng!!, 0.0001)
+
+        // 운행 완료 — 기기는 도착지 광주 고산동에 있었다
+        fixGps(37.3728, 127.2224)
+        val (completeTop, completeBottom) = completedDetail(detailTop, detailBottom)
+        intake.handleScreen(roji, completeTop, now = base + 25 * 60_000L)
+        val completed = intake.handleScreen(roji, completeBottom, now = base + 25 * 60_000L + 3_000L)!!
+        assertEquals(CallStatus.COMPLETED, completed.call.status)
+        assertEquals(37.3728, completed.call.toLat!!, 0.0001)
+        assertEquals(127.2224, completed.call.toLng!!, 0.0001)
+        // 장부에도 출발지·도착지 GPS 가 그대로 들어간다
+        val ride = repo.rideById(completed.call.rideId)
+        assertNotNull("장부 기록을 못 찾았다", ride)
+        assertEquals(37.280765, ride!!.fromLat!!, 0.0001)
+        assertEquals(37.3728, ride.toLat!!, 0.0001)
+
+        // 집에 돌아와 완료된 오더창을 다시 열었다 — 지금 위치(정자동)로 덮어쓰면 안 된다
+        fixGps(37.3665, 127.1085)
+        intake.handleScreen(roji, completeTop, now = base + 70 * 60_000L)
+        val reread = intake.handleScreen(roji, completeBottom, now = base + 70 * 60_000L + 3_000L)!!
+        assertEquals(CallStatus.COMPLETED, reread.call.status)
+        assertEquals("첫 완료 GPS 가 잠겨 있어야 한다", 37.3728, reread.call.toLat!!, 0.0001)
+        assertEquals(127.2224, reread.call.toLng!!, 0.0001)
+        val stored = store.byId(completed.call.id)!!
+        assertEquals(37.3728, stored.toLat!!, 0.0001)
+        assertEquals("출발지 GPS 는 그대로다", 37.280765, stored.fromLat!!, 0.0001)
+    }
+
+    @Test
+    fun `v1_1_51 - 완료 때 GPS 를 못 남겼으면 나중에 완료창을 다시 열어도 현재 위치로 채우지 않는다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_769_600_000_000L
+        // GPS 없이(권한·fix 없음) 배차 → 운행 완료
+        assertNull(intake.handleScreen(roji, detailTop, now = base))
+        val assigned = intake.handleScreen(roji, detailBottom, now = base + 3_000L)!!
+        assertNull(assigned.call.fromLat)
+        val (completeTop, completeBottom) = completedDetail(detailTop, detailBottom)
+        intake.handleScreen(roji, completeTop, now = base + 25 * 60_000L)
+        val completed = intake.handleScreen(roji, completeBottom, now = base + 25 * 60_000L + 3_000L)!!
+        assertEquals(CallStatus.COMPLETED, completed.call.status)
+        assertNull("그때 위치가 없었으니 도착지 GPS 는 비어 있다", completed.call.toLat)
+
+        // 한참 뒤 집에서 완료된 오더창을 다시 열었다 — 그 순간 위치가 도착지가 될 수 없다
+        fixGps(37.3665, 127.1085)
+        intake.handleScreen(roji, completeTop, now = base + 3 * 60 * 60_000L)
+        val reread = intake.handleScreen(roji, completeBottom, now = base + 3 * 60 * 60_000L + 3_000L)!!
+        assertNull("다시 연 완료창의 현재 위치가 도착지 GPS 로 들어가면 안 된다", reread.call.toLat)
+        assertNull(store.byId(completed.call.id)!!.toLat)
+    }
+
+    @Test
+    fun `v1_1_51 - 오래됐거나 부정확한 마지막 위치는 GPS 로 남기지 않는다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_769_700_000_000L
+        // 6분 전 위치 — 5분 제한을 넘었다
+        fixGps(37.3665, 127.1085, ageMs = 6 * 60_000L)
+        assertNull(intake.handleScreen(roji, detailTop, now = base))
+        val old = intake.handleScreen(roji, detailBottom, now = base + 3_000L)!!
+        assertNull("5분 넘은 위치는 쓰지 않는다", old.call.fromLat)
+
+        // 정확도 500m — 200m 제한을 넘었다
+        store.clear()
+        intake = CallIntake(context) { _, _ -> }
+        fixGps(37.3665, 127.1085, accuracy = 500f)
+        assertNull(intake.handleScreen(roji, detailTop, now = base + 60_000L))
+        val coarse = intake.handleScreen(roji, detailBottom, now = base + 63_000L)!!
+        assertNull("200m 보다 부정확한 위치는 쓰지 않는다", coarse.call.fromLat)
     }
 }

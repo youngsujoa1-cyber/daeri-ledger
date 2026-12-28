@@ -230,12 +230,20 @@ class CallIntake(
             //  v1.1.17 — **지금 읽은 화면이 배차일 때만** 그 위치가 출발지다. 완료 화면(또는 이미 완료로
             //   올라간 콜)의 위치를 출발지 칸에 채우면 도착지 GPS 가 출발지로 둔갑한다. 배차 때 위치를
             //   못 남긴 콜은 출발지 GPS 를 비워 둔다 — 리포트는 지명으로 찾는다.
+            //  v1.1.51 — **GPS 우선**: 배차·완료로 **올라오는 그 순간에만** 한 번 저장하고 잠근다.
+            //   이미 배차·완료로 올라간 콜의 화면을 다시 열어도(집·다른 동네에서 완료된 오더창을 다시 본 경우 등)
+            //   지금 위치로 채우지 않는다 — 그 순간 위치가 출발지·도착지가 아니기 때문이다.
+            //   위치를 못 남긴 콜은 GPS 를 비워 두고 리포트가 주소 매칭(v1.1.51)으로 찾는다.
             val nextFromGps = if (duplicate.fromLat != null && duplicate.fromLng != null) {
                 duplicate.fromLat to duplicate.fromLng
-            } else if (gps != null && nextStatus == CallStatus.ASSIGNED) gps else null
+            } else if (gps != null && duplicate.status != CallStatus.ASSIGNED && nextStatus == CallStatus.ASSIGNED) {
+                gps
+            } else null
             val nextToGps = if (duplicate.toLat != null && duplicate.toLng != null) {
                 duplicate.toLat to duplicate.toLng
-            } else if (gps != null && nextStatus == CallStatus.COMPLETED) gps else null
+            } else if (gps != null && duplicate.status != CallStatus.COMPLETED && nextStatus == CallStatus.COMPLETED) {
+                gps
+            } else null
             // v1.1.19 — 예전 줄에 **콜이 떴던 순간의 내 위치**가 비어 있으면 이번 위치로 채운다
             val nextAt = if (duplicate.atLat != null && duplicate.atLng != null) {
                 duplicate.atLat to duplicate.atLng
@@ -309,6 +317,11 @@ class CallIntake(
             )
             storedNew = false
             statusChanged = changed
+            // v1.1.51 — 배차 때 장부에 들어가 있던 기록에 이번에 잡은(잠근) 출발지·도착지 GPS 를 옮겨 담는다.
+            //  이미 기록에 들어 있는 좌표는 덮어쓰지 않는다 (GPS 잠금)
+            if (nextFromGps != null || nextToGps != null) {
+                repaired = fillEnteredGps(call) || repaired
+            }
             // v1.0.53 — 떴던 콜이 화면 갱신으로 **배차·운행 완료**로 올라온 순간에만 집계로 보탠다.
             //  이미 잡은 콜(배차 → 운행 완료)의 상태 변화는 다시 보내지 않는다.
             if (changed && !duplicate.status.isDriven && call.status.isDriven) {
@@ -649,6 +662,26 @@ class CallIntake(
         val filled = CallDuration.fill(ride.durationMinutes, minutes)
         if (filled == ride.durationMinutes) return false
         repo.saveRide(ride.copy(durationMinutes = filled))
+        return true
+    }
+
+    /**
+     * 이미 장부에 들어간 기록의 **출발지·도착지 GPS** 를 채운다 (v1.1.51 — GPS 우선).
+     *
+     * 배차 순간(`ASSIGNED`)에 자동 등록된 기록은 출발지 GPS 만 들고 있다 — 운행 완료로 올라와 도착지 GPS 를
+     * 처음 잡은 순간 그 좌표를 기록에 옮겨 담는다. 이미 들어 있는 좌표는 덮어쓰지 않는다 (GPS 잠금).
+     */
+    private fun fillEnteredGps(call: SeenCall): Boolean {
+        if (!call.autoEntered || call.rideId <= 0L) return false
+        val ride = repo.rideById(call.rideId) ?: return false
+        val fixed = ride.copy(
+            fromLat = ride.fromLat ?: call.fromLat,
+            fromLng = ride.fromLng ?: call.fromLng,
+            toLat = ride.toLat ?: call.toLat,
+            toLng = ride.toLng ?: call.toLng
+        )
+        if (fixed == ride) return false
+        repo.saveRide(fixed)
         return true
     }
 

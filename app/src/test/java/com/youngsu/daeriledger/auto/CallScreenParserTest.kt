@@ -4590,4 +4590,24 @@ class CallScreenParserTest {
         assertFalse("콜 카드가 함께 보이면 공지 전용이 아닙니다", CallScreenParser.isNoticeOnlyScreen(withCall))
         assertNotNull(CallScreenParser.parse(withCall))
     }
+
+    // ============================================================ v1.1.51 — 콜마너 `고객정보` 꺼트머리 `|`
+    // 실기기 2026-12-29 05:19 ③ `용인구갈동 → 고산동`(콜마너): 주소 칸 끝에 칸 구분 기호 `|` 가 붙어 왔다
+    //  — `용인구갈동.기흥ICT밸리A동||` · `광주고산동.오포자이디오브4블록405동|`.
+
+    @Test
+    fun `v1_1_51 - 콜마너 주소 끝 파이프를 떼고 읽는다`() {
+        val screen = listOf(
+            "콜마너", "출발지", "용인구갈동.기흥ICT밸리A동||",
+            "도착지", "광주고산동.오포자이디오브4블록405동|",
+            "요금", "50K", "운행 상태", "기사도착전", "도착알림"
+        )
+        val call = CallScreenParser.parseAll(screen).single()
+        assertEquals("용인구갈동.기흥ICT밸리A동", call.fromPlace)
+        assertEquals("광주고산동.오포자이디오브4블록405동", call.toPlace)
+        assertEquals("구갈동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("고산동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals(50_000, call.amount)
+        assertFalse("주소에 파이프가 남으면 안 됩니다", call.fromPlace.contains('|') || call.toPlace.contains('|'))
+    }
 }

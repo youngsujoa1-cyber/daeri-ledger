@@ -601,4 +601,34 @@ class PlaceNormalizerTest {
         assertFalse(PlaceNormalizer.sameDetailPlace("정자동 25-1 SKU타워", "분당정자"))
         assertFalse(PlaceNormalizer.sameDetailPlace("정자동 젤존빌딩", "정자동 백궁빌딩"))
     }
+
+    // ============================================================ v1.1.51 — 콜마너 `고객정보` 꼬리 `|` · 붙여 쓴 시 이름
+    // 실기기 2026-12-29 05:19 ③ `용인구갈동 → 고산동`: 원문은 `용인구갈동.기흥ICT밸리A동||` ·
+    //  `광주고산동.오포자이디오브4블록405동|`. 끝 `|` 가 남고, `구갈동` 이 `구` 글자 때문에
+    //  시 이름을 못 떼어 `dongOf("용인구갈동…")` 이 `구갈동` 이 아니라 `용인구갈동` 이 됐다.
+
+    @Test
+    fun `v1_1_51 - 끝 파이프와 붙여 쓴 시 이름을 떼고 동 이름을 꺼낸다`() {
+        assertEquals("구갈동", PlaceNormalizer.dongOf("용인구갈동.기흥ICT밸리A동||"))
+        assertEquals("구갈동", PlaceNormalizer.dongOf("용인구갈동"))
+        assertEquals("고산동", PlaceNormalizer.dongOf("광주고산동.오포자이디오브4블록405동|"))
+        assertEquals("구갈동", PlaceNormalizer.shortArea("용인구갈동.기흥ICT밸리A동||"))
+        assertEquals("고산동", PlaceNormalizer.shortArea("광주고산동.오포자이디오브4블록405동|"))
+        // 첫 글자가 `구` 인 진짜 동 이름이면 시 이름을 떼고 그대로 돌려준다
+        assertEquals("구서동", PlaceNormalizer.dongOf("용인구서동"))
+        // `금천시흥동`(금천구 시흥동) 처럼 꼬리가 `시` 로 시작하면 종전처럼 시 이름으로 떼지 않는다
+        assertEquals("금천시흥동", PlaceNormalizer.shortArea("(금천구)금천시흥동벽산5단지"))
+        // 행정 글자가 꼬리 안쪽에 섞인 경우는 예전처럼 떼지 않는다 (`성남시분당구정자동` → 정자동 은 adminTail 몫)
+        assertEquals("정자동", PlaceNormalizer.dongOf("성남시분당구정자동"))
+    }
+
+    @Test
+    fun `v1_1_51 - 끄트머리 파이프는 clean 과 callQueryPlace 에서도 뗀다`() {
+        assertEquals("용인구갈동.기흥ICT밸리A동", PlaceNormalizer.clean("용인구갈동.기흥ICT밸리A동||"))
+        assertEquals("광주고산동.오포자이디오브4블록405동", PlaceNormalizer.clean("광주고산동.오포자이디오브4블록405동|"))
+        assertEquals("용인구갈동.기흥ICT밸리A동", PlaceNormalizer.callQueryPlace("용인구갈동.기흥ICT밸리A동||"))
+        assertEquals("광주고산동.오포자이디오브4블록405동", PlaceNormalizer.callQueryPlace("광주고산동.오포자이디오브4블록405동|"))
+        // 같은 곳인지 견줄 때도 파이프가 남지 않아 같은 동으로 묶인다
+        assertTrue(PlaceNormalizer.samePlace("광주고산동.오포자이디오브4블록405동|", "고산동"))
+    }
 }

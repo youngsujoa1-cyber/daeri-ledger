@@ -414,4 +414,69 @@ class PlacePickTest {
         assertNull(PlacePick.qualified("성남시 수정구", "경기 남양주시 다산동 4152-1"))
         assertEquals("성남시 시흥동", PlacePick.qualified("성남시", "시흥동"))
     }
+
+    // ============================================================ v1.1.51 — 붙여 쓴 시·군·구 접두어
+    // 실기기 2026-12-29 05:19: ③ `용인구갈동 → 고산동`(콜마너 · 50,000원). 콜마너 `고객정보` 원문은
+    //  `광주고산동.오포자이디오브4블록405동|` — 시·군 `광주` 가 띄어쓰기·`시` 없이 붙어 있어
+    //  v1.1.50 의 `adminHints` 가 `[]` 를 돌려주었고, 의정부시 고산동이 확인됨으로 통과됐다.
+
+    @Test
+    fun `v1_1_51 - 붙여 쓴 시·군·구 접두어를 단서로 꺼낸다`() {
+        assertEquals(listOf("광주"), PlacePick.adminHints("광주고산동.오포자이디오브4블록405동|"))
+        assertEquals(listOf("용인"), PlacePick.adminHints("용인구갈동.기흥ICT밸리A동||"))
+        assertEquals(listOf("남양주"), PlacePick.adminHints("남양주별내동"))
+        assertEquals(listOf("의정부"), PlacePick.adminHints("의정부민락동"))
+        assertEquals(listOf("성남"), PlacePick.adminHints("성남정자동"))
+        assertEquals(listOf("수원"), PlacePick.adminHints("수원영통동"))
+        assertEquals(listOf("화성"), PlacePick.adminHints("화성반송동"))
+        assertEquals(listOf("고양"), PlacePick.adminHints("고양일산동"))
+        assertEquals(listOf("구리"), PlacePick.adminHints("구리인창동"))
+    }
+
+    @Test
+    fun `v1_1_51 - 붙여 쓴 접두어가 아닌 이름에서는 단서를 지어내지 않는다`() {
+        // 동 이름이 앞에 있고 숫자가 붙은 긴 건물 이름 · 시설 이름은 시·군·구 접두어가 아니다
+        assertEquals(emptyList<String>(), PlacePick.adminHints("정자동백궁프라자1차지하1층"))
+        assertEquals(emptyList<String>(), PlacePick.adminHints("이매동106-6"))
+        assertEquals(emptyList<String>(), PlacePick.adminHints("힐튼호텔서울판교"))
+        // `광주고`·`용인구` 같은 꼬리 일부가 아니라 가장 긴 뿌리를 고른다
+        assertEquals(listOf("남양주"), PlacePick.gluedHints("남양주별내동"))
+        assertEquals(listOf("구리"), PlacePick.gluedHints("구리인창동"))
+        assertEquals(emptyList<String>(), PlacePick.gluedHints("별내동"))
+        assertEquals(emptyList<String>(), PlacePick.gluedHints(null))
+    }
+
+    @Test
+    fun `v1_1_51 - 붙여 쓴 단서로 의정부 고산동을 거르고 광주 고산동을 받는다`() {
+        val hints = PlacePick.adminHints("광주고산동.오포자이디오브4블록405동|")
+        assertTrue(PlacePick.regionMatchesHint("경기도 광주시 고산동 705", hints))
+        assertTrue(!PlacePick.regionMatchesHint("경기도 의정부시 고산동 987-5", hints))
+        // 붙여 쓴 주소에도 다른 시를 앞에 붙이지 않는다
+        assertNull(PlacePick.qualified("용인시 기흥구", "광주고산동.오포자이디오브4블록405동|"))
+    }
+
+    @Test
+    fun `v1_1_51 - 단서와 동 이름을 붙여 다시 물어볼 질의를 만든다`() {
+        assertEquals(
+            listOf("광주 고산동", "광주시 고산동"),
+            PlacePick.hintTownQueries("광주고산동.오포자이디오브4블록405동|", "고산동")
+        )
+        assertEquals(
+            listOf("용인 구갈동", "용인시 구갈동"),
+            PlacePick.hintTownQueries("용인구갈동.기흥ICT밸리A동||", "구갈동")
+        )
+        // 띄어 쓴 주소 꼴은 준 꼴 그대로 만든다
+        assertEquals(
+            listOf("남양주 다산동", "남양주시 다산동"),
+            PlacePick.hintTownQueries("경기 남양주시 다산동 4152-1", "다산동")
+        )
+        assertEquals(
+            listOf("서울 역삼동", "서울시 역삼동", "강남 역삼동", "강남구 역삼동"),
+            PlacePick.hintTownQueries("서울 강남구 역삼동)역삼아이파크207동", "역삼동")
+        )
+        // 도 단위 뿌리(경기)만 있는 이름과 단서 없는 이름은 질의를 만들지 않는다
+        assertEquals(emptyList<String>(), PlacePick.hintTownQueries("경기 고산동", "고산동"))
+        assertEquals(emptyList<String>(), PlacePick.hintTownQueries("정자동", "정자동"))
+        assertEquals(emptyList<String>(), PlacePick.hintTownQueries("광주고산동", ""))
+    }
 }

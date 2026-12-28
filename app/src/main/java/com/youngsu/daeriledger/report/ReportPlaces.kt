@@ -298,7 +298,7 @@ class ReportPlaceResolver(
     /** 이름 → 로컬 후보 좌표 (v1.1.17) — 저장 GPS 가 그 지명 자리에 있는지 확인할 때만 쓴다 */
     private val localCandidatesByName = HashMap<String, List<PlacePick.Candidate>>()
 
-    /** 이름 → 기기 Geocoder 후보 (v1.1.17) — 1차 검증에서 걸린 지명만 한 번 찾아 둔다 */
+    /** 이름 → 기기 Geocoder 후보 (v1.1.17) — 주소가 딴 동네라고 읽혔을 때만 한 번 찾아 둔다 (v1.1.51) */
     private val lookupCandidatesByName = HashMap<String, List<PlacePick.Candidate>>()
 
     /** 좌표(반올림 키) → 역변환 주소 (v1.1.18) — 같은 좌표를 콜마다 다시 묻지 않는다 (결과 없음도 기억) */
@@ -333,8 +333,17 @@ class ReportPlaceResolver(
         if (town.isNotEmpty() && PlacePick.squeeze(town) != PlacePick.squeeze(key)) {
             // v1.1.50 — 주소 꼴 이름이면 시·군·구 단서로 내장 콜밭 주소에서 먼저 찾는다
             builtInAddressPoint(key)?.let { return remember(key, it) }
-            val byTown = knownOrFind(town, fareWon = 0, hint = null, ref = nowPoint(), preferNearby = false)
-            if (byTown != null) return remember(key, byTown)
+            // v1.1.51 — 붙여 쓴 시·군·구 단서(`광주고산동…`)가 있으면 `광주 고산동` 처럼 시·군을 붙여 먼저 찾는다
+            //  — 동 이름(`고산동`)만으로 찾으면 의정부시 고산동 같은 동명이인에 찍힌다
+            val hintedNames = PlacePick.hintTownQueries(key, town)
+            hintedNames.forEach { hintName ->
+                knownOrFind(hintName, fareWon = 0, hint = null, ref = nowPoint(), preferNearby = false)
+                    ?.let { return remember(key, it) }
+            }
+            if (hintedNames.isEmpty()) {
+                val byTown = knownOrFind(town, fareWon = 0, hint = null, ref = nowPoint(), preferNearby = false)
+                if (byTown != null) return remember(key, byTown)
+            }
         }
         // v1.1.43 — 예산에 막혀 못 찾은 것이라면 실패를 캐시에 확정하지 않는다 (다른 경로·재시도 허용)
         if (starved || geocodeStarved) return null
@@ -605,7 +614,11 @@ class ReportPlaceResolver(
         }
         val queries = ArrayList<String>(PlacePick.nameVariants(name))
         PlacePick.regionSplits(name).forEach { split -> queries.addAll(PlacePick.splitQueries(split)) }
-        queries.forEach { variant -> add(lookup(variant, ref)) }
+        // v1.1.51 — 붙여 쓴 시·군·구(`광주고산동.오포자이디오브4블록405동`)도 시·군을 붙여 다시 묻는다
+        //  (`광주 고산동`·`광주시 고산동`). 원문 하나만 물으면 기기 Geocoder 가 의정부 고산동만 돌려줬다
+        val town = embeddedTown(name)
+        if (town.isNotEmpty()) queries.addAll(PlacePick.hintTownQueries(name, town))
+        queries.distinct().forEach { variant -> add(lookup(variant, ref)) }
         return out.values.toList()
     }
 
@@ -822,14 +835,25 @@ class ReportPlaceResolver(
             starvedAny = starvedAny || geocodeStarved
         }
         val town = embeddedTown(key)
+        // v1.1.51 — 이름에 시·군·구 단서(`광주고산동…` → `광주`)가 있으면 동 이름(`고산동`)만으로는 찾지 않는다 —
+        //  단서를 버리고 동 이름만 물으면 의정부시 고산동 같은 동명이인이 잡힌다. 시·군을 붙여 확인될 때만 쓴다.
+        val hinted = PlacePick.hintTownQueries(key, town)
+        val hintsWithTown = hinted.isNotEmpty()
         if (town.isNotEmpty() && PlacePick.squeeze(town) != PlacePick.squeeze(key)) {
             // v1.1.50 — 주소 꼴 이름(`경기 남양주시 다산동 …`)이면 시·군·구 단서로 내장 콜밭 주소에서 먼저 찾는다
             builtInAddressPoint(key)?.let { return it }
-            knownOrFind(town, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
-            starvedAny = starvedAny || geocodeStarved
+            // v1.1.51 — 힌트가 있으면 `광주 고산동`·`광주시 고산동` 처럼 시·군을 붙여 먼저 찾는다
+            hinted.forEach { hintName ->
+                knownOrFind(hintName, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
+                starvedAny = starvedAny || geocodeStarved
+            }
+            if (!hintsWithTown) {
+                knownOrFind(town, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
+                starvedAny = starvedAny || geocodeStarved
+            }
         }
         val aliasKey = alias?.trim().orEmpty()
-        if (aliasKey.isNotEmpty() && aliasKey != key && aliasKey != town) {
+        if (aliasKey.isNotEmpty() && aliasKey != key && aliasKey != town && !hintsWithTown) {
             knownOrFind(aliasKey, fareWon, hint, ref, preferNearby, localAnchors)?.let { return it }
             starvedAny = starvedAny || geocodeStarved
         }
@@ -919,35 +943,37 @@ class ReportPlaceResolver(
      * 저장된 좌표가 **그 칸의 지명 자리**에 있는지 판정한다 — 맞으면 그 좌표, 아니면 null (v1.1.17 → v1.1.18).
      *
      * ① 앱이 이미 가진 후보(내 콜밭·내장 콜밭)에서 [GPS_TRUST_KM] 안이면 그대로 믿는다 — `정자동`·`역삼동`
-     * 같은 대부분은 여기서 끝나 네트워크를 타지 않는다. 1차에서 후보가 없거나 멀면 기기 Geocoder 후보까지
-     * 더해 한 번 더 견준다 — 같은 이름이 다른 시에도 있는데 내장 목록이 그 시를 담고 있지 않은 지명
-     * (`중동`·`화정동`)에서 **맞는 GPS 를 버리지 않기** 위해서다.
+     * 같은 대부분은 여기서 끝나 네트워크를 타지 않는다.
      *
      * ② 그래도 멀면 그 좌표의 **실제 주소**를 읽어([addressOf]) 지명의 동·읍·면과 견준다 (v1.1.18) — 넓은
      * 읍·면(`포곡읍`, 후보가 8~9km 떨어져 있음)은 거리만으로는 다른 동네를 가릴 수 없기 때문이다.
+     * 주소가 딴 동네라고 읽히면(대표적인 잘못 저장된 GPS) 버린다.
      *
-     * ③ 주소를 못 읽었으면(오프라인·Geocoder 없음) 지금까지처럼 [GPS_NAME_KM] 거리 기준으로 돌아가고,
-     * 후보를 하나도 못 찾았으면(미등록 지명) 견줄 기준이 없으므로 저장된 좌표를 그대로 쓴다.
+     * ③ **v1.1.51 — GPS 우선.** 주소를 못 읽었으면(오프라인·Geocoder 없음·예산 소진) 지명을 지오코딩하지
+     * 않고 저장 GPS 를 믿는다. 예전에는 지명 후보를 Geocoder 로 한 번 더 받아 거리로 견줬는데, 그 호출이
+     * 다른 동네 후보를 데려와 정상 GPS 를 버리게 했다. 앱이 이미 가진 후보([nearestLocalKm])에서
+     * [GPS_NAME_KM] 넘게 떨어진 경우만 다른 동네로 본다.
      *
-     * **v1.1.22 순서 변경**: 주소 확인을 **거리(네트워크 후보)보다 앞**으로 옮겼다. 후보 목록에 그 동네가
-     * 아예 없을 수 있기 때문이다 — 판교 `시흥동` 은 내장 콜밭에도 없고 Geocoder 후보도 금천구 것만 5건이
-     * 들어와, 거리로는 "20km 밖"이라 정상 GPS 가 버려졌다. 주소에 지명의 동·읍·면이 있으면 그 자리다.
+     * **v1.1.22 순서**: 주소 확인을 거리보다 앞으로 — 후보 목록에 그 동네가 없어도 주소에 그 동·읍·면이 있으면 그 자리다.
      */
     private fun validGps(point: GeoPoint, names: Collection<String>): GeoPoint? {
         // ① 후보 바로 옆이면 그대로 믿는다 — 대부분의 동 이름은 여기서 끝난다 (네트워크 없음)
-        val local = nearestCandidateKm(point, names, withLookup = false)
+        val local = nearestLocalKm(point, names)
         if (local != null && local <= GPS_TRUST_KM) return point
         // ② 그 자리의 **실제 주소**가 그 지명의 동·읍·면인지 먼저 확인한다 (v1.1.22 — 거리보다 앞)
         val verdict = addressOf(point)?.let { area -> addressVerdict(area, names) }
         if (verdict == true) return point
-        // ③ 주소로 못 가렸으면 후보 거리 — 네트워크 후보까지 (행정동·법정동 표기가 달라도 바로 옆이면 살린다)
-        val withNetwork = nearestCandidateKm(point, names, withLookup = true)
-        if (withNetwork != null && withNetwork <= GPS_TRUST_KM) return point
-        if (verdict == false) return null
-        // ④ 주소를 못 읽었다(오프라인·Geocoder 없음) — 지금까지처럼 거리 기준으로 돌아간다
-        val nearest = withNetwork ?: local
-        if (nearest == null) return point
-        return if (nearest <= GPS_NAME_KM) point else null
+        if (verdict == false) {
+            // v1.1.51 — 주소가 딴 동네라고 읽혔을 때만 지명 후보를 한 번 받아 **바로 옆**인지 본다
+            //  (`이천사동` ↔ 역변환 `대월면 사동리` — 동 이름 표기가 달라 sameDong 이 놓친 경우).
+            //  여기서도 아니면 버린다 — 그대로 반환하지 않는다
+            val withNetwork = nearestNetworkKm(point, names)
+            return if (withNetwork != null && withNetwork <= GPS_TRUST_KM) point else null
+        }
+        // ③ v1.1.51 — 주소를 못 읽었으면(오프라인·예산 소진) 지명을 지오코딩하지 않고 저장 GPS 를 1순위로 믿는다.
+        //  앱이 이미 가진 후보에서 [GPS_NAME_KM] 넘게 떨어진 경우만 다른 동네로 본다.
+        if (local == null) return point
+        return if (local <= GPS_NAME_KM) point else null
     }
 
     /**
@@ -1015,16 +1041,28 @@ class ReportPlaceResolver(
         return if (names.any { PlaceNormalizer.dongOf(it).isNotEmpty() }) false else null
     }
 
-    /** 지명 후보 중 저장 좌표에서 **가장 가까운 거리** (km) — 후보가 하나도 없으면 null */
-    private fun nearestCandidateKm(
-        point: GeoPoint,
-        names: Collection<String>,
-        withLookup: Boolean
-    ): Double? {
+    /** 지명 후보 중 저장 좌표에서 **가장 가까운 거리** (km) — 앱이 이미 가진 후보(내 콜밭·내장 콜밭)만, 후보가 없으면 null */
+    private fun nearestLocalKm(point: GeoPoint, names: Collection<String>): Double? {
+        var nearest: Double? = null
+        names.forEach { name ->
+            localCandidates(name).forEach { candidate ->
+                val km = PlacePick.distanceKm(point.lat, point.lng, candidate.lat, candidate.lng)
+                val best = nearest
+                if (best == null || km < best) nearest = km
+            }
+        }
+        return nearest
+    }
+
+    /**
+     * 주소가 딴 동네라고 읽혔을 때만 쓰는 거리 확인 — 기기 Geocoder 후보까지 (v1.1.51).
+     * GPS 1순위 원칙상 이 호출은 주소가 "딴 동네"라고 한 경우에만 한다.
+     */
+    private fun nearestNetworkKm(point: GeoPoint, names: Collection<String>): Double? {
         var nearest: Double? = null
         names.forEach { name ->
             val candidates = ArrayList<PlacePick.Candidate>(localCandidates(name))
-            if (withLookup) candidates.addAll(lookupCandidates(name))
+            candidates.addAll(lookupCandidates(name))
             candidates.forEach { candidate ->
                 val km = PlacePick.distanceKm(point.lat, point.lng, candidate.lat, candidate.lng)
                 val best = nearest
@@ -1032,6 +1070,33 @@ class ReportPlaceResolver(
             }
         }
         return nearest
+    }
+
+    /** 기기 `Geocoder` 후보 — 시간 예산([geocodeBudgetMillis]) 안에서 한 지명당 한 번만 (v1.1.17) */
+    private fun lookupCandidates(name: String): List<PlacePick.Candidate> {
+        val key = name.trim()
+        if (key.isEmpty()) return emptyList()
+        lookupCandidatesByName[key]?.let { return it }
+        val out = LinkedHashMap<String, PlacePick.Candidate>()
+        fun add(lat: Double, lng: Double) {
+            if (!PlacePick.plausible(lat, lng)) return
+            out["$lat,$lng"] = PlacePick.Candidate(lat, lng)
+        }
+        val ref = referencePoint() ?: anchor
+        val queries = ArrayList<String>(PlacePick.nameVariants(key))
+        PlacePick.regionSplits(key).forEach { split -> queries.addAll(PlacePick.splitQueries(split)) }
+        val town = embeddedTown(key)
+        if (town.isNotEmpty()) queries.addAll(PlacePick.hintTownQueries(key, town))
+        queries.distinct().forEach { query ->
+            if (geocodeSpent >= geocodeBudgetMillis) return@forEach
+            val started = clock()
+            lookup(query, ref).forEach { (lat, lng) -> add(lat, lng) }
+            geocodeSpent += clock() - started
+        }
+        val list = out.values.toList()
+        // 빈 결과도 기억한다 — 같은 지명으로 콜마다 지오코딩을 다시 타지 않게 (결과 없음도 답이다)
+        lookupCandidatesByName[key] = list
+        return list
     }
 
     /**
@@ -1064,31 +1129,6 @@ class ReportPlaceResolver(
         }
         val list = out.values.toList()
         localCandidatesByName[key] = list
-        return list
-    }
-
-    /** 기기 `Geocoder` 후보 — 시간 예산([geocodeBudgetMillis]) 안에서 한 지명당 한 번만 (v1.1.17) */
-    private fun lookupCandidates(name: String): List<PlacePick.Candidate> {
-        val key = name.trim()
-        if (key.isEmpty()) return emptyList()
-        lookupCandidatesByName[key]?.let { return it }
-        val out = LinkedHashMap<String, PlacePick.Candidate>()
-        fun add(lat: Double, lng: Double) {
-            if (!PlacePick.plausible(lat, lng)) return
-            out["$lat,$lng"] = PlacePick.Candidate(lat, lng)
-        }
-        val ref = referencePoint() ?: anchor
-        val queries = ArrayList<String>(PlacePick.nameVariants(key))
-        PlacePick.regionSplits(key).forEach { split -> queries.addAll(PlacePick.splitQueries(split)) }
-        queries.distinct().forEach { query ->
-            if (geocodeSpent >= geocodeBudgetMillis) return@forEach
-            val started = clock()
-            lookup(query, ref).forEach { (lat, lng) -> add(lat, lng) }
-            geocodeSpent += clock() - started
-        }
-        val list = out.values.toList()
-        // 빈 결과도 기억한다 — 같은 지명으로 콜마다 지오코딩을 다시 타지 않게 (결과 없음도 답이다)
-        lookupCandidatesByName[key] = list
         return list
     }
 
@@ -1614,8 +1654,10 @@ class ReportPlaceResolver(
          *  이제 캐시에 남지 않으므로([remember]) 다시 열면 그 자리만 새로 찾는다.
          * v1.1.50 — 이름에 적힌 시·군·구([PlacePick.adminHints])로 후보의 역변환 주소를 먼저 거르는 **규칙**이 바뀌었다
          *  (`창곡동 → 다산동` 서울 중구 오매칭). 3 → 4.
+         * v1.1.51 — 붙여 쓴 시·군·구 접두어(`광주고산동…`)를 단서로 꺼내([PlacePick.gluedHints]) 주소를 거르고
+         *  `광주 고산동` 질의로 다시 찾는 **규칙**이 바뀌었다 (`구갈동 → 고산동` 의정부 고산동 오매칭). 4 → 5.
          */
-        const val GEOCODE_CACHE_VERSION = 4
+        const val GEOCODE_CACHE_VERSION = 5
 
         /**
          * 지오코딩 규칙 버전이 바뀐 첫 화면에서 남아 있던 캐시를 한 번 비운다 (v1.1.37).

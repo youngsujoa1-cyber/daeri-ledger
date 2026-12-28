@@ -278,8 +278,17 @@ android {
         //    다른 콜 뒤에도 차단 유지 — 실기기 22:03 50,000 → 00:04 상세완료정보 → 01:18 57,000 새 줄 방지
         //  · CallExternalKey.conflicts: 같은 종류 번호가 다르면 다른 오더 (같은 구간·요금이어도 새 콜)
         //  · LogiDetailParser.isDetailScreen: 제목이 잘린 상/하단 반쪽 상세 화면도 로지 상세로 인식
-        versionCode = 91
-        versionName = "1.1.50"
+        // 대리장부 v1.1.51 — 붙여 쓴 지역명·고산동 오매칭 + GPS 우선 (2026-12-29)
+        //  · PlacePick.gluedHints / adminHints: 공백·`시` 없이 붙은 시·군·구 접두어(`광주고산동` → `광주`, `용인구갈동` → `용인`)를
+        //    내장 콜밭 시·군·구 뿌리 집합(AREA_STEMS)으로 검증해 단서로 꺼낸다
+        //  · PlacePick.hintTownQueries + ReportPlaces: `광주 고산동`·`광주시 고산동` 질의로 후보를 확보,
+        //    붙여 쓴 주소에서 단서를 버리고 동 이름만으로 찾지 않는다 / GEOCODE_CACHE_VERSION 4 → 5
+        //  · PlaceNormalizer.clean·callQueryPlace · CallScreenParser.cleanPlace: 콜마너 `고객정보` 꼴 `|` 제거,
+        //    `용인구갈동` → `구갈동` 이 되도록 trimAreaPrefix·adminTail 가드 개선
+        //  · GPS 우선: 운행 시작·첫 완료 전환 때만 출발지·도착지 GPS 를 1회 저장하고 잠금(CallIntake),
+        //    최근 5분·정확도 200m 안의 마지막 위치만 사용(LastKnownGps), 리포트는 유효 GPS 를 지오코딩 없이 1순위로 사용
+        versionCode = 92
+        versionName = "1.1.51"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

@@ -1,6 +1,7 @@
 package com.youngsu.daeriledger.report
 
 import androidx.test.core.app.ApplicationProvider
+import com.youngsu.daeriledger.data.CallSpots
 import com.youngsu.daeriledger.data.MySpot
 import com.youngsu.daeriledger.data.PaymentType
 import com.youngsu.daeriledger.data.Ride
@@ -1951,7 +1952,8 @@ class ReportPlaceResolverTest {
         assertTrue(ReportPlaceResolver.GEOCODE_BUDGET_MILLIS >= 25_000L)
         assertTrue(ReportPlaceResolver.ADDRESS_BUDGET_MILLIS >= 10_000L)
         // v1.1.50 — 주소에 적힌 시·군·구 단서로 후보를 가리는 규칙이 바뀌어 버전을 올렸다 (3 → 4)
-        assertEquals("시·군·구 단서 규칙(v1.1.50)으로 버전을 올렸다", 4, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
+        // v1.1.51 — 붙여 쓴 시·군·구 접두어(`광주고산동…`)도 단서로 꺼내 `광주 고산동` 질의로 찾는다 (4 → 5)
+        assertEquals("시·군·구 단서 규칙(v1.1.50·v1.1.51)으로 버전을 올렸다", 5, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
     }
 
     // ============================================================ v1.1.50 — `창곡동 → 다산동` 서울 중구 오매칭
@@ -2059,5 +2061,265 @@ class ReportPlaceResolverTest {
         val toNamyangju = PlacePick.distanceKm(to.lat, to.lng, namyangjuDasan.lat, namyangjuDasan.lng)
         val toSeoul = PlacePick.distanceKm(to.lat, to.lng, seoulJungguDasan.lat, seoulJungguDasan.lng)
         assertTrue("서울 중구 다산동은 버리고 남양주 다산동으로 가야 한다 (남양주 ${toNamyangju}km · 서울 ${toSeoul}km)", toNamyangju < 4.0 && toSeoul > 10.0)
+    }
+
+    // ============================================================ v1.1.51 — `용인구갈동 → 고산동` 의정부 고산동 오매칭
+    // 실기기 제보(2026-12-29 05:19, `55566`): ③ `용인구갈동 → 고산동`(콜마너 · 23:25 · 48.3km · 50,000원)이
+    //  경기도 광주시 고산동이 아니라 **의정부시 고산동(고산지구)** 으로 찍혔다. 사용자: `"고산동도주소가있잖아"` · `"광주고산동인데"`.
+    //  콜마너 `고객정보` 원문은 `[회사]용인구갈동.기흥ICT밸리A동||` · `광주고산동.오포자이디오브4블록405동|` —
+    //  시·군 `광주` 가 띄어쓰기·`시` 없이 동 이름에 붙어 있고 끝에 `|` 가 남았다.
+
+    /** 용인시 기흥구 구갈동 — callspots.tsv `구갈공원사거리` (37.280765 / 127.113735), ③ 의 출발지 GPS */
+    private val gugalGps = GeoPoint(37.280765, 127.113735)
+
+    /** 경기도 광주시 고산동 — 오포자이디오브4단지 (37.3728 / 127.2224) */
+    private val gwangjuGosan = GeoPoint(37.3728, 127.2224)
+
+    /** 경기도 의정부시 고산동(고산지구) — 동 이름만 같은 다른 동네 (37.7316 / 127.1082) */
+    private val uijeongbuGosan = GeoPoint(37.7316, 127.1082)
+
+    /** ③ `용인구갈동 → 고산동` 콜마너 50,000원 — 장부에는 짧게, 콜카드 원문에는 붙여 쓴 주소가 있었다 */
+    private fun gosanRide() = ride(
+        id = 67L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000,
+        fromGps = gugalGps
+    )
+
+    private fun gosanReverse(lat: Double, lng: Double): String? = when {
+        PlacePick.distanceKm(lat, lng, gwangjuGosan.lat, gwangjuGosan.lng) < 2.0 ->
+            "경기도 광주시 고산동 705"
+        PlacePick.distanceKm(lat, lng, uijeongbuGosan.lat, uijeongbuGosan.lng) < 2.0 ->
+            "경기도 의정부시 고산동 987-5"
+        PlacePick.distanceKm(lat, lng, gugalGps.lat, gugalGps.lng) < 2.0 ->
+            "경기도 용인시 기흥구 구갈동 280"
+        else -> null
+    }
+
+    @Test
+    fun `v1_1_51 - 용인구갈동에서 고산동은 광주 고산동 질의로 찾아 경기 광주시 고산동에 찍힌다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                67L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            // 실기기 기기 Geocoder 재현 — 원문 `광주고산동…` 질의에는 의정부 고산동만 돌려준다.
+            //  `광주 고산동` 처럼 시·군을 띄어 물으면 광주 고산동을 돌려준다
+            lookup = { query, _ ->
+                queries.add(query)
+                when {
+                    query.contains("광주 고산동") || query.contains("광주시 고산동") ->
+                        listOf(gwangjuGosan.lat to gwangjuGosan.lng)
+                    query.contains("고산동") ->
+                        listOf(uijeongbuGosan.lat to uijeongbuGosan.lng)
+                    query.contains("구갈동") ->
+                        listOf(gugalGps.lat to gugalGps.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        val one = gosanRide()
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO) ?: error("③ 고산동 좌표를 못 찾았다 — 물어본 글자: $queries")
+        val toGwangju = PlacePick.distanceKm(to.lat, to.lng, gwangjuGosan.lat, gwangjuGosan.lng)
+        val toUijeongbu = PlacePick.distanceKm(to.lat, to.lng, uijeongbuGosan.lat, uijeongbuGosan.lng)
+        assertTrue("경기도 광주시 고산동이어야 한다 (광주까지 ${toGwangju}km · 의정부까지 ${toUijeongbu}km · ${to.lat}/${to.lng})", toGwangju < 1.0)
+        assertTrue("의정부시 고산동이 채택되면 안 된다", toUijeongbu > 20.0)
+        // 붙여 쓴 주소에서 꺼낸 `광주` 로 시·군을 붙여 다시 물어야 한다
+        assertTrue("`광주 고산동` 질의가 있어야 한다 — $queries", queries.any { it == "광주 고산동" })
+        // 출발지 구갈동은 저장 GPS 그대로
+        val from = resolver.coordsOf(one, DayReportCalc.Slot.FROM)!!
+        assertEquals(gugalGps.lat, from.lat, 0.001)
+        assertTrue("구갈동 영어 GPS 가 버려지면 안 된다", PlacePick.distanceKm(from.lat, from.lng, gugalGps.lat, gugalGps.lng) < 1.0)
+    }
+
+    @Test
+    fun `v1_1_51 - 붙여 쓴 주소 꼴 이름 광주고산동 은 의정부 후보를 버리고 광주 고산동으로 찍힌다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            lookup = { query, _ ->
+                when {
+                    query.contains("광주 고산동") || query.contains("광주시 고산동") ->
+                        listOf(gwangjuGosan.lat to gwangjuGosan.lng)
+                    query.contains("고산동") ->
+                        listOf(uijeongbuGosan.lat to uijeongbuGosan.lng)
+                    query.contains("구갈동") ->
+                        listOf(gugalGps.lat to gugalGps.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        val point = resolver.resolve("광주고산동.오포자이디오브4블록405동|") ?: error("고산동 좌표를 못 찾았다")
+        val toGwangju = PlacePick.distanceKm(point.lat, point.lng, gwangjuGosan.lat, gwangjuGosan.lng)
+        assertTrue("광주 고산동이어야 한다 (광주 ${toGwangju}km · ${point.lat}/${point.lng})", toGwangju < 1.0)
+    }
+
+    @Test
+    fun `v1_1_51 - 광주 고산동 질의마저 없으면 의정부 고산동을 지어내지 않는다`() {
+        // 붙여 쓴 주소에 `광주` 단서가 있는데 시·군을 붙여 찾지 못했으면 동 이름만으로(의정부) 떨어지지 않는다
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                67L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            lookup = { query, _ ->
+                // `광주 고산동` 질의에는 아무것도 못 찾고 원문·동 이름 질의에는 의정부만 돌려준다
+                if (query.contains("고산동") && !query.contains("광주 고산동") && !query.contains("광주시 고산동")) {
+                    listOf(uijeongbuGosan.lat to uijeongbuGosan.lng)
+                } else if (query.contains("구갈동")) {
+                    listOf(gugalGps.lat to gugalGps.lng)
+                } else emptyList()
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        val one = gosanRide()
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO)
+        assertTrue(
+            "의정부 고산동으로 찍히면 안 된다 (${to?.lat}/${to?.lng})",
+            to == null || PlacePick.distanceKm(to.lat, to.lng, uijeongbuGosan.lat, uijeongbuGosan.lng) > 20.0
+        )
+    }
+
+    @Test
+    fun `v1_1_51 - 내장 콜밭의 모든 시·군·구 뿌리가 붙여 쓴 접두어 집합에 들어 있다`() {
+        fun stemsOf(text: String): List<String> = text.split(Regex("\\s+")).mapNotNull { tok ->
+            val cut = when {
+                tok.endsWith("특별자치시") || tok.endsWith("특별자치도") -> tok.dropLast(5)
+                tok.endsWith("특별시") || tok.endsWith("광역시") -> tok.dropLast(3)
+                tok.endsWith("시") || tok.endsWith("군") || tok.endsWith("구") || tok.endsWith("도") -> tok.dropLast(1)
+                else -> null
+            } ?: return@mapNotNull null
+            cut.takeIf { it.length in 2..4 && it.all { c -> c in '가'..'힣' } && !it.endsWith("동") && !it.endsWith("읍") && !it.endsWith("면") }
+        }
+        val stems = LinkedHashSet<String>()
+        CallSpots.all(context).forEach { spot ->
+            stems.addAll(stemsOf(spot.city))
+            stems.addAll(stemsOf(spot.area))
+        }
+        val missing = stems.filter { it !in PlacePick.AREA_STEMS }
+        assertTrue("붙여 쓴 접두어 집합에 빠진 시·군·구 뿌리: $missing", missing.isEmpty())
+        listOf("광주", "용인", "남양주", "의정부", "성남", "수원", "화성", "고양", "구리").forEach {
+            assertTrue("$it 이 붙여 쓴 접두어 집합에 없다", it in PlacePick.AREA_STEMS)
+        }
+    }
+
+    // ============================================================ v1.1.51 — GPS 우선
+    // 사용자 승인(2026-12-29 05:49): `"그래그럼gps우선으로하자"`. 운행 시작·첫 완료 때 저장한 GPS 가 있으면
+    //  지명을 지오코딩하지 않고 그 좌표를 1순위로 쓰고, GPS 가 없는 기록만 주소 매칭(v1.1.51)으로 찾는다.
+
+    @Test
+    fun `v1_1_51 - 저장 GPS 가 있으면 지명을 지오코딩하지 않고 그 좌표를 1순위로 쓴다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                68L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            // 기기 Geocoder 가 아무것도 못 돌려주는 상황 — GPS 가 있으면 지명을 물을 이유가 없다
+            lookup = { query, _ -> queries.add(query); emptyList() },
+            // 역변환 주소도 못 읽는다 (오프라인) — 그래도 저장 GPS 를 믿는다
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        val one = ride(
+            id = 68L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000,
+            fromGps = gugalGps, toGps = gwangjuGosan
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val from = resolver.coordsOf(one, DayReportCalc.Slot.FROM) ?: error("출발지 GPS 를 못 찾았다")
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO) ?: error("도착지 GPS 를 못 찾았다")
+        assertEquals(gugalGps.lat, from.lat, 0.0001)
+        assertEquals(gugalGps.lng, from.lng, 0.0001)
+        assertEquals(gwangjuGosan.lat, to.lat, 0.0001)
+        assertEquals(gwangjuGosan.lng, to.lng, 0.0001)
+        assertTrue("GPS 가 있는데 지명을 지오코딩했다 — $queries", queries.isEmpty())
+    }
+
+    @Test
+    fun `v1_1_51 - GPS 가 있는 콜은 지명이 딴 동네 후보를 줘도 GPS 를 그대로 쓴다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                69L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            // 기기 Geocoder 가 고산동을 의정부 고산동만 돌려주는 상황
+            lookup = { query, _ ->
+                if (query.contains("고산동")) listOf(uijeongbuGosan.lat to uijeongbuGosan.lng) else emptyList()
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        val one = ride(
+            id = 69L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000,
+            fromGps = gugalGps, toGps = gwangjuGosan
+        )
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO) ?: error("도착지 GPS 를 못 찾았다")
+        val toGwangju = PlacePick.distanceKm(to.lat, to.lng, gwangjuGosan.lat, gwangjuGosan.lng)
+        val toUijeongbu = PlacePick.distanceKm(to.lat, to.lng, uijeongbuGosan.lat, uijeongbuGosan.lng)
+        assertTrue("도착지 GPS 를 그대로 써야 한다 (광주 ${toGwangju}km · 의정부 ${toUijeongbu}km)", toGwangju < 0.5)
+        assertTrue("의정부 고산동으로 옮기면 안 된다", toUijeongbu > 20.0)
+    }
+
+    @Test
+    fun `v1_1_51 - GPS 가 없는 옛 기록은 주소 매칭으로 폴백한다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = gugalGps,
+            callPlaces = mapOf(
+                70L to RideCallPlaces(
+                    from = "용인구갈동.기흥ICT밸리A동||",
+                    to = "광주고산동.오포자이디오브4블록405동|"
+                )
+            ),
+            lookup = { query, _ ->
+                queries.add(query)
+                when {
+                    query.contains("광주 고산동") || query.contains("광주시 고산동") ->
+                        listOf(gwangjuGosan.lat to gwangjuGosan.lng)
+                    query.contains("고산동") -> listOf(uijeongbuGosan.lat to uijeongbuGosan.lng)
+                    query.contains("구갈동") -> listOf(gugalGps.lat to gugalGps.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> gosanReverse(lat, lng) },
+            regionOf = { _, _ -> "용인시 기흥구" }
+        )
+        // GPS 가 하나도 없는 옛 기록 (fromGps·toGps 없음)
+        val one = ride(id = 70L, minute = 82, from = "용인구갈동", to = "고산동", gross = 50_000)
+        resolver.prime(listOf(one), cutoffHour = 12)
+        val to = resolver.coordsOf(one, DayReportCalc.Slot.TO) ?: error("폴백으로 고산동을 못 찾았다 — $queries")
+        val toGwangju = PlacePick.distanceKm(to.lat, to.lng, gwangjuGosan.lat, gwangjuGosan.lng)
+        assertTrue("GPS 가 없으면 주소 매칭으로 광주 고산동이어야 한다 (${toGwangju}km)", toGwangju < 1.0)
+        assertTrue("`광주 고산동` 질의가 있어야 한다 — $queries", queries.any { it == "광주 고산동" })
     }
 }
