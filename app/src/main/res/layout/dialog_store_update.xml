@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1.1.54 — Play 인앱 업데이트 API 가 놓쳤을 때, 스토어 페이지로 직접 확인한 새 판을 알리는 안내 창.
+     `업데이트` 는 불투명 앰버 채움(@color/accent) + @color/bg 글자,
+     `닫기` 도 투명이 아닌 surface_high 채움 + 앰버 1.5dp 테두리라 흐리게 보이지 않는다. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingHorizontal="22dp"
+    android:paddingTop="22dp"
+    android:paddingBottom="16dp">
+
+    <TextView
+        android:id="@+id/storeUpdateTitle"
+        style="@style/Text.Daeri.Title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="새 버전이 나왔어요" />
+
+    <TextView
+        android:id="@+id/storeUpdateMessage"
+        style="@style/Text.Daeri.Body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:lineSpacingExtra="3dp"
+        android:text="Play 스토어에 새 버전이 올라와 있어요. 지금 업데이트하면 최신 수정 사항이 바로 적용돼요."
+        android:textColor="@color/text_secondary" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="18dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/storeUpdateClose"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="닫기"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/surface_high"
+            app:cornerRadius="14dp"
+            app:ensureMinTouchTargetSize="false"
+            app:strokeColor="@color/accent"
+            app:strokeWidth="1.5dp" />
+
+        <Space
+            android:layout_width="10dp"
+            android:layout_height="1dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/storeUpdateGo"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1.4"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="8dp"
+            android:text="업데이트"
+            android:textColor="@color/bg"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/accent"
+            app:cornerRadius="14dp"
+            app:ensureMinTouchTargetSize="false" />
+    </LinearLayout>
+
+</LinearLayout>

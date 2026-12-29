@@ -298,8 +298,14 @@ android {
         //  · ReportPlaceResolver: 내 콜밭·내장 콜밭 다음 · 지오코딩 앞에서 내장 법정동 좌표표(townPoint)로 먼저 찾는다
         //    (도로명 제외 · 이름 안의 동/동 이름 하나 · adminHints 필터 · 1행 즉시 · 여러 행은 PlacePick.choose)
         //  · GEOCODE_CACHE_VERSION 6 → 7
-        versionCode = 94
-        versionName = "1.1.53"
+        // 대리장부 v1.1.54 — 인앱 업데이트 안전망 · 3시간 재알림 · 버튼 시인성 (2026-12-29)
+        //  · AppUpdate: onResume 3시간 쿨다운(COOLDOWN_MS, SharedPreferences last_prompt_at) 뒤 다시 안내
+        //  · Play appUpdateInfo 가 실패·UPDATE_NOT_AVAILABLE·UNKNOWN 이거나 IMMEDIATE·FLEXIBLE 둘 다 막히면
+        //    스토어 페이지(play.google.com/store/apps/details?id=com.youngsu.daeriledger&hl=ko)를 백그라운드로 읽어
+        //    게시된 versionName 파싱 → isNewerVersion 숫자 비교 → 불투명 앰버 `업데이트` 버튼 안내 창(dialog_store_update.xml)
+        //  · activity_main.xml eventBannerShowRank: 투명 배경 → @color/accent_dim 불투명 채움 + 1.5dp 앰버 테두리
+        versionCode = 95
+        versionName = "1.1.54"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

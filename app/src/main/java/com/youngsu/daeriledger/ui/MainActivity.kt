@@ -135,7 +135,8 @@ class MainActivity : AppCompatActivity() {
         binding.eventBannerArea.setOnClickListener {
             startActivity(ReferralActivity.intent(this))
         }
-        // v1.1.47 — `순위 보기` 보조 버튼(테두리) → 이달의 추천왕 화면(실시간 순위표)
+        // v1.1.47 — `순위 보기` 보조 버튼 → 이달의 추천왕 화면(실시간 순위표)
+        //  (v1.1.54 — 버튼이 투명해서 흐려 보이던 것을 불투명 앰버 톤 채움으로 바꿨다 · activity_main.xml)
         binding.eventBannerShowRank.setOnClickListener {
             startActivity(ReferralActivity.intent(this))
         }
@@ -166,6 +167,8 @@ class MainActivity : AppCompatActivity() {
         }
         // 새 판이 올려져 있으면 Play 업데이트 창을 띄운다 (v1.1.21) — 스토어가 없는 기기에서는 조용히 지나간다
         //  `새 판 준비됐어요` 안내 막대는 하단 탭 바(bottomNav) **위에** 띄워 탭 글자·광고 배너를 가리지 않는다 (v1.1.24)
+        //  v1.1.54 — Play 인앱 업데이트 API 가 새 판을 놓치면(AppUpdate 내부에서) 스토어 페이지를 직접 읽어
+        //   확실히 보이는 앰버 `업데이트` 버튼 안내 창을 띄운다 — 이 호출은 그대로 둔다
         binding.root.post {
             com.youngsu.daeriledger.update.AppUpdate.check(this, binding.root, binding.bottomNav)
         }
@@ -250,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         screens[currentTab]?.refresh()
         refreshEventBanner()
         // 내려받아 둔 새 판이 있으면 `지금 재시작` 단추를 다시 보여 준다 (v1.1.21)
+        //  v1.1.54 — 마지막 안내(또는 닫기) 뒤 3시간이 지났으면 이 복귀에서 새 판을 다시 확인해 다시 알린다
         com.youngsu.daeriledger.update.AppUpdate.resume(this, binding.root, binding.bottomNav)
         // v1.1.26 — 투폰·쓰리폰 묶기: 화면이 떠 있는 동안 일지와 가볍게 맞추고, 다른 폰의 기록이 오면 다시 그린다
         LedgerSyncManager.addListener(syncRefresh)
