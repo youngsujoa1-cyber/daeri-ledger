@@ -511,4 +511,86 @@ class PlacePickTest {
             PlacePick.hintTownQueries("경기 남양주시 다산동 4152-1", "다산동")
         )
     }
+
+    // ============================================================ v1.1.58 — 시·군 접두어가 붙은 도로명
+    // 1/1 동선 지도 ① `정자동 → 광주탄벌길`(로지) · ② `송정동 → 용인양지로63번길`(콜마너) 도착지가 사라졌다.
+    // 콜 앱이 시·군 이름을 도로명 앞에 붙여 보낸 글자 — 진짜 도로는 `탄벌길`(광주시 탄벌동) · `양지로63번길`(용인시 처인구 양지읍).
+
+    @Test
+    fun `v1_1_58 - 도로명 앞 시·군·생활권 접두어를 떼어 단서와 도로 이름으로 나눈다`() {
+        assertEquals(PlacePick.RoadSplit("광주", "탄벌길"), PlacePick.roadSplit("광주탄벌길"))
+        assertEquals(PlacePick.RoadSplit("용인", "양지로63번길"), PlacePick.roadSplit("용인양지로63번길"))
+        // 다른 비슷한 도로명도 같이 살린다
+        assertEquals(PlacePick.RoadSplit("성남", "판교로"), PlacePick.roadSplit("성남판교로"))
+        assertEquals(PlacePick.RoadSplit("용인", "수지로"), PlacePick.roadSplit("용인수지로"))
+        assertEquals(PlacePick.RoadSplit("수원", "광교로"), PlacePick.roadSplit("수원광교로"))
+        assertEquals(PlacePick.RoadSplit("화성", "반월로"), PlacePick.roadSplit("화성반월로"))
+        assertEquals(PlacePick.RoadSplit("성남", "판교로"), PlacePick.roadSplit("성남시판교로"))
+        // 띄어 쓴 꼴도 같은 조각으로
+        assertEquals(PlacePick.RoadSplit("용인", "양지로63번길"), PlacePick.roadSplit("용인 양지로63번길"))
+        assertEquals(PlacePick.RoadSplit("성남", "판교로"), PlacePick.roadSplit("성남시 판교로"))
+        assertEquals(PlacePick.RoadSplit("용인", "양지로63번길"), PlacePick.roadSplit("경기도 용인시 처인구 양지로63번길"))
+        // 생활권 접두어 (`분당수서로` → 분당 + 수서로)
+        assertEquals(PlacePick.RoadSplit("분당", "수서로"), PlacePick.roadSplit("분당수서로"))
+        // 접두어가 없거나, 떼고 나면 도로 이름 꼴이 아니면 떼지 않는다 — 오매칭 방지
+        assertNull("접두어가 없는 도로명", PlacePick.roadSplit("내정로107번길"))
+        assertNull("수레실길", PlacePick.roadSplit("수레실길"))
+        assertNull("중부대로", PlacePick.roadSplit("중부대로"))
+        assertNull("성남대로 → 떼면 `대로` (도로가 아니다)", PlacePick.roadSplit("성남대로"))
+        assertNull("광주대로 → 떼면 `대로`", PlacePick.roadSplit("광주대로"))
+        assertNull("의정부대로 → 떼면 `대로`", PlacePick.roadSplit("의정부대로"))
+        assertNull("성남로 → 떼면 `로`", PlacePick.roadSplit("성남로"))
+        assertNull("도로명이 아닌 이름", PlacePick.roadSplit("정자동"))
+        assertNull(PlacePick.roadSplit(""))
+        assertNull(PlacePick.roadSplit(null))
+    }
+
+    @Test
+    fun `v1_1_58 - 뗀 도로 이름으로 주소를 견주고 접두어는 지역 단서로 쓴다`() {
+        // 도로 토막 — 접두어를 뗀 진짜 도로 이름
+        assertEquals("탄벌길", PlacePick.roadToken("광주탄벌길"))
+        assertEquals("양지로63번길", PlacePick.roadToken("용인양지로63번길"))
+        // 기존 도로명은 그대로
+        assertEquals("내정로107번길", PlacePick.roadToken("내정로107번길"))
+        // 진짜 주소(`경기도 광주시 탄벌길 12`)에 그 도로가 있다 — 예전에는 `광주탄벌길` 통째로 견줘 REJECTED 됐다
+        assertTrue(PlacePick.roadInAddress("광주탄벌길", "경기도 광주시 탄벌길 12 (탄벌동)"))
+        assertTrue(PlacePick.roadInAddress("용인양지로63번길", "경기도 용인시 처인구 양지읍 양지로63번길 14 (양지리)"))
+        assertTrue(PlacePick.roadInAddress("성남판교로", "경기도 성남시 분당구 판교로 242 (삼평동)"))
+        // 다른 도로·다른 동네 주소는 아니다
+        assertTrue(!PlacePick.roadInAddress("광주탄벌길", "경기도 광주시 송정동 12"))
+        assertTrue(!PlacePick.roadInAddress("광주탄벌길", "광주광역시 북구 용봉동 12"))
+        // 다른 시에 같은 이름의 도로가 있어도 시·군 단서가 다르면 버린다 (`용인` ↔ 안산시 주소)
+        assertTrue(
+            !PlacePick.regionMatchesHint(
+                "경기도 안산시 단원구 양지로63번길 5 (고잔동)",
+                PlacePick.adminHints("용인양지로63번길")
+            )
+        )
+        assertTrue(
+            PlacePick.regionMatchesHint(
+                "경기도 용인시 처인구 양지읍 양지로63번길 14 (양지리)",
+                PlacePick.adminHints("용인양지로63번길")
+            )
+        )
+        // 시·군 접두어는 지역 단서로도 쓰인다
+        assertEquals(listOf("광주"), PlacePick.adminHints("광주탄벌길"))
+        assertEquals(listOf("용인"), PlacePick.adminHints("용인양지로63번길"))
+        assertEquals(emptyList<String>(), PlacePick.adminHints("내정로107번길"))
+        assertEquals(emptyList<String>(), PlacePick.adminHints("성남대로"))
+        // 진짜 `성남대로` 주소는 전체 이름 그대로 견줘야 한다
+        assertTrue(PlacePick.roadInAddress("성남대로", "경기도 성남시 수정구 성남대로 1234 (태평동)"))
+    }
+
+    @Test
+    fun `v1_1_58 - 도로 뿌리는 숫자·번길 앞 토막이고 도로 조각만 있는 꼬리는 분리하지 않는다`() {
+        assertEquals("탄벌", PlacePick.roadStem("탄벌길"))
+        assertEquals("양지", PlacePick.roadStem("양지로63번길"))
+        assertEquals("내정", PlacePick.roadStem("내정로107번길"))
+        assertEquals("대왕판교", PlacePick.roadStem("대왕판교로"))
+        // `광주`+`탄벌길` 만 남기고 `광주탄`+`벌길` 같은 도로 조각은 만들지 않는다
+        assertEquals(listOf(PlacePick.RegionSplit("광주", "탄벌길")), PlacePick.regionSplits("광주탄벌길"))
+        assertEquals(listOf("광주 탄벌길"), PlacePick.splitQueries(PlacePick.RegionSplit("광주", "탄벌길")))
+        // `성남대로` 는 `성남 대로` 로 나누지 않는다
+        assertTrue(PlacePick.regionSplits("성남대로").isEmpty())
+    }
 }

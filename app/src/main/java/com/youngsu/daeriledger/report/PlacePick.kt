@@ -176,6 +176,8 @@ object PlacePick {
             val head = text.substring(0, cut)
             val tail = text.substring(cut)
             if (endsWithArea(head)) continue
+            // v1.1.58 — 뒤 조각이 도로명 조각(`광주탄`+`벌길`)이면 버린다 — 뿌리가 한 글자인 꼬리는 도로 이름이 아니다
+            if ((tail.endsWith("로") || tail.endsWith("길")) && roadStem(tail).length < 2) continue
             out.add(RegionSplit(head, tail))
         }
         return out
@@ -188,6 +190,8 @@ object PlacePick {
     fun splitQueries(split: RegionSplit): List<String> {
         val base = "${split.head} ${split.tail}"
         if (endsWithArea(split.tail)) return listOf(base)
+        // v1.1.58 — 뒤 조각이 도로명(`광주`+`탄벌길`)이면 도로 이름을 붙인 그대로만 묻는다 (`광주 탄벌길`)
+        if (split.tail.endsWith("로") || split.tail.endsWith("길")) return listOf(base)
         return listOf(base, "${split.head} ${split.tail}읍", "${split.head} ${split.tail}면", "${split.head} ${split.tail}동")
     }
 
@@ -333,7 +337,10 @@ object PlacePick {
         val tokens = cleaned.split(Regex("""[\s,]+""")).filter { it.isNotEmpty() }
         for (i in tokens.indices.reversed()) {
             val token = squeeze(tokens[i])
-            if (token.length >= 2 && (token.endsWith("길") || token.endsWith("로"))) return token
+            if (token.length >= 2 && (token.endsWith("길") || token.endsWith("로"))) {
+                // v1.1.58 — `광주탄벌길` 처럼 앞에 시·군 이름이 붙어 있으면 뗀 **도로 이름**(`탄벌길`)으로 견준다
+                return gluedRoad(token, AREA_STEMS)?.road ?: token
+            }
         }
         return squeeze(text)
     }
@@ -348,6 +355,105 @@ object PlacePick {
         val tightArea = squeeze(area)
         if (token.isEmpty() || tightArea.isEmpty()) return false
         return tightArea.contains(token)
+    }
+
+    // ============================================================ v1.1.58 — 시·군 접두어가 붙은 도로명
+    // 실기기 제보(2027-01-02 02:00, 1/1 동선 지도): ① `정자동 → 광주탄벌길`(로지) · ② `송정동 → 용인양지로63번길`(콜마너)의
+    // 도착지 핀·선이 사라졌다. 진짜 주소는 `경기도 광주시 탄벌길 …`(탄벌동) · `경기도 용인시 처인구 양지읍 양지로63번길 …` 인데,
+    // 콜 앱이 시·군 이름을 도로명 앞에 붙여 보낸 글자(`광주` + `탄벌길`, `용인` + `양지로63번길`)를 그대로 도로 이름으로 보니
+    // 정상 주소(`경기도 광주시 탄벌길 …`)에도 `광주탄벌길` 이 없어 [roadInAddress] 가 **진짜 도로 주소를 REJECTED** 했다.
+
+    /** 도로명 앞에 붙여 쓴 지역 접두어를 뗀 조각 — `광주탄벌길` → 단서 `광주` · 도로 `탄벌길` (v1.1.58) */
+    data class RoadSplit(val hint: String, val road: String)
+
+    /**
+     * 시·군 뿌리([AREA_STEMS]) 말고도 콜 앱이 도로명 앞에 붙여 보내는 **생활권 이름** (v1.1.58).
+     *
+     * `분당`·`판교`·`수지`·`동탄` 처럼 시·군·구가 아닌 이름이라 [AREA_STEMS] 에는 넣지 않는다 —
+     * 도로명 접두어를 떼어 볼 때([roadSplit])만 본다.
+     */
+    val LIVING_STEMS: Set<String> = setOf(
+        "광교", "위례", "판교", "분당", "일산", "동탄", "영통", "수지", "기흥", "죽전",
+        "구성", "운정", "별내", "다산", "미사", "송도", "청라", "마곡", "잠실", "목동", "상암"
+    )
+
+    /**
+     * 도로명 지명에서 **앞에 붙여 쓴 지역 접두어**를 떼어 낸다 (v1.1.58) — 없으면 null.
+     *
+     * - `광주탄벌길` → `광주` + `탄벌길` · `용인양지로63번길` → `용인` + `양지로63번길`
+     * - 띄어 쓴 `용인 양지로63번길` · `성남시 판교로` → 앞 토막의 시·군 이름 + 도로 토막
+     * - `성남대로`·`광주대로`(→ `대로`) · `성남로`(→ `로`) 처럼 떼고 나면 도로 이름 꼴이 아닌 것은 떼지 않는다
+     * - `내정로107번길`·`수레실길`·`중부대로` 처럼 접두어가 없으면 null
+     */
+    fun roadSplit(name: String?, stems: Set<String> = AREA_STEMS): RoadSplit? {
+        val text = name?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val cleaned = text
+            .replace(Regex("""\([^)]*\)"""), " ")
+            .replace(Regex("""\[[^\]]*\]"""), " ")
+        val tokens = cleaned.split(Regex("""[\s,]+""")).filter { it.isNotEmpty() }
+        val idx = tokens.indexOfLast { raw ->
+            val t = squeeze(raw)
+            t.length >= 2 && (t.endsWith("길") || t.endsWith("로"))
+        }
+        if (idx < 0) return null
+        val token = squeeze(tokens[idx])
+        gluedRoad(token, stems)?.let { return it }
+        // 앞 토막에 적힌 시·군·생활권 — `용인 양지로63번길` · `성남시 판교로` · `경기 성남시 분당구 판교로`
+        for (j in idx - 1 downTo 0) {
+            val s = squeeze(tokens[j])
+            val stem = when {
+                s in stems || s in LIVING_STEMS -> s
+                s.length >= 3 && (s.endsWith("시") || s.endsWith("군") || s.endsWith("구")) &&
+                    (s.dropLast(1) in stems || s.dropLast(1) in LIVING_STEMS) -> s.dropLast(1)
+                else -> null
+            }
+            if (stem != null) return RoadSplit(stem, token)
+        }
+        return null
+    }
+
+    /**
+     * 도로명 뿌리 — 숫자·`번길`을 뗀 도로 이름의 앞 토막 (v1.1.58).
+     * `탄벌길` → `탄벌` · `양지로63번길` → `양지` · `내정로107번길` → `내정` · `대왕판교로` → `대왕판교`
+     */
+    fun roadStem(road: String?): String {
+        var s = squeeze(road)
+        if (s.endsWith("번길")) s = s.dropLast(2)
+        val cut = s.indexOfFirst { it.isDigit() }
+        if (cut > 0) s = s.substring(0, cut)
+        return when {
+            s.endsWith("길") -> s.dropLast(1)
+            s.endsWith("로") -> s.dropLast(1)
+            else -> s
+        }
+    }
+
+    /** 붙여 쓴 도로명 토막(`광주탄벌길`)의 앞에서 시·군·생활권 접두어를 뗀다 — 아니면 null */
+    private fun gluedRoad(token: String, stems: Set<String>): RoadSplit? {
+        if (token.length < 5) return null
+        for (cut in 3 downTo 2) {
+            if (token.length - cut < 3) continue
+            val head = token.substring(0, cut)
+            if (head !in stems && head !in LIVING_STEMS) continue
+            // `용인시양지로63번길` 처럼 시·군 글자가 끼어 있으면 함께 뗀다
+            var start = cut
+            if (token[start] == '시' || token[start] == '군') start += 1
+            val rest = token.substring(start)
+            if (!isRoadShaped(rest)) continue
+            return RoadSplit(head, rest)
+        }
+        return null
+    }
+
+    /** 접두어를 떼고 남은 것이 **도로 이름 꼴**인지 — `탄벌길`·`양지로63번길` ✓, `대로`·`로` ✗ */
+    private fun isRoadShaped(rest: String): Boolean {
+        if (rest.length < 3) return false
+        if (!(rest.endsWith("로") || rest.endsWith("길"))) return false
+        if (rest.first() !in '가'..'힣') return false
+        if (rest.any { (it !in '가'..'힣') && (it !in '0'..'9') }) return false
+        // `대로`·`로`·`길` 처럼 꼬리만 남은 것은 도로 이름이 아니다 — 숫자·번길 앞 뿌리가 두 글자 이상
+        return roadStem(rest).length >= 2
     }
 
     /**
@@ -577,6 +683,10 @@ object PlacePick {
             if (admin || token in PROVINCES) out.add(token)
         }
         gluedHints(text, stems).forEach { hint -> if (hint !in out) out.add(hint) }
+        // v1.1.58 — 도로명 앞에 붙여 쓴 시·군 접두어(`광주탄벌길` → `광주`)도 단서다
+        roadSplit(name, stems)?.let { split ->
+            if (adminStems(out).none { it == split.hint }) out.add(split.hint)
+        }
         return out.distinct()
     }
 

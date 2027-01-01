@@ -197,6 +197,28 @@ import com.youngsu.daeriledger.settings.AppSettings
  * (3) 역변환 예산 소진은 `UNKNOWN` 과 다른 [PlaceCheck.UNAVAILABLE] 로 돌려 정상 후보를 버리지 않는다.
  * 규칙을 바꾸지 않았으므로 [GEOCODE_CACHE_VERSION] 은 올리지 않는다 — 정상 좌표 캐시는 유지한다.
  *
+ * ## 1/1 동선 지도 — `광주탄벌길`·`용인양지로63번길` 도착지가 사라졌다 (v1.1.58)
+ * 사용자 제보(2027-01-02 02:00, `attachments/2027-01-02/56089`·`56091`): 1월 1일 리포트 7건 중
+ * ① `정자동 → 광주탄벌길`(로지 · 20:29 · 40,000원)은 지도에 핀·선이 하나도 없고, ② `송정동 → 용인양지로63번길`
+ * (콜마너 · 21:12 · 40,000원)은 `② 송정동` 점만 찍히고 도착지·선이 없었다.
+ * - **진짜 도로는 `탄벌길`(경기도 광주시 탄벌동) · `양지로63번길`(경기도 용인시 처인구 양지읍)** 인데,
+ *   콜 앱이 시·군 이름을 도로명 앞에 붙여(`광주`+`탄벌길`, `용인`+`양지로63번길`) 보냈다.
+ *   [PlacePick.isRoadName] 이 도로명으로 보고 [PlacePick.roadInAddress] 로 주소를 견줄 때 `광주탄벌길`·`용인양지로63번길`
+ *   **글자 그대로**를 찾았는데, 그 글자는 어떤 주소에도 없다(`경기도 광주시 탄벌길 …`). 그래서 Geocoder 가
+ *   `광주 탄벌길` 같은 질의로 진짜 도로를 돌려줘도 주소 확인에서 REJECTED 되어 사라졌다.
+ * - ① 의 출발지 `정자동` 은 제대로 분당 정자동으로 찾아졌다 — 다만 ⑦ `정자동 → 왕곡동` 의 출발지와 **같은 자리**라
+ *   나중에 그려지는 ⑦ 핀에 덮여(⑦ 핀 뒤편에 ① 의 보라 테두리가 살짝 보인다) ① 번호가 보이지 않았다.
+ *   도착지가 없으니 ① 선도 그려지지 않았다([DayReportCalc.Row.drawable]). ② 도 출발지만 찾고 도착지가 null 이었다.
+ * - 이제 (1) 도로명 앞 시·군·생활권 접두어를 떼어(`광주탄벌길` → `광주` + `탄벌길`) [PlacePick.roadToken] 이
+ *   뗀 도로 이름으로 주소를 견주고, 그 단서를 [PlacePick.adminHints] 에 넣어 지역을 가리며,
+ *   접두어가 없거나 떼고 나면 도로 꼴이 아니면(`성남대로` → `대로`, `내정로107번길`) 아무것도 바꾸지 않는다.
+ * - (2) 기본 조회가 비거나 주소로 거부되면 [roadHintCandidates] 가 그 시·군의 시·도·구 이름을 붙인 질의
+ *   (`광주시 탄벌길` · `경기 광주시 탄벌길` · `용인시 처인구 양지로63번길` …)를 묻고, 역변환 주소로 확인된 후보만 쓴다.
+ * - (3) Geocoder 가 아무것도 못 주면(지하·비행기모드·예산 소진) [roadTownPoint] 가 도로 뿌리(`탄벌`·`양지`)와
+ *   같은 이름의 법정동·읍·면을 내장표에서 찾아 그 자리(`광주시 탄벌동` · `용인시 양지면`)로 그린다.
+ * - ① 이 찾아지면 20:29 정자동 → 21:12 광주 송정동 → 21:12 이후 양지로 이어지는 실제 동선(탄벌동~송정동은 ~2.7km 이웃)과
+ *   자연스럽게 이어진다.
+ *
  * 같은 지명은 한 번만 찾도록 캐시한다. 네트워크(Geocoder)를 타므로 **워커 스레드에서만** 부른다.
  */
 class ReportPlaceResolver(
@@ -352,6 +374,8 @@ class ReportPlaceResolver(
         val point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: townPoint(key, ref = here, hint = null, fareWon = 0, preferNearby = false)
             ?: geocodeSmart(key, fareWon = 0, hint = null, ref = here)
+            // v1.1.58 — 시·군 접두어가 붙은 도로명(`광주탄벌길`)은 지오코딩이 실패해도 도로 뿌리와 같은 동·읍·면으로
+            ?: roadTownPoint(key, ref = here, hint = null, fareWon = 0, preferNearby = false)
         if (point != null) return remember(key, point)
         val starved = geocodeStarved
         // v1.1.42 — `정자동백궁프라자1차지하1층` 처럼 동 이름이 박힌 긴 지명이 다른 동네로 풀리거나 못 찾았으면
@@ -822,6 +846,8 @@ class ReportPlaceResolver(
         var point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: townPoint(key, ref, hint, fareWon, preferNearby)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
+            // v1.1.58 — 지오코딩이 실패해도 접두어로 뗀 도로 뿌리(`탄벌`·`양지`)와 같은 동·읍·면이 내장표에 있으면 그 자리로
+            ?: roadTownPoint(key, ref, hint, fareWon, preferNearby)
         var starved = geocodeStarved
         // v1.1.42 — 정제한 콜카드 원문(긴 건물 이름 등)으로 못 찾았거나 주소가 다른 동네라 버렸으면
         //  `상세:` 공식 주소 → 이름 안의 동네 → 장부의 짧은 지명(alias) 순서로 확실한 자리를 찾는다.
@@ -933,6 +959,7 @@ class ReportPlaceResolver(
         val point = fromMySpots(key) ?: fromBuiltIn(key)
             ?: townPoint(key, ref, hint, fareWon, preferNearby)
             ?: geocodeSmart(key, fareWon, hint, ref, preferNearby, localAnchors)
+            ?: roadTownPoint(key, ref, hint, fareWon, preferNearby)
         return remember(key, point, starved = geocodeStarved)
     }
 
@@ -1499,6 +1526,115 @@ class ReportPlaceResolver(
         return out.values.toList()
     }
 
+    // ============================================================ v1.1.58 — 시·군 접두어가 붙은 도로명
+    // 실기기 제보(2027-01-02 02:00, 1/1 동선 지도): ① `정자동 → 광주탄벌길`(로지) · ② `송정동 → 용인양지로63번길`(콜마너)의
+    // 도착지 핀·선이 빠졌다. 진짜 도로는 `경기도 광주시 탄벌길 …`(탄벌동) · `경기도 용인시 처인구 양지읍 양지로63번길 …` 인데
+    // 콜 앱이 시·군을 도로명 앞에 붙여 보낸 글자(`광주`+`탄벌길`, `용인`+`양지로63번길`)에는 어느 주소에도 그 도로가 없다.
+    // v1.1.58 부터 (1) 접두어를 뗀 도로 이름으로 주소를 견주고([PlacePick.roadToken] · [PlacePick.roadInAddress]) ·
+    // 단서를 [PlacePick.adminHints] 에 넣어 지역을 가리며 (2) 내장 법정동 표에서 이 시·군의 시·도·구 이름을 붙인
+    // 질의(`경기 광주시 탄벌길` · `용인시 처인구 양지로63번길`)를 한 번 더 묻고 (3) 지오코딩이 실패해도 도로 뿌리와
+    // 같은 이름의 동·읍·면([roadTownPoint], `탄벌동` · `양지면`)이 내장표에 있으면 그 자리로 그린다.
+
+    /**
+     * 접두어를 뗀 도로명([PlacePick.roadSplit])을 **그 시·군의 시·도·구 이름을 붙인 질의**로 다시 묻는다 (v1.1.58).
+     *
+     * `광주탄벌길` → `광주시 탄벌길` · `경기 광주시 탄벌길` · `광주 탄벌길` · `경기도 광주시 탄벌길`
+     * `용인양지로63번길` → `용인시 처인구 양지로63번길` · `용인시 기흥구 …` · `용인시 수지구 …` · `경기 용인시 처인구 …` ·
+     * `용인시 양지로63번길` · `용인 양지로63번길`
+     *
+     * 띄어 쓰지 않고 붙여 보낸 이름(`용인양지로63번길`)은 그 글자 그대로는 기기 Geocoder 가 찾기 어렵다.
+     * 결과는 반드시 역변환 주소로 확인한다([verifiedByName] → [checkCandidate] → [PlacePick.roadInAddress]) —
+     * 없는 도로에 대한 fuzzy 는 받지 않는다.
+     */
+    internal fun roadHintQueries(name: String?): List<String> {
+        val split = PlacePick.roadSplit(name) ?: return emptyList()
+        val road = split.road
+        val hint = split.hint
+        val out = LinkedHashSet<String>()
+        val admin = hint in PlacePick.AREA_STEMS
+        // 내장 법정동 표에서 이 시·군·생활권에 속한 시·도 · 시·군·구
+        val hinted = townIndex.towns.filter { TownCoords.matchesHint(it, hint) }
+        val sggMatch = hinted.filter { PlacePick.squeeze(it.sgg).startsWith(hint) }
+        val source = if (sggMatch.isNotEmpty()) sggMatch else hinted
+        val regions = source.map { it.sido to it.sgg }.distinct()
+        if (regions.isNotEmpty() && regions.size <= 5) {
+            regions.take(4).forEach { (_, sgg) -> out.add("$sgg $road") }
+            regions.firstOrNull()?.let { (sido, sgg) -> out.add("$sido $sgg $road") }
+        }
+        if (admin) {
+            out.add("${hint}시 $road")
+            out.add("$hint $road")
+            // `광주` 는 광주광역시와 이름이 겹친다 — 도를 붙인 질의도 함께 (v1.1.52 와 같은 이유)
+            if (regions.size == 1) regions.firstOrNull()?.let { (sido, _) -> out.add("${sido}도 ${hint}시 $road") }
+        } else {
+            out.add("$hint $road")
+        }
+        out.removeAll {
+            PlacePick.squeeze(it) == PlacePick.squeeze(name) || PlacePick.squeeze(it) == PlacePick.squeeze(road)
+        }
+        return out.toList()
+    }
+
+    /** [roadHintQueries] 로 물은 도로명 후보 — 기본 후보가 없거나 주소로 거부됐을 때만 쓴다 (v1.1.58) */
+    private fun roadHintCandidates(name: String, ref: GeoPoint?): List<PlacePick.Candidate> {
+        if (!PlacePick.isRoadName(name)) return emptyList()
+        val queries = roadHintQueries(name)
+        if (queries.isEmpty()) return emptyList()
+        val out = LinkedHashMap<String, PlacePick.Candidate>()
+        queries.forEach { query -> addLookup(out, query, ref) }
+        return out.values.toList()
+    }
+
+    /**
+     * 접두어를 뗀 도로 뿌리와 **같은 이름의 법정동·읍·면**을 내장표에서 찾는다 (v1.1.58) — 지오코딩 없이.
+     *
+     * - `광주탄벌길` → 광주시 **탄벌동** (37.41730 / 127.23640)
+     * - `용인양지로63번길` → 용인시 **양지면** (37.24195 / 127.28867)
+     *
+     * 지하·비행기모드·시간 예산 소진으로 기기 Geocoder 가 아무것도 못 줄 때도 핀이 비지 않게 한다.
+     * 도로 이름 뿌리([PlacePick.roadStem], `탄벌`·`양지`)가 그 시·군의 동·읍·면 뿌리와 **같을 때만** 쓰므로
+     * (`내정로107번길` 의 `내정` 같은 이름은 표에 없다) 엉뚱한 동네를 지어내지 않는다.
+     */
+    internal fun roadTownPoint(
+        name: String?,
+        ref: GeoPoint?,
+        hint: GeoPoint?,
+        fareWon: Int,
+        preferNearby: Boolean
+    ): GeoPoint? {
+        val split = PlacePick.roadSplit(name) ?: return null
+        val index = townIndex
+        if (index.isEmpty) return null
+        val stem = PlacePick.roadStem(split.road)
+        if (stem.length < 2) return null
+        val hinted = index.towns.filter { TownCoords.matchesHint(it, split.hint) }
+        val sggMatch = hinted.filter { PlacePick.squeeze(it.sgg).startsWith(split.hint) }
+        val pool = if (sggMatch.isNotEmpty()) sggMatch else hinted
+        val rows = pool.filter { townRoot(it.town) == stem }
+        if (rows.isEmpty()) return null
+        if (rows.size == 1) return GeoPoint(rows[0].lat, rows[0].lng)
+        val point = ref ?: nowPoint()
+        val picked = PlacePick.choose(
+            candidates = rows.map { PlacePick.Candidate(it.lat, it.lng) },
+            refLat = point?.lat,
+            refLng = point?.lng,
+            hintLat = hint?.lat,
+            hintLng = hint?.lng,
+            fareWon = fareWon,
+            preferNearby = preferNearby
+        ) ?: return null
+        return GeoPoint(picked.lat, picked.lng)
+    }
+
+    /** 동·읍·면 이름의 뿌리 — `탄벌동` → `탄벌`, `양지면` → `양지`, `광교1동` → `광교` */
+    private fun townRoot(town: String): String {
+        val t = PlacePick.squeeze(town)
+        val cut = t.indexOfFirst { it.isDigit() }
+        val head = if (cut > 0) t.substring(0, cut) else t
+        val tail = listOf("동", "읍", "면", "리").firstOrNull { head.endsWith(it) }
+        return if (tail != null) head.dropLast(1) else head
+    }
+
     /** 이 지명이 기준점·다음 정류지에서 멀리 떨어져 **다시 물어볼 만한지** (v1.1.22) */
     private fun needsRegionHelp(point: GeoPoint, ref: GeoPoint, hint: GeoPoint?): Boolean {
         val atRef = PlacePick.distanceKm(point.lat, point.lng, ref.lat, ref.lng)
@@ -1617,6 +1753,9 @@ class ReportPlaceResolver(
             // v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산이 바닥나 주소를 못 읽었어도(UNAVAILABLE)
             //  확인된 후보가 아니다 — 단서(`광주`)가 있는데 확인을 못 받은 의정부 후보를 통과시키지 않는다
             if (hasAdminHints && verdict == PlaceCheck.UNAVAILABLE) return PlaceCheck.REJECTED
+            // v1.1.58 — 시·군 접두어가 붙은 도로명(`광주탄벌길`·`용인양지로63번길`)은 역변환 주소에서 그 도로 이름이
+            //  확인(CONFIRMED)될 때만 쓴다 — 주소를 못 읽었(UNKNOWN)는데 fuzzy 를 받아들이지 않는다
+            if (roadName && hasAdminHints && verdict == PlaceCheck.UNKNOWN) return PlaceCheck.REJECTED
             return if (strictTown && verdict == PlaceCheck.UNKNOWN) PlaceCheck.REJECTED else verdict
         }
 
@@ -1710,7 +1849,10 @@ class ReportPlaceResolver(
         //  거리로는 엉뚱한 시(서울 금천구)가 가장 가깝게 나온다. 판교 시흥동 출발지 제보가 이 경우다.
         //  v1.1.31 — 붙여 물은 결과는 **그 지명이 실제로 있는 자리인지** 역변환 주소로 확인한다.
         //  (`하남시 문정동` → 없는 조합이라 기기 Geocoder 가 하남시 덕풍동 같은 아무 자리를 돌려준다)
-        val extra = verifiedByName(name, regionQualifiedCandidates(name, ref, hint, localAnchors))
+        //  v1.1.58 — 도로명 앞에 시·군 접두어가 붙어 있으면(`광주탄벌길`·`용인양지로63번길`) 뗀 도로 이름에
+        //  그 시·군의 시·도·구 이름을 붙인 질의([roadHintCandidates])도 함께 묻는다
+        val extraPool = regionQualifiedCandidates(name, ref, hint, localAnchors) + roadHintCandidates(name, ref)
+        val extra = verifiedByName(name, extraPool.distinctBy { it.lat to it.lng })
         if (extra.isNotEmpty()) {
             if (roadName) {
                 // v1.1.35 — 주소로 확인된(CONFIRMED) 도로명 후보만 기본 후보를 이긴다.
@@ -1779,8 +1921,11 @@ class ReportPlaceResolver(
          * v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산 소진(UNAVAILABLE)도 통과시키지 않고,
          *  `광주`(광역시와 겹치는 시·군)는 도를 붙인 `경기 광주시 고산동` 질의도 함께 묻는다. 5 → 6.
          * v1.1.53 — 지오코딩 앞에 **내장 법정동 좌표표**(`towns.tsv`, 5,070곳)를 먼저 보는 규칙이 바뀌었다. 6 → 7.
+         * v1.1.58 — 도로명 앞 시·군 접두어(`광주탄벌길` → `광주` + `탄벌길`)를 떼어 주소와 견주고([PlacePick.roadToken] ·
+         *  [PlacePick.adminHints]) 접두어 시·군 이름을 붙인 질의([roadHintQueries])·도로 뿌리와 같은 동·읍·면의 내장표
+         *  조회([roadTownPoint])를 붙인 **규칙**이 바뀌었다. 7 → 8.
          */
-        const val GEOCODE_CACHE_VERSION = 7
+        const val GEOCODE_CACHE_VERSION = 8
 
         /**
          * 지오코딩 규칙 버전이 바뀐 첫 화면에서 남아 있던 캐시를 한 번 비운다 (v1.1.37).

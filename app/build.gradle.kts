@@ -325,8 +325,15 @@ android {
         //  · screen_today.xml: 칩 줄 아래 8dp 여백 — 큰 글씨에서 `● 운행 중` 과 `오늘 운행 N건` 이 닿던 문제
         //  · item_ride.xml: 시간 칸을 글자 폭에 맞춤(최소 46dp)·한 줄 고정 — `22:55` 가 `22:5 / 5` 로 줄바꿈되던 문제
         //  · 단위 회귀 테스트 6개
-        versionCode = 98
-        versionName = "1.1.57"
+        // 대리장부 v1.1.58 — 시·군 접두어가 붙은 도로명(`광주탄벌길`·`용인양지로63번길`) 동선 좌표 수정 (2027-01-02)
+        //  · PlacePick.roadSplit/roadStem: 도로명 앞에 붙여 보낸 시·군·생활권 접두어를 뗌 (`광주`+`탄벌길`, `용인`+`양지로63번길`)
+        //    · `성남대로`·`광주대로` 처럼 떼면 도로 꼴이 아니면 떼지 않는다 · `분당수서로` 같은 진짜 도로는 그대로 확인됨
+        //  · roadToken·adminHints: 뗀 도로 이름으로 주소를 견주고, 접두어 시·군을 지역 단서로 씀
+        //  · ReportPlaceResolver.roadHintQueries/roadHintCandidates: `경기 광주시 탄벌길`·`용인시 처인구 양지로63번길` 질의 + 역변환 확인
+        //  · roadTownPoint: 지오코딩 실패 시 도로 뿌리(`탄벌`·`양지`)와 같은 동·읍·면(내장 towns.tsv)으로 폴백
+        //  · 시·군 단서가 붙은 도로명은 주소에서 도로 이름이 확인(CONFIRMED)될 때만 채택 · GEOCODE_CACHE_VERSION 7 → 8
+        versionCode = 99
+        versionName = "1.1.58"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

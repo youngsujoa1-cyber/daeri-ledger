@@ -3774,4 +3774,59 @@ class CallIntakeTest {
         val coarse = intake.handleScreen(roji, detailBottom, now = base + 63_000L)!!
         assertNull("200m 보다 부정확한 위치는 쓰지 않는다", coarse.call.fromLat)
     }
+
+    // ============================================================ v1.1.58 — 카카오T 경유 추가 화면 `있음`·`입력`
+    // 실기기 제보(2027-01-02 02:29 캡처 `56097`): 02:02 `정자동 → 보정동`(카카오T 대리 후불 · 총 24,000원 / 실수익 18,408원) 운행 중
+    // 경유를 넣으려다 연 카카오T 경유 추가 화면이 `02:07 보정동 → 있음 → 입력`(30,000원) 이라는 새 운행으로 장부에 들어갔다.
+    // 경유 추가 화면에 보인 `24,000원` 은 손님에게 받는 총 요금이었는데, 카카오T 후불 화면의 실제수익으로 보고 ÷0.8 역산돼
+    // 30,000원으로 부풀려졌다 (24,000 ÷ 0.8 = 30,000 · 사용자: `"2만 4,000원 이렇게 찍혀 있으니까 역산해가지고 3만 원이 된 것 같아"`).
+
+    @Test
+    fun `v1_1_58 - 정자동 → 보정동 운행 중 카카오T 경유 추가 화면의 있음·입력 은 새 운행으로 저장되지 않고 24,000원이 30,000원으로 역산되지 않는다`() {
+        settings.autoEntryEnabled = true
+        val t0202 = 1_767_300_000_000L
+        // 02:02 — 카카오T 대리 후불 정자동 → 보정동. 화면의 실제수익 19,200 → ÷0.8 = 총 24,000원
+        val first = intake.handleScreen(
+            kakao,
+            listOf("카카오T 대리", "출발", "정자동", "도착", "보정동", "19,200 P", "카드 | 확정", "배차완료", "후불"),
+            now = t0202,
+            appLabel = "카카오T 대리"
+        )
+        assertNotNull("정상 콜을 읽지 못했습니다", first)
+        assertTrue(first!!.storedNew)
+        val rideId = first.ride!!.id
+        assertEquals("정상 카카오T 후불 역산은 그대로다 (19,200 ÷ 0.8 = 24,000)", 24_000, repo.rideById(rideId)!!.gross)
+        assertEquals("정자동", repo.rideById(rideId)!!.fromPlace)
+        assertEquals("보정동", repo.rideById(rideId)!!.toPlace)
+
+        // 02:07 — 경유 추가 화면. 화면에 찍혀 있던 금액은 총 요금 24,000원이었다
+        // (예전에는 이것이 카카오T 후불 실제수익으로 읽혀 ÷0.8 역산 → 30,000원, 실수익 23,010원이 됐다)
+        val viaAdd = listOf("카카오T 대리", "보정동 → 있음 → 입력", "24,000원", "대리", "후불")
+        assertNull(
+            "경유 추가 화면이 새 콜로 잡히면 안 됩니다",
+            intake.handleScreen(kakao, viaAdd, now = t0202 + 5 * 60_000L, appLabel = "카카오T 대리")
+        )
+        // 칸 이름표가 붙은 모양(`경유지 있음` → `있음`, `도착지 입력` → `입력`)도 같다
+        val labeled = listOf("카카오T 대리", "콜", "보정동 → 경유지 있음 → 도착지 입력", "24,000원", "대리", "후불")
+        assertNull(
+            "`경유지 있음`·`도착지 입력` 이 새 콜이 되면 안 됩니다",
+            intake.handleScreen(kakao, labeled, now = t0202 + 5 * 60_000L, appLabel = "카카오T 대리")
+        )
+        // 경유 추가 화면에 원래 구간과 총 요금 24,000원이 같이 보이는 모양 — 입력 폼 화면은 통째로 콜이 아니다
+        // (예전에는 이 24,000원을 카카오T 후불 실제수익으로 보고 ÷0.8 역산해 30,000원짜리 콜이 하나 더 생겼다)
+        val formWithFare = listOf(
+            "카카오T 대리", "정자동 → 보정동", "24,000원", "카드 | 확정",
+            "경유지 있음", "도착지 입력", "대리", "후불"
+        )
+        assertNull(
+            "입력 폼 화면의 24,000원이 30,000원으로 역산된 새 콜이 생기면 안 됩니다",
+            intake.handleScreen(kakao, formWithFare, now = t0202 + 5 * 60_000L, appLabel = "카카오T 대리")
+        )
+
+        // 떴던 콜·장부 모두 02:02 한 건 그대로, 총액도 24,000원 그대로 (30,000원으로 부풀지 않았다)
+        assertEquals(1, store.count())
+        assertEquals(1, repo.counts().first)
+        assertEquals(24_000, repo.rideById(rideId)!!.gross)
+        assertEquals("보정동", repo.rideById(rideId)!!.toPlace)
+    }
 }

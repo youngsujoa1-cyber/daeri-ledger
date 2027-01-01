@@ -4863,4 +4863,138 @@ class CallScreenParserTest {
         assertEquals("강남역", gimpo.toPlace)
         assertEquals(45_000, gimpo.amount)
     }
+
+    // ============================================================ v1.1.58 — 카카오T 경유 추가 화면의 `있음`·`입력`
+    // 실기기 제보(2027-01-02 02:29 캡처 `56097`): 02:02 `정자동 → 보정동`(카카오T 대리 후불 · 24,000원)을 타던 중
+    // 사용자가 카카오T 대리 기사용(`com.kakao.wheel.driver`)에서 경유를 넣으려다 경유 추가 화면을 열었고,
+    // 그 화면의 칸 이름표가 떨어진 `있음`·`입력` 이 `02:07 보정동 → 있음 → 입력`(30,000원) 이라는 가짜 운행이 됐다.
+    // 경유 당시 원문은 대기 화면으로 덮여 남아 있지 않아, 이름표가 떨어진 꼴과 붙여 쓴 꼴을 모두 흉내 낸다.
+
+    @Test
+    fun `v1_1_58 - 카카오T 경유 추가 화면의 있음·없음·입력·추가 는 출발지도 도착지도 되지 않는다`() {
+        val tokens = listOf(
+            "있음", "없음", "입력", "미입력", "추가",
+            "경유있음", "경유없음", "경유지있음", "경유지없음", "경유지추가", "경유지입력",
+            "도착지입력", "출발지입력", "경 유 있 음", "입력 "
+        )
+        tokens.forEach { token ->
+            val asFrom = CallScreenParser.parseAll(
+                listOf("카카오T 대리", "$token → 보정동", "30,000원", "대리", "후불")
+            )
+            assertTrue("`$token` 이 출발지로 읽히면 안 됩니다: ${asFrom.map { it.routeLabel }}", asFrom.isEmpty())
+            val asTo = CallScreenParser.parseAll(
+                listOf("카카오T 대리", "보정동 → $token", "30,000원", "대리", "후불")
+            )
+            assertTrue("`$token` 이 도착지로 읽히면 안 됩니다: ${asTo.map { it.routeLabel }}", asTo.isEmpty())
+            val asVia = CallScreenParser.parseAll(
+                listOf("카카오T 대리", "정자동 → $token", "30,000원", "대리", "후불")
+            )
+            assertTrue("`$token` 이 도착지로 읽히면 안 됩니다(경유 자리): ${asVia.map { it.routeLabel }}", asVia.isEmpty())
+        }
+    }
+
+    @Test
+    fun `v1_1_58 - 02시07분 보정동 → 있음 → 입력 화면은 새 운행으로 읽히지 않는다`() {
+        // 기기 캡처(오늘 화면)에 그대로 남은 잘못된 줄 모양 — 24,000원이 ÷0.8 역산돼 30,000원으로 찍혔다
+        val shown = listOf("02:07", "보정동 → 있음 → 입력", "30,000원", "카카오T 대리 후불")
+        assertTrue(
+            "24,000원짜리 경유 추가 화면도 콜이 아닙니다: ${CallScreenParser.parseAll(listOf("보정동 → 있음 → 입력", "24,000원", "후불")).map { it.routeLabel }}",
+            CallScreenParser.parseAll(listOf("보정동 → 있음 → 입력", "24,000원", "후불")).isEmpty()
+        )
+        assertTrue(
+            "`보정동 → 있음 → 입력` 이 콜로 읽히면 안 됩니다: ${CallScreenParser.parseAll(shown).map { it.routeLabel }}",
+            CallScreenParser.parseAll(shown).isEmpty()
+        )
+        assertNull("`보정동 → 있음 → 입력` 이 콜이 되면 안 됩니다", CallScreenParser.parse(shown))
+
+        // 칸 이름표가 붙은 모양 그대로 — `경유지 있음` → 이름표가 떨어져 `있음`, `도착지 입력` → `입력`
+        val labeled = listOf(
+            "카카오T 대리",
+            "콜",
+            "보정동 → 경유지 있음 → 도착지 입력",
+            "24,000원",
+            "대리",
+            "후불"
+        )
+        assertTrue(
+            "`경유지 있음`·`도착지 입력` 이 장소가 되면 안 됩니다: ${CallScreenParser.parseAll(labeled).map { it.routeLabel }}",
+            CallScreenParser.parseAll(labeled).isEmpty()
+        )
+
+        // 줄이 나뉘어 `경유지 있음` / `도착지 입력` 만 있는 중간 화면
+        val formOnly = listOf("카카오T 대리", "경유지 있음", "도착지 입력", "30,000원", "후불")
+        assertTrue(
+            "경유 추가 폼만 있는 화면은 콜이 아닙니다: ${CallScreenParser.parseAll(formOnly).map { it.routeLabel }}",
+            CallScreenParser.parseAll(formOnly).isEmpty()
+        )
+    }
+
+    @Test
+    fun `v1_1_58 - 있음·입력·추가 가 지명 안에 들어 있으면 그대로 장소다`() {
+        val a = CallScreenParser.parseAll(listOf("카카오T 대리", "정자동 → 추가식당", "30,000원", "후불")).single()
+        assertEquals("정자동", a.fromPlace)
+        assertEquals("추가식당", a.toPlace)
+        assertEquals(30_000, a.amount)
+        val b = CallScreenParser.parseAll(listOf("카카오T 대리", "보정동 → 있음마트", "30,000원", "후불")).single()
+        assertEquals("있음마트", b.toPlace)
+        val c = CallScreenParser.parseAll(listOf("카카오T 대리", "입력약국 → 구미동", "30,000원", "후불")).single()
+        assertEquals("입력약국", c.fromPlace)
+        assertEquals("구미동", c.toPlace)
+    }
+
+    @Test
+    fun `v1_1_58 - 진짜 경유 콜 읽기는 그대로다`() {
+        // 화살표 한 줄: 출발 → 경유 → 도착
+        val call = CallScreenParser.parseAll(
+            listOf("카카오T 대리", "정자동 → 서현역 → 수원역", "55,000원", "대리", "후불")
+        ).single()
+        assertEquals("정자동", call.fromPlace)
+        assertEquals("서현역", call.viaPlace)
+        assertEquals("수원역", call.toPlace)
+        assertEquals(55_000, call.amount)
+        // 이름표: 출발 / 경유 / 도착
+        val labeled = CallScreenParser.parseAll(
+            listOf("카카오T 대리", "출발", "정자동", "경유", "서현역", "도착", "수원역", "요금 55,000원", "후불")
+        ).single()
+        assertEquals("정자동", labeled.fromPlace)
+        assertEquals("서현역", labeled.viaPlace)
+        assertEquals("수원역", labeled.toPlace)
+        // 카카오T 운행 시작 전 화면의 `경유지 추가` 단추는 원래처럼 콜을 깨지 않는다
+        val withAddButton = CallScreenParser.parse(
+            listOf(
+                "운행 시작 전", "문정동", "탁사발 두부공방 문정역점", "고객에게 전화",
+                "경기 하남시 학암동", "위례중흥S-클래스아파트", "길안내", "28,100 P",
+                "대기 종료", "배정취소", "경유지 추가"
+            )
+        )
+        assertNotNull(withAddButton)
+        assertEquals("문정동", withAddButton!!.fromPlace)
+        assertEquals("경기 하남시 학암동", withAddButton.toPlace)
+    }
+
+    @Test
+    fun `v1_1_58 - 경유 추가 입력 폼 화면은 구간·총 요금 24,000원이 같이 보여도 콜이 아니다`() {
+        // 경유 추가 화면에 원래 구간과 총 요금이 함께 보이는 모양 — 이 24,000원을 카카오T 후불 실제수익으로 보고
+        // ÷0.8 역산하면 30,000원이 된다 (실기기 02:07 `보정동 → 있음 → 입력 30,000원`). 입력 폼 화면은 콜이 아니다.
+        val form = listOf(
+            "카카오T 대리", "정자동 → 보정동", "24,000원", "카드 | 확정",
+            "경유지 있음", "도착지 입력", "대리", "후불"
+        )
+        assertTrue(
+            "입력 폼 화면이 콜로 읽히면 24,000원이 30,000원으로 역산됩니다: ${CallScreenParser.parseAll(form).map { it.routeLabel to it.amount }}",
+            CallScreenParser.parseAll(form).isEmpty()
+        )
+        assertNull(CallScreenParser.parse(form))
+        // `도착지 입력` 이 없이 `입력` 자리표시 하나만 있어도 입력 폼 화면이다
+        assertTrue(
+            CallScreenParser.parseAll(listOf("카카오T 대리", "정자동 → 보정동", "24,000원", "후불", "입력")).isEmpty()
+        )
+        // `특이사항 입력` 같은 이름표는 입력 폼 글자가 아니다 — 정상 카카오T 후불 카드는 그대로 읽는다
+        val normal = listOf("카카오T 대리", "정자동 → 역삼역", "19,200 P", "카드 | 확정", "배차완료", "특이사항 입력")
+        val call = CallScreenParser.parseAll(normal).single()
+        assertEquals("정자동", call.fromPlace)
+        assertEquals("역삼역", call.toPlace)
+        assertEquals("카카오T 후불 화면 금액은 실제수익 그대로다", 19_200, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+    }
 }

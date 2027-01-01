@@ -1965,7 +1965,8 @@ class ReportPlaceResolverTest {
         // v1.1.52 — 시·군·구 단서가 있는 이름은 역변환 예산 소진(UNAVAILABLE)을 통과시키지 않고,
         //  `광주`(광역시와 겹치는 시)는 도를 붙인 `경기 광주시 고산동` 질의도 함께 묻는다 (5 → 6)
         // v1.1.53 — 지오코딩 앞에 전국 법정동 좌표표(towns.tsv)를 먼저 보는 규칙이 바뀌었다 (6 → 7)
-        assertEquals("시·군·구 단서 규칙(v1.1.50~52)·내장 좌표표(v1.1.53)로 버전을 올렸다", 7, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
+        // v1.1.58 — 도로명 앞 시·군 접두어(`광주탄벌길` → `광주` + `탄벌길`)를 떼어 주소와 견주고 시·군 질의·내장표 조회를 붙였다 (7 → 8)
+        assertEquals("시·군·구 단서 규칙(v1.1.50~52)·내장 좌표표(v1.1.53)·도로명 접두어(v1.1.58)로 버전을 올렸다", 8, ReportPlaceResolver.GEOCODE_CACHE_VERSION)
     }
 
     // ============================================================ v1.1.50 — `창곡동 → 다산동` 서울 중구 오매칭
@@ -2671,4 +2672,249 @@ class ReportPlaceResolverTest {
         )
     }
 
+    // ============================================================ v1.1.58 — 시·군 접두어가 붙은 도로명
+    // 실기기 제보(2027-01-02 02:00, `attachments/2027-01-02/56089`·`56091`): 1월 1일 동선 지도 7건 중
+    //  ① `정자동 → 광주탄벌길`(로지 · 20:29 · 40,000원) 은 핀·선이 하나도 없고
+    //  ② `송정동 → 용인양지로63번길`(콜마너 · 21:12 · 40,000원) 은 `② 송정동` 점만 찍히고 도착지·선이 없었다.
+    // 진짜 도로는 `탄벌길`(경기도 광주시 탄벌동) · `양지로63번길`(경기도 용인시 처인구 양지읍) 인데
+    // 콜 앱이 시·군 이름을 도로명 앞에 붙여(`광주`+`탄벌길`, `용인`+`양지로63번길`) 보낸 글자에는 그 도로가 없다.
+
+    /** 경기도 광주시 탄벌길 12 (탄벌동) — ① 의 진짜 도착지 (탄벌동 중심 37.41730 / 127.23640 근처) */
+    private val tanbeolRoad = GeoPoint(37.4170, 127.2360)
+
+    /** 경기도 용인시 처인구 양지읍 양지로63번길 14 (양지리) — ② 의 진짜 도착지 (양지로63번길 37.2337 / 127.2750 근처) */
+    private val yangjiRoad = GeoPoint(37.2337, 127.2750)
+
+    /** 광주시 송정동 — ② 의 출발지 GPS (탄벌동에서 ~2.7km) */
+    private val songjeongGps = GeoPoint(37.4251, 127.2626)
+
+    /** Geocoder 가 `광주탄벌길` 질의에 돌려주던 광주시 안의 fuzzy — 주소에 탄벌길이 없다 */
+    private val gwangjuFuzzy = GeoPoint(37.4290, 127.2550)
+
+    /** `광주 탄벌길` 질의가 광주광역시로 해석돼 돌아올 때의 fuzzy — 도로 이름이 없다 */
+    private val metroGwangjuFuzzy = GeoPoint(35.1600, 126.8500)
+
+    /** 다른 시에 같은 이름의 도로가 있다면 — 용인 단서가 없으면 버려야 한다 (`안산시 … 양지로63번길`) */
+    private val ansanSameRoad = GeoPoint(37.3200, 126.8000)
+
+    /** 성남대로 — 진짜 도로 이름 자체가 `성남대로` (접두어 `성남` 이 아니다) */
+    private val seongnamDaero = GeoPoint(37.4900, 127.1200)
+
+    private fun roadV1158Reverse(lat: Double, lng: Double): String? = when {
+        PlacePick.distanceKm(lat, lng, tanbeolRoad.lat, tanbeolRoad.lng) < 0.8 ->
+            "경기도 광주시 탄벌길 12 (탄벌동)"
+        PlacePick.distanceKm(lat, lng, yangjiRoad.lat, yangjiRoad.lng) < 0.8 ->
+            "경기도 용인시 처인구 양지읍 양지로63번길 14 (양지리)"
+        PlacePick.distanceKm(lat, lng, songjeongGps.lat, songjeongGps.lng) < 1.0 ->
+            "경기도 광주시 송정동 100 (송정동)"
+        PlacePick.distanceKm(lat, lng, gwangjuFuzzy.lat, gwangjuFuzzy.lng) < 0.8 ->
+            "경기도 광주시 송정동 12 (송정동)"
+        PlacePick.distanceKm(lat, lng, metroGwangjuFuzzy.lat, metroGwangjuFuzzy.lng) < 3.0 ->
+            "광주광역시 북구 용봉동 12 (용봉동)"
+        PlacePick.distanceKm(lat, lng, ansanSameRoad.lat, ansanSameRoad.lng) < 0.8 ->
+            "경기도 안산시 단원구 양지로63번길 5 (고잔동)"
+        PlacePick.distanceKm(lat, lng, seongnamDaero.lat, seongnamDaero.lng) < 0.8 ->
+            "경기도 성남시 수정구 성남대로 1234 (태평동)"
+        else -> null
+    }
+
+    @Test
+    fun `v1_1_58 - 1월 1일 ① 정자동 → 광주탄벌길 은 광주시 탄벌동으로 ② 송정동 → 용인양지로63번길 은 용인 양지로63번길로 찍힌다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = null,
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                when {
+                    // 붙여 보낸 이름 그대로(`광주탄벌길`·`용인양지로63번길`)는 기기 Geocoder 가 못 찾는다
+                    tight == "광주탄벌길" || tight == "용인양지로63번길" -> emptyList()
+                    // 시·군을 붙인 질의는 진짜 도로를 돌려준다
+                    tight.contains("탄벌길") && tight.contains("광주") -> listOf(tanbeolRoad.lat to tanbeolRoad.lng)
+                    tight.contains("양지로63번길") && tight.contains("용인") -> listOf(yangjiRoad.lat to yangjiRoad.lng)
+                    tight.contains("탄벌길") -> listOf(gwangjuFuzzy.lat to gwangjuFuzzy.lng)
+                    tight.contains("양지로63번길") -> listOf(ansanSameRoad.lat to ansanSameRoad.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> roadV1158Reverse(lat, lng) },
+            regionOf = { lat, lng ->
+                when {
+                    PlacePick.distanceKm(lat, lng, yangjiRoad.lat, yangjiRoad.lng) < 5.0 -> "용인시 처인구"
+                    PlacePick.distanceKm(lat, lng, songjeongGps.lat, songjeongGps.lng) < 5.0 -> "광주시"
+                    PlacePick.distanceKm(lat, lng, tanbeolRoad.lat, tanbeolRoad.lng) < 5.0 -> "광주시"
+                    else -> null
+                }
+            }
+        )
+        // ① 로지 20:29 정자동 → 광주탄벌길 40,000원 · GPS 없음
+        val first = ride(101L, 0, from = "정자동", to = "광주탄벌길", gross = 40_000)
+        // ② 콜마너 21:12 송정동 → 용인양지로63번길 40,000원 · 배차 GPS = 송정동 (그날 가장 이른 GPS → 첫 기준점)
+        val second = ride(102L, 43, from = "송정동", to = "용인양지로63번길", gross = 40_000, fromGps = songjeongGps)
+        resolver.prime(listOf(first, second), cutoffHour = 12)
+        val report = DayReportCalc.build(
+            day = LocalDate.of(2027, 1, 1),
+            rides = listOf(first, second),
+            cutoffHour = 12,
+            coordsOf = resolver::coordsOf,
+            pointOf = resolver::resolve
+        )
+        val row1 = report.rows[0]
+        // ① 출발지 정자동 — 분당 정자동(내장 콜밭 `정자동먹자골목` 37.360356 / 127.113860)으로 이미 찾아졌다
+        assertNotNull("① 출발지 정자동 이 없다 — 물어본 글자: $queries", row1.fromPoint)
+        assertTrue(
+            "① 출발지가 분당 정자동이어야 한다 (${row1.fromPoint!!.lat}/${row1.fromPoint!!.lng})",
+            PlacePick.distanceKm(row1.fromPoint!!.lat, row1.fromPoint!!.lng, 37.360356, 127.113860) < 1.0
+        )
+        // ① 도착지 광주탄벌길 — 광주시 탄벌동의 탄벌길
+        assertNotNull("① 도착지 광주탄벌길 좌표를 못 찾았다 — 물어본 글자: $queries", row1.toPoint)
+        val to1 = PlacePick.distanceKm(row1.toPoint!!.lat, row1.toPoint!!.lng, tanbeolRoad.lat, tanbeolRoad.lng)
+        assertTrue("① 도착지가 광주시 탄벌길 자리여야 한다 (탄벌길에서 ${to1}km)", to1 < 1.0)
+        assertTrue("① 선에 길이가 있어야 한다 (paidKm ${row1.paidKm})", row1.paidKm > 8.0)
+        assertTrue("① 은 이제 지도에 그릴 수 있어야 한다", row1.drawable)
+
+        // ② 출발지 송정동 — 저장 GPS 그대로
+        assertNotNull(row1.toPoint)
+        val row2 = report.rows[1]
+        assertNotNull("② 출발지 송정동 이 없다", row2.fromPoint)
+        assertTrue(
+            "② 출발지가 광주 송정동이어야 한다",
+            PlacePick.distanceKm(row2.fromPoint!!.lat, row2.fromPoint!!.lng, songjeongGps.lat, songjeongGps.lng) < 1.0
+        )
+        // ② 도착지 용인양지로63번길 — 용인시 처인구 양지읍 양지로63번길
+        assertNotNull("② 도착지 용인양지로63번길 좌표를 못 찾았다 — 물어본 글자: $queries", row2.toPoint)
+        val to2 = PlacePick.distanceKm(row2.toPoint!!.lat, row2.toPoint!!.lng, yangjiRoad.lat, yangjiRoad.lng)
+        assertTrue("② 도착지가 용인 양지로63번길 자리여야 한다 (양지로63번길에서 ${to2}km)", to2 < 1.0)
+        assertTrue("② 선에 길이가 있어야 한다 (paidKm ${row2.paidKm})", row2.paidKm > 15.0)
+
+        // 접두어를 뗀 도로 이름에 시·군을 붙인 질의가 나갔는지
+        assertTrue(
+            "`광주시 탄벌길`·`경기 광주시 탄벌길` 같은 질의가 나가야 한다: $queries",
+            queries.any { q ->
+                val t = q.replace(" ", "")
+                t.endsWith("탄벌길") && (t.contains("광주시탄벌길") || t.contains("광주탄벌길"))
+            }
+        )
+        assertTrue(
+            "`용인시 처인구 양지로63번길` 같은 질의가 나가야 한다: $queries",
+            queries.any { q ->
+                val t = q.replace(" ", "")
+                t.endsWith("양지로63번길") && t.contains("용인") && t != "용인양지로63번길"
+            }
+        )
+    }
+
+    @Test
+    fun `v1_1_58 - 용인양지로63번길 은 다른 시의 같은 도로 이름 후보를 지역 단서로 버리고 용인 양지로63번길을 쓴다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = songjeongGps,
+            // 붙여 쓴 원래 이름으로는 안산의 같은 이름 도로가 먼저 돌아온다 (기기 Geocoder 의 fuzzy)
+            lookup = { query, _ ->
+                val tight = query.replace(" ", "")
+                when {
+                    tight == "용인양지로63번길" -> listOf(ansanSameRoad.lat to ansanSameRoad.lng)
+                    tight.contains("양지로63번길") && tight.contains("용인") ->
+                        listOf(yangjiRoad.lat to yangjiRoad.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> roadV1158Reverse(lat, lng) },
+            regionOf = { _, _ -> "광주시" }
+        )
+        val point = resolver.resolve("용인양지로63번길")
+        assertNotNull("용인양지로63번길 좌표를 못 찾았다", point)
+        val nearYangji = PlacePick.distanceKm(point!!.lat, point.lng, yangjiRoad.lat, yangjiRoad.lng)
+        assertTrue("용인 양지로63번길이어야 한다 (양지로63번길에서 ${nearYangji}km)", nearYangji < 1.0)
+        val nearAnsan = PlacePick.distanceKm(point.lat, point.lng, ansanSameRoad.lat, ansanSameRoad.lng)
+        assertTrue("안산의 같은 이름 도로는 버려야 한다 (안산에서 ${nearAnsan}km)", nearAnsan > 30.0)
+    }
+
+    @Test
+    fun `v1_1_58 - 광주광역시 fuzzy 는 도로 이름이 없어 버리고 경기 광주시 탄벌길 질의로 찾는다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = songjeongGps,
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                when {
+                    // `경기 광주시 탄벌길` 질의만 진짜 도로를 준다 — 나머지 질의는 광주광역시 fuzzy
+                    tight.contains("경기광주시탄벌길") -> listOf(tanbeolRoad.lat to tanbeolRoad.lng)
+                    tight.contains("탄벌길") -> listOf(metroGwangjuFuzzy.lat to metroGwangjuFuzzy.lng)
+                    else -> emptyList()
+                }
+            },
+            reverse = { lat, lng -> roadV1158Reverse(lat, lng) },
+            regionOf = { _, _ -> "광주시" }
+        )
+        val point = resolver.resolve("광주탄벌길")
+        assertNotNull("광주탄벌길 좌표를 못 찾았다 — 물어본 글자: $queries", point)
+        val nearTanbeol = PlacePick.distanceKm(point!!.lat, point.lng, tanbeolRoad.lat, tanbeolRoad.lng)
+        assertTrue("경기 광주시 탄벌길이어야 한다 (탄벌길에서 ${nearTanbeol}km)", nearTanbeol < 1.0)
+        val nearMetro = PlacePick.distanceKm(point.lat, point.lng, metroGwangjuFuzzy.lat, metroGwangjuFuzzy.lng)
+        assertTrue("광주광역시 fuzzy 를 그리면 안 된다 (광주광역시에서 ${nearMetro}km)", nearMetro > 100.0)
+        assertTrue(
+            "`경기 광주시 탄벌길` 질의가 나가야 한다: $queries",
+            queries.any { it.replace(" ", "").contains("경기광주시탄벌길") }
+        )
+    }
+
+    @Test
+    fun `v1_1_58 - 지오코더가 아무것도 못 줘도 광주탄벌길 은 광주시 탄벌동, 용인양지로63번길 은 용인시 양지면으로 그린다`() {
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = songjeongGps,
+            lookup = { _, _ -> emptyList() },
+            reverse = { _, _ -> null },
+            regionOf = { _, _ -> null }
+        )
+        // 광주시 탄벌동 (towns.tsv 37.41730 / 127.23640)
+        val tanbeol = resolver.resolve("광주탄벌길")
+        assertNotNull("광주탄벌길 을 도로 뿌리와 같은 이름의 동(탄벌동)으로라도 찾아야 한다", tanbeol)
+        assertEquals(37.41730, tanbeol!!.lat, 0.001)
+        assertEquals(127.23640, tanbeol.lng, 0.001)
+        // 용인시 처인구 양지면 (towns.tsv 37.24195 / 127.28867)
+        val yangji = resolver.resolve("용인양지로63번길")
+        assertNotNull("용인양지로63번길 을 양지면으로라도 찾아야 한다", yangji)
+        assertEquals(37.24195, yangji!!.lat, 0.001)
+        assertEquals(127.28867, yangji.lng, 0.001)
+        // 접두어 없는 도로명(`내정로107번길`)은 그대로 null — 표에 없는 도로 뿌리(`내정`)로 동네를 지어내지 않는다
+        assertNull("없는 도로를 내장표로 지어내면 안 된다", resolver.resolve("내정로107번길"))
+        // 접두어가 있어도 도로 뿌리와 같은 동 이름이 없으면 null (`광주내정로107번길` → 광주시에 내정동 없음)
+        assertNull("광주시에 없는 동 이름을 지어내면 안 된다", resolver.resolve("광주내정로107번길"))
+    }
+
+    @Test
+    fun `v1_1_58 - 성남대로 처럼 진짜 도로 이름은 접두어로 떼지 않고 그대로 찾는다`() {
+        val queries = ArrayList<String>()
+        val resolver = ReportPlaceResolver(
+            context = context,
+            mySpots = emptyList(),
+            deviceFix = GeoPoint(37.4500, 127.1200),
+            lookup = { query, _ ->
+                queries.add(query)
+                val tight = query.replace(" ", "")
+                if (tight == "성남대로" || tight == "성남대로대한민국") {
+                    listOf(seongnamDaero.lat to seongnamDaero.lng)
+                } else emptyList()
+            },
+            reverse = { lat, lng -> roadV1158Reverse(lat, lng) },
+            regionOf = { _, _ -> "성남시" }
+        )
+        val point = resolver.resolve("성남대로")
+        assertNotNull("성남대로 좌표를 못 찾았다 — 물어본 글자: $queries", point)
+        assertEquals(seongnamDaero.lat, point!!.lat, 0.001)
+        assertEquals(seongnamDaero.lng, point.lng, 0.001)
+        assertTrue(
+            "`성남 대로`·`대로읍` 같은 질의를 만들면 안 된다: $queries",
+            queries.none { q -> q.replace(" ", "") == "대로" || q.startsWith("성남 대로") }
+        )
+    }
 }

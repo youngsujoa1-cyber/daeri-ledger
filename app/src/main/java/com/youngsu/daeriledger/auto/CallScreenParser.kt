@@ -182,6 +182,14 @@ data class ParsedCall(
  * → [LOADING_STATUS_WORDS]·[SETTING_MENU_WORDS]·[PAYMENT_ONLY_WORDS]·[PAYMENT_FARE_TOKEN] 로 막는다.
  *   **지명 안의 `복합`(`김포복합환승센터`·`복합터미널`)은 그대로 둔다** — 낱말 하나와 요금이 붙은 칸만 막는다.
  *   요금 읽기(`복합30K` → 30,000원)는 그대로다.
+ *
+ * **v1.1.58 — 카카오T 대리 기사용(`com.kakao.wheel.driver`) 경유 추가 화면의 `있음`·`입력` 이 장소가 되지 않게 (실기기 2027-01-02 02:29 캡처 `56097`).**
+ * `02:02 정자동 → 보정동`(24,000원) 운행 중 사용자가 카카오T에서 경유를 넣으려다 경유 추가 화면을 엶 —
+ * 그 화면의 칸 이름표가 떨어져 나간 나머지 `있음`·`입력` 이 `02:07 보정동 → 있음 → 입력`(30,000원) 이라는 가짜 운행으로 잡혔다.
+ * → [FORM_UI_WORDS] 로 막는다 (`있음`·`없음`·`입력`·`미입력`·`추가`·`경유있음`·`경유없음`·`도착지입력`·`출발지입력` …).
+ *   띄어쓰기·양끝 장식을 뺀 **낱말 전체**가 이 목록과 같을 때만 거르므로 `정자동입력`·`추가식당` 같은 지명은 그대로 둔다.
+ *   `경유지 있음` → [cleanPlace] 가 이름표 `경유지` 를 떼고 남긴 `있음` · `도착지 입력` → `입력` 도 같은 목록에 걸린다.
+ *   기존 `출발 → 경유 → 도착` 경유 콜 파싱은 그대로다.
  */
 object CallScreenParser {
 
@@ -800,6 +808,11 @@ object CallScreenParser {
         if (isAutoRegionSettingScreen(lines) && !hasLiveDispatchSignal(lines) && !hasDetailWord(lines)) {
             return emptyList()
         }
+        // v1.1.58 — **경유 추가·입력 폼 화면은 콜 카드가 아니다** (실기기 2027-01-02 02:07 카카오T 대리 기사용).
+        //  `경유지 있음`·`도착지 입력` 같은 칸이 있는 입력 폼에서는 새 운행을 만들지 않는다 —
+        //  이 화면에 구간·요금이 같이 보여도 그 금액은 손님에게 받는 **총 요금**이라 ÷0.8 역산 대상이 아니다
+        //  (`24,000원` → 30,000원으로 부풀려지던 자리). 정상 콜 화면에는 칸을 채우는 `입력` 자리표시가 없다.
+        if (lines.any { isRouteInputFormLine(it) }) return emptyList()
 
         val orderListScreen = isOrderListScreen(lines)
         // **콜마너 단순 오더 목록 화면**에서는 적요·메모 기호가 섞인 칸을 장소로 쓰지 않는다 (v1.0.63)
@@ -4244,11 +4257,50 @@ object CallScreenParser {
     /** 낱말 양끝에 붙어 오는 장식·이동 표시 — `일반 설정 >`, `▶ 조회중`, `조회중...` (v1.1.57) */
     private val WORD_EDGE_MARKS = Regex("""^[\s>▶▸›»→<〈＜*·•◦=|]+|[\s.·…>▶▸›»→:：=|]+$""")
 
+    /**
+     * **입력 폼의 자리표시 글자** — 이 글자가 화면에 보이면 그 화면은 경유·출발지·도착지를 채우는 입력 폼이지 콜 카드가 아니다 (v1.1.58).
+     * 실제 카카오T 경유 추가 화면은 `경유지 있음`·`도착지 입력` 처럼 칸을 보여 주고, 거기 보이는 `24,000원` 은
+     * 손님에게 받는 총 요금이었다 — 구현이 이를 카카오T 후불의 실제수익으로 보고 ÷0.8 역산해 30,000원으로 부푼다
+     * (`02:07 보정동 → 있음 → 입력 30,000원`, 실기기 2027-01-02 02:29 캡처 `56097`).
+     * 정상 콜 카드·배차 상세에는 `입력` 자리표시가 없다 (`특이사항 입력` 같은 이름표는 글자가 달라 걸리지 않는다).
+     */
+    private val ROUTE_INPUT_FORM_WORDS = setOf(
+        "입력", "미입력", "도착지입력", "도착지미입력", "출발지입력", "출발지미입력",
+        "경유지입력", "경유지미입력", "상세주소입력", "경유지주소입력", "경유지선택",
+        "도착지검색", "출발지검색", "경유지검색"
+    )
+
+    /** 줄 하나가 입력 폼의 자리표시 글자인지 (v1.1.58) */
+    private fun isRouteInputFormLine(text: String): Boolean {
+        val word = clean(text).replace(" ", "").replace(WORD_EDGE_MARKS, "")
+        if (word.isEmpty()) return false
+        return word in ROUTE_INPUT_FORM_WORDS
+    }
+    /**
+     * **경유지·입력 폼의 상태·칸 이름표 — 장소가 아니다** (v1.1.58 — 실기기 2027-01-02 02:29 캡처 `56097`).
+     *
+     * 카카오T 대리 기사용 경유 추가 화면의 `경유지 있음`·`도착지 입력` 같은 칸이
+     * `02:07 보정동 → 있음 → 입력`(30,000원) 이라는 가짜 운행으로 장부에 들어갔다.
+     * 이름표(`경유지`·`도착지`·`출발지`)는 이미 [ALL_LABELS] 로 거르고, 그 이름표가 떨어진 뒤
+     * 남는 값 `있음`·`없음`·`입력`·`추가` 와 붙여 쓴 꼴(`경유있음`·`도착지입력` …)을 여기서 막는다.
+     *
+     * 띄어쓰기·양끝 장식을 뺀 **칸 전체**가 이 낱말과 같을 때만 거른다 — `정자동입력`·`추가식당` 처럼
+     * 지명 안에 들어간 글자는 그대로 둔다.
+     */
+    private val FORM_UI_WORDS = setOf(
+        "있음", "없음", "입력", "미입력", "추가", "추가하기",
+        "경유있음", "경유없음", "경유입력", "경유추가", "경유추가하기",
+        "경유지있음", "경유지없음", "경유지입력", "경유지추가", "경유지추가하기", "경유지선택",
+        "도착지입력", "도착지미입력", "출발지입력", "출발지미입력",
+        "상세주소입력", "경유지주소입력"
+    )
+
     /** 낱말 하나짜리 UI 문구인지 — 띄어쓰기·양끝 장식을 뺀 글자로 견준다 (v1.1.57) */
     private fun isStatusOrSettingWord(text: String): Boolean {
         val word = text.replace(" ", "").replace(WORD_EDGE_MARKS, "")
         if (word.isEmpty()) return false
-        return word in LOADING_STATUS_WORDS || word in SETTING_MENU_WORDS || word in PAYMENT_ONLY_WORDS
+        return word in LOADING_STATUS_WORDS || word in SETTING_MENU_WORDS || word in PAYMENT_ONLY_WORDS ||
+            word in FORM_UI_WORDS
     }
 
     /** 단추 이름 뒤에 붙는 이동 표시 — `지도 ▶` · `지도 >` (v1.0.49) */
