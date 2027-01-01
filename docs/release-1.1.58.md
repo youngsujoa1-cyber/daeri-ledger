@@ -116,7 +116,7 @@ Play 제출은 하지 않았다 (`제출 39` = `v1.1.57 (98)` 검토 중).
 - **단위·Robolectric 테스트 1,158개** (v1.1.57 1,144 + report 8 + parser 5 + intake 1) — **실패 0 · 건너뜀 0**. Robolectric 클래스별 청크 `--max-workers=1` 순차 실행.
   - auto **511** = `CallScreenParserTest` 240 · `CallIntakeTest` 152 · 나머지 9클래스 119 (`LogiDetailTest` 36 · `CallProgramsTest` 25 · `CallFastReadTest` 15 · `AutoRideBuilderTest` 14 · `ScreenDebounceTest` 10 · `ScreenScanThrottleTest` 8 · `CallDurationTest` 5 · `ManifestVisibilityTest` 4 · `CallNotifierAmountTest` 2)
   - data **284** (21개 클래스)
-  - report **168** (`ReportPlaceResolverTest`·`PlacePickTest` 103 포함 11클래스)
+  - report **168** (`ReportPlaceResolverTest`·`PlacePickTest` 103 포함 12클래스)
   - overlay + settings + update + util **85** (`EdgeSnapTest` 16 · `FloatingStickerTest` 20 · `StickerPressTest` 6 · `AppPickerSeparationTest` 9 · `AppUpdateSafetyNetTest` 9 · `AppUpdateTest` 7 · `AppShareTest` 3 · `BackupFileKindTest` 3 · `RideListLabelTest` 6 · `RouteTextSplitTest` 6)
   - ui **110** (14클래스: `StatsRangeTest` 26 · `StatsScreenPeriodTest` 9 · `ReferralEventBannerTest` 15 · `SeenCallsCardTest` 10 · `AutoCardSettingsTest` 10 · `WorkPauseTest` 9 · `ReferralActivityTest` 8 · `RouteRowUiTest` 5 · `SisterAppsTest` 5 · `StickerSetupTest` 4 · `LedgerLinkActivityTest` 4 · `StickerAppsActivityTest` 3 · `TodayBannerTest` 1 · `TodayEmptyFabTest` 1)
 - **`lintRelease`**: **0 errors / 522 warnings** (v1.1.57 과 동일, 신규 경고 없음)
