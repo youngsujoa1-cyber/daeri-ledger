@@ -1,5 +1,6 @@
 package com.youngsu.daeriledger.ui.stats
 
+import android.content.Context
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
@@ -20,9 +21,9 @@ import com.youngsu.daeriledger.util.BizTime
 import com.youngsu.daeriledger.util.Money
 import com.youngsu.daeriledger.util.color
 import com.youngsu.daeriledger.util.dp
+import com.youngsu.daeriledger.util.selectChip
 import com.youngsu.daeriledger.util.setChips
 import java.time.LocalDate
-import java.time.YearMonth
 
 /**
  * 기간별 통계 — 플랫폼 비교, 요일·시간대 패턴, 지출 분석, 인사이트.
@@ -35,28 +36,36 @@ class StatsScreen(private val activity: MainActivity) : Screen {
     private val binding = ScreenStatsBinding.inflate(activity.layoutInflater)
     override val view: View get() = binding.root
 
-    private var period = 0
+    /** 고른 기간과 `기간 설정` 두 날짜 — 화면 전환·재실행에도 남도록 SharedPreferences 에 둔다 */
+    private val prefs = activity.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private var period = STATS_PERIOD_THIS_MONTH
+    private var customFrom: LocalDate? = null
+    private var customTo: LocalDate? = null
 
     init {
-        binding.periodChips.setChips(
-            listOf("0" to "이번 달", "1" to "지난 달", "2" to "최근 3개월", "3" to "전체"),
-            "0"
-        ) { id ->
-            period = id.toIntOrNull() ?: 0
-            refresh()
-        }
+        loadPeriod()
+        // 켜진 칩을 다시 눌러도 선택이 풀리지 않게 (하나만 켜지는 칩 묶음)
+        binding.periodChips.isSelectionRequired = true
+        binding.periodChips.setChips(PERIOD_CHIPS, period.toString()) { id -> onPeriodChip(id) }
+        // 오른쪽 기간 텍스트를 눌러도 기간 설정 창이 열린다
+        binding.periodRangeText.setOnClickListener { showRangePicker() }
     }
 
     override fun refresh() {
         val today = BizTime.businessDayOfNow(activity.settings.cutoffHour)
-        val (from, to) = range(today)
+        // 첫 기록 영업일은 `전체` 일 때만 묻는다
+        val firstDay = if (period == STATS_PERIOD_ALL) activity.repo.firstBusinessDay() else null
+        val (from, to) = resolveStatsRange(period, today, firstDay, customFrom, customTo)
         // 요약과 플랫폼 집계는 DB 집계로 바로 받고(수만 건도 빠르다),
         // 운행 목록은 요일·시간대·최고의 하루 패턴을 그릴 때 한 번만 읽는다.
         val summary = activity.repo.summaryBetween(from, to)
         val platformStats = activity.repo.platformStats(from, to)
         val expenseTotals = activity.repo.expenseTotalsByCategory(from, to)
 
-        binding.periodRangeText.text = "${from.monthValue}/${from.dayOfMonth} ~ ${to.monthValue}/${to.dayOfMonth}"
+        val showYear = statsShowsYear(period, today, from, to)
+        binding.periodRangeText.text = formatStatsRange(from, to, showYear) + " ▾"
 
         binding.statsColumn.removeAllViews()
 
@@ -78,19 +87,60 @@ class StatsScreen(private val activity: MainActivity) : Screen {
         addInsightCard(summary, platformStats, rides)
     }
 
-    private fun range(today: LocalDate): Pair<LocalDate, LocalDate> {
-        return when (period) {
-            1 -> {
-                val last = YearMonth.from(today).minusMonths(1)
-                last.atDay(1) to last.atEndOfMonth()
-            }
-            2 -> today.minusMonths(2).withDayOfMonth(1) to today
-            3 -> (activity.repo.firstBusinessDay() ?: today) to today
-            else -> {
-                val thisMonth = YearMonth.from(today)
-                thisMonth.atDay(1) to thisMonth.atEndOfMonth()
-            }
+    // ------------------------------------------------------------- 기간 선택
+
+    private fun loadPeriod() {
+        period = prefs.getInt(KEY_PERIOD, STATS_PERIOD_THIS_MONTH)
+            .takeIf { it in STATS_PERIOD_THIS_MONTH..STATS_PERIOD_CUSTOM }
+            ?: STATS_PERIOD_THIS_MONTH
+        customFrom = prefs.getString(KEY_FROM, null)?.let { BizTime.parseDay(it) }
+        customTo = prefs.getString(KEY_TO, null)?.let { BizTime.parseDay(it) }
+    }
+
+    private fun savePeriod() {
+        prefs.edit()
+            .putInt(KEY_PERIOD, period)
+            .putString(KEY_FROM, customFrom?.let { BizTime.dayKey(it) })
+            .putString(KEY_TO, customTo?.let { BizTime.dayKey(it) })
+            .apply()
+    }
+
+    private fun onPeriodChip(id: String) {
+        val next = id.toIntOrNull() ?: STATS_PERIOD_THIS_MONTH
+        if (next == STATS_PERIOD_CUSTOM) {
+            // 칩이 먼저 켜지므로, 취소하면 직전 칩·기간을 그대로 되돌린다
+            showRangePicker()
+            return
         }
+        period = next
+        savePeriod()
+        refresh()
+    }
+
+    /** 시작일 → 종료일 선택 창. 아직 고른 날짜가 없으면 작년 1/1 ~ 12/31 로 시작한다 */
+    private fun showRangePicker() {
+        val today = BizTime.businessDayOfNow(activity.settings.cutoffHour)
+        val from = customFrom
+        val to = customTo
+        val (initialFrom, initialTo) =
+            if (from != null && to != null) orderedStatsRange(from, to)
+            else defaultStatsCustomRange(today)
+        val previous = period
+        StatsRangeDialog.show(
+            activity = activity,
+            initialFrom = initialFrom,
+            initialTo = initialTo,
+            onCancel = { binding.periodChips.selectChip(previous.toString()) },
+            onConfirm = { pickedFrom, pickedTo ->
+                val (f, t) = orderedStatsRange(pickedFrom, pickedTo)
+                customFrom = f
+                customTo = t
+                period = STATS_PERIOD_CUSTOM
+                savePeriod()
+                binding.periodChips.selectChip(STATS_PERIOD_CUSTOM.toString())
+                refresh()
+            }
+        )
     }
 
     // ------------------------------------------------------------- 카드 생성
@@ -428,5 +478,23 @@ class StatsScreen(private val activity: MainActivity) : Screen {
     private fun addProgress(color: Int): LinearProgressIndicator = LinearProgressIndicator(activity).apply {
         trackThickness = activity.dp(6f)
         setIndicatorColor(color)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "stats_period"
+        private const val KEY_PERIOD = "period"
+        private const val KEY_FROM = "custom_from"
+        private const val KEY_TO = "custom_to"
+
+        /** 기간 칩 — 이번 달·지난 달·최근 3개월·올해·작년·전체·기간 설정 (id 는 StatsRange 의 STATS_PERIOD_*) */
+        private val PERIOD_CHIPS = listOf(
+            STATS_PERIOD_THIS_MONTH.toString() to "이번 달",
+            STATS_PERIOD_LAST_MONTH.toString() to "지난 달",
+            STATS_PERIOD_RECENT_3M.toString() to "최근 3개월",
+            STATS_PERIOD_THIS_YEAR.toString() to "올해",
+            STATS_PERIOD_LAST_YEAR.toString() to "작년",
+            STATS_PERIOD_ALL.toString() to "전체",
+            STATS_PERIOD_CUSTOM.toString() to "기간 설정"
+        )
     }
 }

@@ -304,8 +304,15 @@ android {
         //    스토어 페이지(play.google.com/store/apps/details?id=com.youngsu.daeriledger&hl=ko)를 백그라운드로 읽어
         //    게시된 versionName 파싱 → isNewerVersion 숫자 비교 → 불투명 앰버 `업데이트` 버튼 안내 창(dialog_store_update.xml)
         //  · activity_main.xml eventBannerShowRank: 투명 배경 → @color/accent_dim 불투명 채움 + 1.5dp 앰버 테두리
-        versionCode = 95
-        versionName = "1.1.54"
+        // 대리장부 v1.1.55 — 통계 기간 설정: 올해·작년·사용자 지정 기간 (2027-01-01)
+        //  · StatsScreen 칩: 이번 달·지난 달·최근 3개월·올해(4)·작년(5)·전체·기간 설정(6) — 가로 스크롤 그대로
+        //  · 기간 설정 칩·오른쪽 기간 텍스트(▾) 탭 → 시작일→종료일 DatePickerDialog 2단계(dialog_stats_range.xml)
+        //    기본값 작년 1/1~12/31 · from > to 자동 스왑 · 취소하면 직전 칩·기간 유지
+        //  · 기간 텍스트 연도 표시: 해가 다르거나 올해·작년·전체·기간 설정이면 `2026.1.1 ~ 2026.12.31`
+        //  · StatsRange.kt 순수 함수(resolveStatsRange·formatStatsRange·statsShowsYear) + 단위·Robolectric 테스트 35개
+        //  · 고른 기간·날짜는 SharedPreferences("stats_period")에 남겨 화면 전환·재실행에도 유지
+        versionCode = 96
+        versionName = "1.1.55"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
