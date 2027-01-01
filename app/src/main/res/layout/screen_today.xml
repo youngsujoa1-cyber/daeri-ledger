@@ -11,13 +11,16 @@
 
         <!-- v1.0.45 — 앱을 켜면 바로 보이는 어플 스티커 켜기/끄기 (설정 화면과 같은 규칙) -->
         <!-- v1.1.25 — 왼쪽 `운행 중 / 퇴근 (정지)` 스위치와 나란히 둔다 -->
+        <!-- v1.1.57 — 큰 글씨에서도 `● 운행 중` 칩과 아래 목록 첫 줄(`오늘 운행 N건`)이 닿거나 겹치지 않게
+             칩 줄 아래에 8dp 여백을 둔다(위 8dp 와 같게) — 목록은 이 여백 아래에서 잘린다(스크롤해도 칩 위로 글자가 올라오지 않음) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="14dp"
-            android:paddingTop="8dp">
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp">
 
             <TextView
                 android:id="@+id/workToggle"

@@ -19,9 +19,12 @@
         android:paddingHorizontal="14dp"
         android:paddingVertical="12dp">
 
+        <!-- v1.1.57 — 시간 칸 폭을 글자에 맞춰 늘린다(최소 46dp) — 큰 글씨에서도 `22:55` 가 `22:5 / 5` 로
+             줄바꿈되지 않게 `timeText` 는 한 줄 고정 -->
         <LinearLayout
-            android:layout_width="46dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:minWidth="46dp"
             android:orientation="vertical">
 
             <TextView
@@ -29,6 +32,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFeatureSettings="tnum"
+                android:maxLines="1"
                 android:text="02:30"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"

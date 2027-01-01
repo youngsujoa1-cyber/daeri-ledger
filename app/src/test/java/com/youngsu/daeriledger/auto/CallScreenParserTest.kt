@@ -4771,4 +4771,96 @@ class CallScreenParserTest {
         assertEquals("수내역", route2.fromPlace)
         assertEquals("판교역", route2.toPlace)
     }
+
+    // ============================================================ v1.1.57 — 콜마너 메뉴·로딩 문구와 결제+요금 칸을 장소로 읽던 문제
+    // 실기기 2027-01-02 12:20 캡처 (`56084`) — 장부 `오늘` 화면:
+    //  · 22:55 `조회중 → 일반 설정` (콜마너 `대리 현금` 0원)
+    //  · 23:00 `일반 설정 → 창신타운/대박...` (콜마너 60,000원)
+    //  · 00:08 `일반 설정 → 복합30K` (30,000원) · `00:0? 일반 설정 → 복합33K` (33,000원)
+
+    @Test
+    fun `v1_1_57 - 조회중·일반 설정 같은 로딩·설정 문구는 장소가 아니다`() {
+        val noise = listOf(
+            "조회중", "조회 중", "검색중", "검색 중", "로딩중", "로딩 중", "확인중", "확인 중",
+            "일반 설정", "일반설정", "기본 설정", "기본설정", "상세 설정", "상세설정", "일반 설정 >"
+        )
+        noise.forEach { word ->
+            val asFrom = CallScreenParser.parseAll(listOf("콜마너", "$word → 역삼역", "30,000원", "현금"))
+            assertTrue("$word 가 출발지로 읽히면 안 됩니다: ${asFrom.map { it.routeLabel }}", asFrom.isEmpty())
+            val asTo = CallScreenParser.parseAll(listOf("콜마너", "정자동 → $word", "30,000원", "현금"))
+            assertTrue("$word 가 도착지로 읽히면 안 됩니다: ${asTo.map { it.routeLabel }}", asTo.isEmpty())
+        }
+    }
+
+    @Test
+    fun `v1_1_57 - 조회중 에서 일반 설정 으로 읽히던 0원 가짜 콜은 저장되지 않는다`() {
+        // 콜마너 잡은 콜 상세처럼 `운행 상태`·`운행시작`·`배차 취소` 가 함께 있어도 0원 자동 입력이 되면 안 된다
+        val screen = listOf(
+            "콜마너", "조회중 → 일반 설정", "대리", "현금", "0원",
+            "운행 상태", "운행시작", "배차 취소", "고객전화", "상황실", "출도경로"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        assertTrue("가짜 0원 콜이 만들어졌어요: ${calls.map { it.routeLabel }}", calls.isEmpty())
+        assertNull(CallScreenParser.parse(screen))
+        // 줄이 나뉘어 들어와도 같다
+        assertTrue(CallScreenParser.parseAll(listOf("콜마너", "조회 중", "→", "일반설정", "0원")).isEmpty())
+    }
+
+    @Test
+    fun `v1_1_57 - 일반 설정 이 출발지가 되던 60K·복합30K·복합33K 콜은 장소가 없다`() {
+        val screens = listOf(
+            listOf(
+                "콜마너", "일반 설정 → 창신타운/대박...", "60,000원", "대리", "현금",
+                "고객전화", "상황실", "출도경로", "배차 취소", "운행 상태", "운행시작"
+            ),
+            listOf("콜마너", "일반 설정 → 복합30K", "30,000원", "대리", "후불", "운행 상태", "운행시작"),
+            listOf("콜마너", "일반 설정 → 복합33K", "33,000원", "대리", "후불", "운행 상태", "운행시작")
+        )
+        screens.forEach { screen ->
+            val calls = CallScreenParser.parseAll(screen)
+            assertTrue(
+                "설정 메뉴·결제 문구가 섞인 콜이 만들어졌어요: ${calls.map { "${it.routeLabel}=${it.amount}" }}",
+                calls.isEmpty()
+            )
+            assertTrue(calls.none { it.fromPlace == "일반 설정" || it.toPlace == "일반 설정" })
+        }
+    }
+
+    @Test
+    fun `v1_1_57 - 복합30K 복합 33K 복합 30,000원 같은 결제+요금 칸은 장소가 아니다`() {
+        val tokens = listOf(
+            "복합30K", "복합 30K", "복합33K", "복합 33K", "복합30,000", "복합 30,000원",
+            "현금 35K", "카드40K", "후불35K", "선불 20K", "계좌 30,000원"
+        )
+        tokens.forEach { token ->
+            val asFrom = CallScreenParser.parseAll(listOf("콜마너", "$token → 역삼역", "30,000원", "현금"))
+            assertTrue("$token 이 출발지로 읽히면 안 됩니다: ${asFrom.map { it.routeLabel }}", asFrom.isEmpty())
+            val asTo = CallScreenParser.parseAll(listOf("콜마너", "정자동 → $token", "30,000원", "현금"))
+            assertTrue("$token 이 도착지로 읽히면 안 됩니다: ${asTo.map { it.routeLabel }}", asTo.isEmpty())
+        }
+    }
+
+    @Test
+    fun `v1_1_57 - 복합30K 요금 칸의 금액 읽기는 그대로다`() {
+        val k = CallScreenParser.parseAll(listOf("콜마너", "정자동 → 역삼역", "복합30K", "현금")).single()
+        assertEquals("정자동", k.fromPlace)
+        assertEquals("역삼역", k.toPlace)
+        assertEquals(30_000, k.amount)
+        val comma = CallScreenParser.parseAll(listOf("콜마너", "정자동 → 역삼역", "복합 33,000원", "후불")).single()
+        assertEquals(33_000, comma.amount)
+        val spaced = CallScreenParser.parseAll(listOf("콜마너", "정자동 → 역삼역", "복합 33K", "후불")).single()
+        assertEquals(33_000, spaced.amount)
+    }
+
+    @Test
+    fun `v1_1_57 - 지명 안의 복합은 그대로 장소다`() {
+        val bus = CallScreenParser.parseAll(listOf("콜마너", "복합터미널 → 동대구역", "30,000원", "현금")).single()
+        assertEquals("복합터미널", bus.fromPlace)
+        assertEquals("동대구역", bus.toPlace)
+        assertEquals(30_000, bus.amount)
+        val gimpo = CallScreenParser.parseAll(listOf("콜마너", "김포복합환승센터 → 강남역", "45,000원", "현금")).single()
+        assertEquals("김포복합환승센터", gimpo.fromPlace)
+        assertEquals("강남역", gimpo.toPlace)
+        assertEquals(45_000, gimpo.amount)
+    }
 }
