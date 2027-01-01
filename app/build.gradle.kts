@@ -311,8 +311,14 @@ android {
         //  · 기간 텍스트 연도 표시: 해가 다르거나 올해·작년·전체·기간 설정이면 `2026.1.1 ~ 2026.12.31`
         //  · StatsRange.kt 순수 함수(resolveStatsRange·formatStatsRange·statsShowsYear) + 단위·Robolectric 테스트 35개
         //  · 고른 기간·날짜는 SharedPreferences("stats_period")에 남겨 화면 전환·재실행에도 유지
-        versionCode = 96
-        versionName = "1.1.55"
+        // 대리장부 v1.1.56 — 콜마너2 도착지 `202동~205동` 물결표를 구간으로 오인하던 문제 (2027-01-01)
+        //  · CallScreenParser.TILDE_RANGE: `202동~205동`·`2층~3층`·`101호~105호`·`1단지~2단지`·`10시~12시` 같은
+        //    숫자 범위 물결표는 tildeRoute·lineHasRoute 가 구간으로 읽지 않는다 (`정자동 ~ 역삼역` 은 그대로)
+        //  · 배차 상세에 `운행 상태` 줄이 아직 없던 순간(잡은 직후)에도 출발지·도착지 이름표를 제대로 읽는다
+        //    (`구미동 → 205동 지` → `신현리1차현대모닝사이드2단지아 → 구미동`, `신현동 → 구미동`)
+        //  · 단위 회귀 테스트 4개(실기기 콜마너2 30줄·운행 상태 없는 순간·지사명 카카오T대리 상세·숫자 범위 물결표)
+        versionCode = 97
+        versionName = "1.1.56"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

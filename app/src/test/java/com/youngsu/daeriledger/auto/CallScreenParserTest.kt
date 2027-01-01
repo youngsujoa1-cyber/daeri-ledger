@@ -4610,4 +4610,165 @@ class CallScreenParserTest {
         assertEquals(50_000, call.amount)
         assertFalse("주소에 파이프가 남으면 안 됩니다", call.fromPlace.contains('|') || call.toPlace.contains('|'))
     }
+
+    // ============================================================ v1.1.56 — 콜마너2 `202동~205동` 물결표를 구간으로 읽던 문제
+    // 실기기 2027-01-01 22:51 (콜마너2 `com.callmanerdriver2sharp2`, 지사명 카카오T대리):
+    //  도착지 `구미동/까치마을 2단지 202동~205동 지` 의 숫자 범위 물결표를 `tildeRoute` 가 갈라
+    //  장부에 `구미동 → 205동 지`(22:49 카카오 화면은 `까치마을 → 205동 지하1층…`)가 들어갔다.
+    //  사용자: `"아냐두개잡은건맞아"` · `"카카오어플은취소되고 다시콜마너로잡은거야"` — 두 건이 따로 잡힌 것은 정상.
+
+    /** 실기기 `최근 읽은 콜 화면` 그대로 — 콜마너2 기사용, 01-01 22:53:16, 30줄 */
+    private fun callmaner2LiveDetail20270101() = listOf(
+        "위치 : 신현동 모란곰창집신현점 잔액 : 60,158원",
+        "조회",
+        "함께 가기 등록",
+        "고객전화",
+        "상황실",
+        "고객위치",
+        "출도경로",
+        "길안내",
+        "배차 취소",
+        "배차 취소",
+        "운행 시작",
+        "전체",
+        "~",
+        "더 보기",
+        "건수",
+        "1",
+        "운행요금",
+        "40,000",
+        "수수료",
+        "8,000",
+        "2027-01-01 22:51:15",
+        "출발지",
+        "후불)(제휴)신현리1차현대모닝사이드2단지아",
+        "도착지",
+        "구미동/까치마을 2단지 202동~205동 지",
+        "요금",
+        "26K",
+        "운행 상태",
+        "기사도착전",
+        "도착알림 >"
+    )
+
+    /** 실기기 배차 상세 화면 그대로 — 콜마너2, 지사명 `카카오T대리(카카오T대리)` (입금합계까지 보이는 상세) */
+    private fun callmaner2KakaoDetail20270101() = listOf(
+        "포읍 현대모닝사이드1차2단지아파트(20",
+        "고객전화",
+        "상황실",
+        "지사명",
+        "카카오T대리(카카오T대리)",
+        "고객명",
+        "***",
+        "출발지",
+        "후)경기 광주시 신현동",
+        "후불)",
+        "(제휴)신현리1차현대모닝사이드2단지아",
+        "도착지",
+        "경기 성남시분당구 구미동",
+        "구미동/까치마을 2단지 202동~205동",
+        "지",
+        "출도",
+        "경로거리 : 8.3km",
+        "(예상소요시간 : 16분)",
+        "적요",
+        "{후불26K]완료오전09시입금} /",
+        "요금",
+        "26,000원 (예상 수익금:20,555원)",
+        "현금",
+        "0원",
+        "입금합계",
+        "합계 : 26,000원",
+        "예상 후불요금 : 26,000원",
+        "합계 : 5,445원",
+        "고객위치",
+        "출도경로",
+        "길안내",
+        "배차 취소",
+        "운행 시작"
+    )
+
+    @Test
+    fun `v1_1_56 - 콜마너2 최근 읽은 콜 화면 30줄을 그대로 읽으면 신현리에서 구미동이다`() {
+        val calls = CallScreenParser.parseAll(callmaner2LiveDetail20270101())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.amount}/${it.status.id}/${it.payment}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("(제휴)신현리1차현대모닝사이드2단지아", call.fromPlace)
+        assertEquals("구미동/까치마을 2단지 202동~205동 지", call.toPlace)
+        assertEquals("신현리1차현대모닝사이드2단지아", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("구미동", PlaceNormalizer.shortArea(call.toPlace))
+        // 요금은 이 카드의 `26K` — 위 배경 줄의 `운행요금 40,000` 이 아니다
+        assertEquals("요금은 26,000원이어야 해요: $dump", 26_000, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+        assertFalse("205동이 출발지로 읽히면 안 됩니다", call.fromPlace.contains("205동"))
+        assertFalse("경로 거리 줄이 섞이면 안 됩니다", call.toPlace.contains("km"))
+    }
+
+    @Test
+    fun `v1_1_56 - 콜마너2 상세에 운행 상태 줄이 아직 없던 순간에도 신현리에서 구미동이다`() {
+        // 22:51 잡힌 직후처럼 `운행 상태`·`기사도착전`·`도착알림` 이 아직 그려지지 않은 화면
+        val noStatus = callmaner2LiveDetail20270101()
+            .filterNot { it == "운행 상태" || it == "기사도착전" || it == "도착알림 >" }
+        // `운행 시작` 단추까지 없던 순간(배차 직후)
+        val noLive = noStatus.filterNot { it == "운행 시작" }
+        listOf(noStatus, noLive).forEachIndexed { n, screen ->
+            val call = CallScreenParser.parseAll(screen).single()
+            val dump = "${n}: ${call.routeLabel}=${call.amount}/${call.status.id}/${call.payment}"
+            assertEquals("(제휴)신현리1차현대모닝사이드2단지아", call.fromPlace)
+            assertEquals("구미동/까치마을 2단지 202동~205동 지", call.toPlace)
+            assertEquals("구미동", PlaceNormalizer.shortArea(call.toPlace))
+            assertEquals("요금은 26,000원이어야 해요: $dump", 26_000, call.amount)
+            assertEquals(PaymentType.CARD, call.payment)
+            assertEquals(CallStatus.ASSIGNED, call.status)
+        }
+    }
+
+    @Test
+    fun `v1_1_56 - 콜마너2 배차 상세(지사명 카카오T대리)는 신현동에서 구미동이다`() {
+        val calls = CallScreenParser.parseAll(callmaner2KakaoDetail20270101())
+        val dump = calls.joinToString { "${it.routeLabel}=${it.amount}/${it.status.id}/${it.payment}" }
+        assertEquals("한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("경기 광주시 신현동", call.fromPlace)
+        assertEquals("경기 성남시분당구 구미동", call.toPlace)
+        assertEquals("신현동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("구미동", PlaceNormalizer.shortArea(call.toPlace))
+        assertEquals("요금은 26,000원이어야 해요: $dump", 26_000, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+    }
+
+    @Test
+    fun `v1_1_56 - 숫자 범위 물결표는 구간이 아니다`() {
+        // 건물 동·호·층·번·단지·시각·분 같은 범위는 출발지·도착지 두 곳으로 갈라 읽지 않는다
+        val ranges = listOf(
+            "구미동/까치마을 2단지 202동~205동 지",
+            "까치마을 101동~103동",
+            "현대아파트 2층~3층",
+            "래미안 101호~105호",
+            "아파트 1단지~2단지",
+            "상가 1번~3번",
+            "행사 10시~12시"
+        )
+        ranges.forEach { line ->
+            val call = CallScreenParser.parseAll(listOf("출발지", line, "도착지", "야탑동", "요금", "30K")).single()
+            assertEquals("범위 줄이 통째로 출발지여야 해요: $line", line, call.fromPlace)
+            assertEquals("도착지는 이름표 값을 따라야 해요: $line", "야탑동", call.toPlace)
+            assertTrue("화살표 없는 이름표 화면에서 범위 줄만으로 콜이 생기면 안 됩니다: $line",
+                CallScreenParser.parseAll(listOf(line, "30,000원")).isEmpty())
+        }
+        // 시간·분 범위 줄도 구간을 만들지 않는다 (`분` 꼬리는 장소 정리가 이미 떼어 낸다)
+        assertTrue(CallScreenParser.parseAll(listOf("예상 2~3분", "30,000원")).isEmpty())
+        assertTrue(CallScreenParser.parseAll(listOf("약 3.2km ~ 12분", "32,000원")).isEmpty())
+        // 진짜 물결표 구간은 그대로 읽는다
+        val route = CallScreenParser.parseAll(listOf("콜마너", "정자동 ~ 역삼역", "30,000원")).single()
+        assertEquals("정자동", route.fromPlace)
+        assertEquals("역삼역", route.toPlace)
+        assertEquals(30_000, route.amount)
+        val route2 = CallScreenParser.parseAll(listOf("콜마너", "수내역~판교역", "25,000원")).single()
+        assertEquals("수내역", route2.fromPlace)
+        assertEquals("판교역", route2.toPlace)
+    }
 }

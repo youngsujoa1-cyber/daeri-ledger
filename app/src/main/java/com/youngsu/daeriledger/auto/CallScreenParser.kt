@@ -674,6 +674,20 @@ object CallScreenParser {
     private val TILDE = Regex("""\s*(?:~|∼|〜|～)\s*""")
 
     /**
+     * **숫자 범위를 잇는 물결표** — 구간이 아니다 (v1.1.56 · 2027-01-01 22:51 콜마너2 제보).
+     *
+     * 콜마너2 배차 상세의 도착지 줄 `구미동/까치마을 2단지 202동~205동 지` 를 [tildeRoute] 가
+     * 물결표에서 갈라 `구미동/까치마을 2단지 202동 → 205동 지` 라는 가짜 구간으로 읽었다.
+     * 그 한 줄 구간이 [labelRoute] 의 `출발지`·`도착지` 칸보다 먼저 잡혀, `운행 상태` 줄이 아직 그려지지
+     * 않은 순간(잡은 직후·아래 상세 창)에는 장부에 `구미동 → 205동 지` 로 들어갔다.
+     * 이런 범위 물결표는 앞(또는 뒤)에 숫자가 붙는다 — `202동~205동` · `101호~105호` · `2층~3층` ·
+     * `1단지~2단지` · `1번~3번` · `10시~12시` · `2~3분`. `정자동 ~ 역삼역` 처럼 양쪽이 지명이면 그대로 구간이다.
+     */
+    private val TILDE_RANGE = Regex(
+        """\d[\d,.]*\s*(?:동|호|층|번|단지|차|분|초|시|일|월|년|개|명|회|세|박|째|km|m|K|%)?\s*(?:~|∼|〜|～)|(?:~|∼|〜|～)\s*\d"""
+    )
+
+    /**
      * `정자동 - 역삼역` 처럼 양쪽에 공백이 있는 하이픈으로 이어진 구간.
      * `위례중흥S-클래스아파트`, `e-편한세상`, `정자동 96-1` 처럼 공백 없이 붙은 단어 내부 하이픈은
      * 건물명이나 지번 주소이지 구간 구분자가 아니다 (v1.0.47).
@@ -2466,6 +2480,8 @@ object CallScreenParser {
 
     private fun tildeRoute(line: String): Route? {
         if (line.count { it == '~' || it == '∼' || it == '〜' || it == '～' } > 2) return null
+        // `202동~205동` · `2층~3층` 같은 숫자 범위는 구간이 아니다 (v1.1.56)
+        if (TILDE_RANGE.containsMatchIn(line)) return null
         val parts = splitPlaces(line.split(TILDE))
         if (parts.size < 2) return null
         val from = parts.first()
@@ -3205,7 +3221,7 @@ object CallScreenParser {
         // 화살표 구간은 거리·시간이 같이 적혀 있어도 구간이다 (`정자동 → 역삼역 3.2km`)
         if (hasPlacePair(line.split(ARROW))) return true
         if (DISTANCE_TIME.containsMatchIn(line)) return false
-        if (hasPlacePair(line.split(TILDE))) return true
+        if (!TILDE_RANGE.containsMatchIn(line) && hasPlacePair(line.split(TILDE))) return true
         if (!DATE_OR_PHONE.containsMatchIn(line) && !AMOUNT_WON.containsMatchIn(line) &&
             hasPlacePair(line.split(DASH))
         ) return true
