@@ -202,6 +202,20 @@ data class ParsedCall(
  *   [isCallmanerHomeScreen]·[isExitConfirmDialog] 로 화면째 거르며, [CALLMANER_UI_WORDS] 로 `콜마너2`·`자동`·`수동`·`종료`·`아니요` 같은
  *   낱말 하나를 장소에서 뺀다. `0원` 표시([hasZeroFareMark])는 숫자 경계(`(?<![\d,])0\s*원`)로만 인정해 `잔액 79,200원` 안의 `0원` 을 막는다.
  *   **지명 안의 `자동`(`현대자동차블루핸즈`) · 정상 `현금 0원` 후불 콜 · 기존 콜마너 콜 규칙은 그대로다.**
+ *
+ * **v1.1.61 — 콜마너2 새 2줄 콜리스트의 콜 3건을 정확히 읽는다 (실기기 2027-01-02 캡처 `56140`, 빈 로딩 `56142`).**
+ * 새 콜리스트는 머리 줄 `(1열) 거리 요금 출발지 (2열) 운행시간 도착지` 아래에 콜마다 두 줄(또는 다섯 칸)로 그린다 —
+ * `9.7 현금20K 상대원동 왕십리곱창` / `17분 (성남시수정구)위례35단지`.
+ * v1.1.60 파서는 이 화면을 하나도 읽지 못했다: 머리가 한 줄이라 옛 5칸 표(`isColumnTable`: 칸 이름이 각각 따로 선 줄)가 아니고,
+ * 행도 화살표·이름표·두 줄 장소 블록이 아니라 거리·요금·운행시간 칸이라 일반 규칙에 걸리지 않았다.
+ * 칸별로 쪼개져 오면 `normalize` 가 같은 요금 칸(`현금20K`)을 한 번만 남겨 뒤 행의 칸 순서가 더 어긋났다.
+ * → 머리 줄이 보이고 배차 상세 신호(`고객전화`·`운행 시작`·`운행 상태`·`길안내`)가 없으면 **정리 전 원문 줄**을
+ *   `callmaner2ListCalls` 로 따로 읽는다. 한 줄로 합쳐 온 행(`9.7 현금20K …`), 칸별 분리(`9.7` / `현금20K` / …),
+ *   한 줄에 다 합쳐 온 행, 섞인 모양을 모두 읽고, 창마다 머리 줄로 나눠 읽는다.
+ *   · 요금 칸의 `현금20K`·`카드25,000원`·`후불35K`·`25,000`·`현금20` 을 금액과 결제 방식으로 읽는다(`카드`·`후불` → 후불).
+ *   · 출발지 앞 `스틱)`·`오토)` 차량 조건 태그는 [PlaceNormalizer.stripBadgeTags] 가 떼고, 도착지 앞 `(성남시수정구)` 시·군·구 꼬리표는 [CM2_DISTRICT_TAG] 가 뗀다(`(제휴)` 는 둔다).
+ *   · 콜리스트 콜은 언제나 `떴던 콜`([CallStatus.DROPPED])이고, 하단 `조회중`·`예약콜`·`잔액`·`자동`·`일반 설정`·필터 칩은 콜이 되지 않는다 (`56142` 두 창 빈 로딩 → 0건).
+ *   · 목록 위에 뜨는 떠 있는 앱 단추 글자(`기사님`·`엔돌포유`·`CALL MANER`·`kakao T`·`SMART DL`·`대리 기사용`)는 장소로 쓰지 않는다.
  */
 object CallScreenParser {
 
@@ -790,6 +804,18 @@ object CallScreenParser {
     private fun parseAll(texts: List<String>, skipDetail: Boolean): List<ParsedCall> {
         val lines = normalize(texts)
         if (lines.isEmpty()) return emptyList()
+        // v1.1.61 — **콜마너2 새 2줄 콜리스트**는 이 화면 전용 규칙으로만 읽는다 (실기기 2027-01-02 캡처 `56140`).
+        //  머리 줄 `(1열) 거리 요금 출발지 (2열) 운행시간 도착지` 아래에
+        //  `9.7 현금20K 상대원동 왕십리곱창` / `17분 (성남시수정구)위례35단지` 두 줄(또는 다섯 칸)이 한 콜이다.
+        //  화살표·이름표·옛 5칸 표([isColumnTable]: 칸 이름이 각각 따로 선 줄) 어디에도 걸리지 않아 세 건이 모두 누락됐고,
+        //  칸별로 쪼개져 온 경우 [normalize] 가 같은 요금 칸(`현금20K`)을 한 번만 남겨 뒤 행이 더 어긋났다.
+        //  그래서 **정리(중복 제거) 전 원문 줄**을 따로 넘겨 이 전용 파서로만 읽는다.
+        //  이 머리가 보이는데 배차 상세 신호(`고객전화`·`운행 시작`·`운행 상태`·`길안내`)가 없으면 화면째 이 목록이다 —
+        //  아래 일반 규칙으로 내려가 잔액·자동·설정·로딩 글자가 가짜 콜이 되는 것도 막는다 (`56142` 빈 로딩 화면).
+        val rawLines = texts.map { clean(it) }.filter { it.isNotEmpty() && !CallPrograms.isViewClassName(it) }
+        if (rawLines.any { isCallmanerListHeader(it) } && !hasDispatchDetailSignal(lines)) {
+            return callmaner2ListCalls(rawLines)
+        }
         // **로지 `상세배차정보`·`상세완료정보` 는 이 화면 전용 규칙으로만 읽는다** (v1.1.15).
         //  기사는 콜을 잡으면 반드시 이 화면을 열고, 지명은 `출발지`·`도착지` 칸에만 있다
         //  (사용자: `"아무리생각해도 이화면은다여니까 로지는여기만보면될듯해"`).
@@ -3914,7 +3940,9 @@ object CallScreenParser {
     private val BADGE_TAG_WORDS = setOf(
         "카드", "현금", "후불", "선불", "계좌", "계좌이체", "포인트", "쿠폰", "상품권",
         "법", "법인", "개인", "현장결제", "카드결제", "현금결제", "확정", "미확정",
-        "정장", "반정장", "세미", "세미정장", "평상복", "자유복", "간편", "자유", "복장", "지정복장"
+        "정장", "반정장", "세미", "세미정장", "평상복", "자유복", "간편", "자유", "복장", "지정복장",
+        // v1.1.61 — 콜마너2 새 콜리스트 출발지 앞의 차량 조건 태그 (`스틱)…`·`오토)…`)
+        "스틱", "오토"
     )
 
     private fun isBadgeTagWord(tag: String): Boolean = tag in BADGE_TAG_WORDS
@@ -4449,6 +4477,265 @@ object CallScreenParser {
         val compacts = lines.map { compact(it) }
         if (compacts.any { it.contains("종료하시겠습니까") }) return true
         return compacts.any { it == "콜마너분할" } && "예" in compacts && "아니요" in compacts
+    }
+
+    // ------------------------------------------------------------- 콜마너2 새 2줄 콜리스트 (v1.1.61)
+
+    /**
+     * **콜마너2 새 콜리스트의 한 콜** — 실기기 2027-01-02 캡처 `56140`.
+     *
+     * 머리 줄 `(1열) 거리 요금 출발지 (2열) 운행시간 도착지` 아래에 콜마다 두 줄(또는 다섯 칸)로 그린다:
+     * ```
+     * 9.7  현금20K  상대원동 왕십리곱창
+     * 17분         (성남시수정구)위례35단지
+     * ```
+     * 접근성 트리는 시각 줄을 그대로 합쳐 넘기기도 하고(`9.7 현금20K 상대원동 왕십리곱창`),
+     * 칸마다 쪼개 넘기기도 한다(`9.7` / `현금20K` / `상대원동 왕십리곱창` / `17분` / `(성남시수정구)위례35단지`).
+     * v1.1.60 파서는 이 모양을 읽지 못해 3건이 모두 누락됐고(옛 5칸 표 [isColumnTable] 는 칸 이름이
+     * 각각 따로 선 줄만 알아본다), 칸별로 온 경우 [normalize] 가 같은 요금 칸(`현금20K`)을 한 번만 남겼다.
+     * 그래서 이 목록은 **정리 전 원문 줄**을 [callmaner2ListCalls] 로 따로 읽는다.
+     */
+    /** 거리 칸 — `9.7` · `5.2` · `12` */
+    private val CM2_DISTANCE_PREFIX = Regex("""^(\d{1,3}(?:\.\d{1,2})?)(?:\s+|$)""")
+
+    /** 결제 낱말(선택) + 요금 한 칸 — `현금20K` · `카드35K` · `후불25K` · `20K` · `25,000` · `25,000원` */
+    private val CM2_FARE_TOKEN = Regex(
+        """^(?:현금|카드|후불|선불|즉후|착불|계좌|포인트)?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,3})(?:\.\d{1,2})?\s*(?:[kKⓚⓀ]|만\s*원?|천\s*원?|원)?$"""
+    )
+
+    /** 줄 앞의 결제+요금 칸 — 뒤에 출발지가 이어 붙어도(`현금20K 상대원동…`) 그 앞 토막만 잡는다 */
+    private val CM2_FARE_PREFIX = Regex(
+        """^(?:현금|카드|후불|선불|즉후|착불|계좌|포인트)?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,3})(?:\.\d{1,2})?\s*(?:[kKⓚⓀ]|만\s*원?|천\s*원?|원)?(?=\s|$)"""
+    )
+
+    /** 운행시간 한 칸 — `17분` · `24분` · `1시간5분` · `1시간 30분` */
+    private val CM2_DURATION_TOKEN = Regex(
+        """^(?:약\s*)?(?:(?:\d{1,2})\s*시간(?:\s*\d{1,3}\s*분)?|\d{1,3}\s*분)$"""
+    )
+
+    /** 줄 앞의 운행시간 칸 — `17분 (성남시수정구)위례35단지` 의 `17분 `, 또는 홀로 선 `17분` */
+    private val CM2_DURATION_PREFIX = Regex(
+        """^(?:약\s*)?(?:(?:\d{1,2})\s*시간(?:\s*\d{1,3}\s*분)?|\d{1,3}\s*분)(?:\s+|$)"""
+    )
+
+    /** 한 줄 안에 섞여 온 운행시간 앞의 공백 — 통째로 합쳐 온 행 `… 왕십리곱창 17분 (성남시수정구)…` */
+    private val CM2_DURATION_INLINE = Regex(
+        """\s+(?:약\s*)?(?:(?:\d{1,2})\s*시간(?:\s*\d{1,3}\s*분)?|\d{1,3}\s*분)(?=\s|$)"""
+    )
+
+    /** 도착지 앞 `(성남시수정구)` · `(용인시수지구)` 시·군·구 꼬리표 — 장소가 아니다 (`(제휴)` 는 그대로 둔다) */
+    private val CM2_DISTRICT_TAG = Regex("""^\s*[（(]\s*[가-힣\s]{1,12}(?:시|군|구)\s*[)）]\s*""")
+
+    /** 결제 낱말 — 요금 칸 앞에 붙어 결제 방식을 알려 준다 */
+    private val CM2_PAYMENT_WORDS = listOf("현금", "카드", "후불", "선불", "즉후", "착불", "계좌", "포인트")
+
+    /**
+     * 요금 칸의 금액 — `현금20K` → 20,000, `25,000` → 25,000, `20` → 20,000.
+     * 결제 낱말·단위·쉼표 없이 맨 숫자만 있으면 2~3자리(천원 단위)만 요금으로 본다.
+     */
+    private fun cm2FareAmount(text: String): Int {
+        val t = clean(text)
+        if (t.isEmpty() || !CM2_FARE_TOKEN.matches(t)) return 0
+        val hasPayment = CM2_PAYMENT_WORDS.any { t.startsWith(it) }
+        val hasUnit = t.any { it == ',' || it == '원' || it == 'k' || it == 'K' || it == 'ⓚ' || it == 'Ⓚ' || it == '만' || it == '천' || it == '.' }
+        if (!hasPayment && !hasUnit && !Regex("""^\d{2,3}$""").matches(t)) return 0
+        val value = amountsIn(t, nearRoute = true)
+            .filter { it.value in MIN_AMOUNT..MAX_AMOUNT }
+            .maxByOrNull { it.score }?.value ?: 0
+        return value
+    }
+
+    /** 콜마너2 콜리스트의 장소 칸 — 앞에 붙은 `(성남시수정구)` 시·군·구 꼬리표를 떼고 기존 [cleanPlace] 규칙을 태운다 */
+    private fun cm2Place(text: String): String = cleanPlace(CM2_DISTRICT_TAG.replace(text.trim(), "").trim())
+
+    /**
+     * 콜마너2 목록 위에 떠 있는 **떠 있게 하는 앱 단추 글자** — 장소가 아니다 (캡처 `56140`의 `기사님`·`엔돌포유`·`CALL MANER`·`대리 기사용`·`kakao T`·`SMART DL`).
+     * 이 앱들은 보통 다른 패키지 창이라 이 목록 글자에 섞이지 않지만, 섞여 와도 장소로 쓰지 않는다.
+     */
+    private val CM2_OVERLAY_WORDS = setOf(
+        "기사님", "엔돌포유", "callmaner", "callmaner2", "colmaner", "kakaot", "kakao t",
+        "smartdl", "smart dl", "대리기사용", "대리기사님", "카카오t대리", "티맵대리"
+    )
+
+    /** 떠 있는 앱 단추·오버레이 이름인지 — 장소로 쓰지 않는다 */
+    private fun isCm2OverlayNoise(line: String): Boolean =
+        line.trim().lowercase() in CM2_OVERLAY_WORDS || compact(line).lowercase() in CM2_OVERLAY_WORDS
+
+    /** 이 줄에서 콜마너2 콜리스트의 한 행이 시작되는지 — 거리 칸 + 결제·요금 칸 */
+    private fun isCm2RowAnchor(lines: List<String>, index: Int, end: Int): Boolean {
+        if (index < 0 || index >= end) return false
+        val dist = CM2_DISTANCE_PREFIX.find(lines[index]) ?: return false
+        val rest = lines[index].substring(dist.range.last + 1).trim()
+        if (rest.isNotEmpty()) {
+            val fare = CM2_FARE_PREFIX.find(rest) ?: return false
+            return cm2FareAmount(rest.substring(0, fare.range.last + 1)) > 0
+        }
+        if (index + 1 >= end) return false
+        val fare = CM2_FARE_PREFIX.find(lines[index + 1]) ?: return false
+        return cm2FareAmount(lines[index + 1].substring(0, fare.range.last + 1)) > 0
+    }
+
+    private data class Cm2RowResult(val call: ParsedCall, val next: Int)
+
+    /**
+     * **콜마너2 새 2줄 콜리스트 한 콜을 읽는다** (v1.1.61 — 캡처 `56140`).
+     *
+     * `[거리] [결제+요금] [출발지]` 다음에 `[운행시간] [도착지]` 가 오는 두 줄(또는 다섯 칸)이 한 콜이다.
+     * · 한 줄로 합쳐 와도(`9.7 현금20K 상대원동 왕십리곱창`), 칸으로 쪼개져 와도(`9.7` / `현금20K` / …) 읽는다.
+     * · 한 줄에 운행시간·도착지까지 다 들어오거나, 출발지·운행시간·도착지가 섞여 와도 읽는다.
+     * · 사이에 낀 오버레이 단추(`기사님`·`엔돌포유`·`kakao T`)는 장소가 아니면 건너뛴다.
+     * · 콜 목록의 콜은 아직 잡지 않은 **떴던 콜**([CallStatus.DROPPED])이고, 결제·요금은 요금 칸 글자로만 가린다.
+     *
+     * @return 읽은 콜과 다음에 볼 줄 위치 — 이 위치에서 행이 시작하지 않으면 null
+     */
+    private fun readCm2Row(lines: List<String>, start: Int, end: Int): Cm2RowResult? {
+        if (start >= end) return null
+        val first = lines[start]
+        val dist = CM2_DISTANCE_PREFIX.find(first) ?: return null
+        val afterDist = first.substring(dist.range.last + 1).trim()
+        val fareText: String
+        var fromText: String
+        var lastConsumed: Int
+        if (afterDist.isEmpty()) {
+            // `9.7` 홀로 → 다음 줄이 결제+요금 칸
+            if (start + 1 >= end) return null
+            val nextLine = lines[start + 1]
+            val fare = CM2_FARE_PREFIX.find(nextLine) ?: return null
+            fareText = nextLine.substring(0, fare.range.last + 1).trim()
+            if (cm2FareAmount(fareText) <= 0) return null
+            fromText = nextLine.substring(fare.range.last + 1).trim()
+            lastConsumed = start + 1
+        } else {
+            // `9.7 현금20K 상대원동 왕십리곱창` — 한 줄에 거리·요금·출발지
+            val fare = CM2_FARE_PREFIX.find(afterDist) ?: return null
+            fareText = afterDist.substring(0, fare.range.last + 1).trim()
+            if (cm2FareAmount(fareText) <= 0) return null
+            fromText = afterDist.substring(fare.range.last + 1).trim()
+            lastConsumed = start
+        }
+        // 한 줄에 운행시간·도착지까지 합쳐 온 경우
+        var toText = ""
+        val inlineDur = CM2_DURATION_INLINE.find(fromText)
+        if (inlineDur != null && fromText.substring(0, inlineDur.range.first).isNotBlank()) {
+            toText = fromText.substring(inlineDur.range.last + 1).trim()
+            fromText = fromText.substring(0, inlineDur.range.first).trim()
+        }
+        if (fromText.isEmpty()) {
+            // 출발지 칸이 다음 줄에 따로 있다 — 잡음(오버레이 단추)은 건너뛰고 장소 꼴 줄을 찾는다
+            var k = lastConsumed + 1
+            var looked = 0
+            while (k < end && looked++ < 3) {
+                val l = lines[k]
+                if (isCallmanerListHeader(l)) break
+                if (CM2_DURATION_PREFIX.containsMatchIn(l)) break
+                if (isCm2RowAnchor(lines, k, end)) break
+                if (!isCm2OverlayNoise(l) && isPlaceLike(cm2Place(l))) {
+                    fromText = l
+                    lastConsumed = k
+                    break
+                }
+                k++
+            }
+            if (fromText.isEmpty()) return null
+        }
+        if (toText.isEmpty()) {
+            // 운행시간 칸과 도착지 칸 — 한 줄(`17분 (성남…)`)이거나 두 줄(`17분` / `(성남…)`)
+            var next = lastConsumed + 1
+            var looked = 0
+            var toLine = -1
+            while (next < end && looked++ < 4) {
+                val l = lines[next]
+                if (isCallmanerListHeader(l)) break
+                if (isCm2RowAnchor(lines, next, end)) break
+                if (isCm2OverlayNoise(l)) { next++; continue }
+                val dur = CM2_DURATION_PREFIX.find(l)
+                if (dur != null) {
+                    val rest = l.substring(dur.range.last + 1).trim()
+                    if (rest.isNotEmpty()) {
+                        toText = rest
+                        toLine = next
+                    } else {
+                        // `17분` 홀로 — 다음 줄의 장소가 도착지 (사이에 낀 오버레이 단추는 건너뛴다)
+                        var m = next + 1
+                        var look2 = 0
+                        var fallback = -1
+                        while (m < end && look2++ < 3) {
+                            val l = lines[m]
+                            if (isCallmanerListHeader(l) || isCm2RowAnchor(lines, m, end)) break
+                            if (isCm2OverlayNoise(l)) { m++; continue }
+                            val cand = cm2Place(l)
+                            if (isPlaceLike(cand)) {
+                                // `(성남시수정구)…` 처럼 주소 꼬리표가 붙거나 긴 장소를 먼저 고른다 — 짧은 오버레이 이름을 도착지로 쓰지 않게
+                                if (CM2_DISTRICT_TAG.containsMatchIn(l) || looksLikeAddress(cand) || cand.length >= 6) {
+                                    toText = l
+                                    toLine = m
+                                    break
+                                }
+                                if (fallback < 0) fallback = m
+                            }
+                            m++
+                        }
+                        if (toText.isEmpty() && fallback >= 0) {
+                            toText = lines[fallback]
+                            toLine = fallback
+                        }
+                    }
+                    break
+                }
+                next++
+            }
+            if (toText.isEmpty() || toLine < 0) return null
+            lastConsumed = toLine
+        }
+        val from = cm2Place(fromText)
+        val to = cm2Place(toText)
+        if (!isPlaceLike(from) || !isPlaceLike(to) || from == to) return null
+        val amount = cm2FareAmount(fareText)
+        if (amount <= 0) return null
+        val paymentRead = readPayment(listOf(fareText))
+        val raw = lines.subList(start, minOf(lines.size, lastConsumed + 1)).toList()
+        val call = ParsedCall(
+            fromPlace = from,
+            toPlace = to,
+            amount = amount,
+            payment = paymentRead.type,
+            paymentKnown = paymentRead.marked,
+            // 콜리스트는 아직 잡지 않은 콜이다 — 언제나 `떴던 콜`
+            status = CallStatus.DROPPED,
+            dispatchMarked = false,
+            hasViaBadge = PlaceNormalizer.hasViaBadge(from) || PlaceNormalizer.hasViaBadge(to) ||
+                PlaceNormalizer.hasViaBadge(raw.joinToString(" · ")),
+            rawTexts = raw
+        )
+        return Cm2RowResult(call, lastConsumed + 1)
+    }
+
+    /**
+     * **콜마너2 새 2줄 콜리스트 전체를 읽는다** (v1.1.61 — 캡처 `56140`).
+     *
+     * 분할 화면(콜마너분할)에서는 콜리스트 창이 위·아래에 여러 개 뜬다 — 창마다 머리 줄
+     * `(1열) 거리 요금 출발지 (2열) 운행시간 도착지` 가 있고, 그 머리부터 다음 머리 전까지가 그 창의 목록이다.
+     * 빈 로딩 창(`조회중`·`조회중・・・`)과 `예약콜^`·`잔액`·`자동`·필터 칩은 거리+요금 짝이 아니라 콜이 되지 않는다.
+     */
+    private fun callmaner2ListCalls(raw: List<String>): List<ParsedCall> {
+        val lines = raw.map { clean(it) }.filter { it.isNotEmpty() && !CallPrograms.isViewClassName(it) }
+        val headers = lines.indices.filter { isCallmanerListHeader(lines[it]) }
+        if (headers.isEmpty()) return emptyList()
+        val out = ArrayList<ParsedCall>(3)
+        headers.forEachIndexed { h, headerAt ->
+            val end = headers.getOrNull(h + 1) ?: lines.size
+            var i = headerAt + 1
+            while (i < end && out.size < MAX_CARDS) {
+                val row = readCm2Row(lines, i, end)
+                if (row != null) {
+                    out.add(row.call)
+                    i = maxOf(i + 1, row.next)
+                } else {
+                    i++
+                }
+            }
+        }
+        return out
     }
 
     /**

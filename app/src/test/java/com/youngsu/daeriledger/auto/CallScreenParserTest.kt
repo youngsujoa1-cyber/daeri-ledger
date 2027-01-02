@@ -5182,4 +5182,236 @@ class CallScreenParserTest {
         assertEquals(CallStatus.ASSIGNED, zero.status)
         assertEquals(PaymentType.CARD, zero.payment)
     }
+
+    // ============================================================ v1.1.61 — 콜마너2 새 2줄 콜리스트 (거리·요금·출발지 / 운행시간·도착지)
+    // 실기기 제보 2027-01-02 (`attachments/2027-01-02/56140` 위쪽 콜 3건 + 아래쪽 조회중, `56142` 위·아래 둘 다 조회중):
+    //  · 56140: 상단 `정자역4번출입구 | 잔액 14,000원 자동` / `최신` `10km` `일반 설정` /
+    //      `(1열) 거리 요금 출발지 (2열) 운행시간 도착지` 아래
+    //      `9.7 현금20K 상대원동 왕십리곱창` + `17분 (성남시수정구)위례35단지` (3건) / 하단 `… 잔액 79,247원` 창은 `조회중`
+    //  · 56142: 위·아래 두 창 모두 `조회중・・・` / `조회중` — 콜 0건
+    //  · v1.1.60 파서는 이 새 콜리스트를 하나도 읽지 못했다(합쳐진 줄 0건 · 칸별 분리 0건):
+    //    머리가 한 줄이라 옛 5칸 표(`isColumnTable`: 칸 이름이 각각 따로 선 줄)가 아니고, 행도 화살표·이름표가 아니라
+    //    거리·요금·운행시간 칸이라 일반 규칙에 걸리지 않았다. 칸별로 쪼개져 오면 `normalize` 가 같은 `현금20K` 칸을
+    //    한 번만 남겨 뒤 행이 더 어긋났다. `isCallmanerHomeScreen` 은 이 화면을 막지 않는다(`자동`·`일반 설정` 은 홈 낱말이 아니다).
+    //  → 머리 줄이 보이고 배차 상세 신호가 없으면 정리 전 원문 줄을 전용 파서로 읽는다.
+
+    private val cm2ListHeader20270102 = "(1열) 거리 요금 출발지 (2열) 운행시간 도착지"
+
+    /** 실기기 캡처 `56140` 위 창(콜 3건) + 아래 창(조회중) — 시각 줄이 한 줄씩 합쳐져 온 모양 */
+    private fun callmaner2ListWithThree20270102Merged() = listOf(
+        "정자역4번출입구 | 잔액 14,000원 자동",
+        "최신", "10km", "일반 설정",
+        cm2ListHeader20270102,
+        "9.7 현금20K 상대원동 왕십리곱창",
+        "17분 (성남시수정구)위례35단지",
+        "5.2 현금20K 운중동정선한우",
+        "21분 (용인시수지구)용인신봉동.동일하",
+        "9.5 현금25K 스틱)문형동참숯구이아리아리",
+        "24분 (성남시수정구)성남태평동.탄리사",
+        "예약콜^",
+        "정자역4번출입구 | 잔액 79,247원 자동",
+        "최신", "5km", "일반 설정",
+        cm2ListHeader20270102,
+        "조회중"
+    )
+
+    /** 실기기 캡처 `56140` — 다섯 칸이 각각 따로 온 모양 */
+    private fun callmaner2ListWithThree20270102Split() = listOf(
+        "정자역4번출입구 | 잔액 14,000원 자동",
+        "최신", "10km", "일반 설정",
+        cm2ListHeader20270102,
+        "9.7", "현금20K", "상대원동 왕십리곱창",
+        "17분", "(성남시수정구)위례35단지",
+        "5.2", "현금20K", "운중동정선한우",
+        "21분", "(용인시수지구)용인신봉동.동일하",
+        "9.5", "현금25K", "스틱)문형동참숯구이아리아리",
+        "24분", "(성남시수정구)성남태평동.탄리사",
+        "예약콜^",
+        "정자역4번출입구 | 잔액 79,247원 자동",
+        "최신", "5km", "일반 설정",
+        cm2ListHeader20270102,
+        "조회중"
+    )
+
+    /** 실기기 캡처 `56142` — 위·아래 분할 화면 둘 다 빈 `조회중` 상태 (오버레이 앱 단추 글자 포함) */
+    private fun callmaner2BothLoading20270102() = listOf(
+        "정자동 호헌주 | 잔액 14,000원 자동",
+        "최신", "5km", "일반 설정",
+        cm2ListHeader20270102,
+        "조회중・・・",
+        "기사님", "엔돌포유",
+        "예약콜^",
+        "기사님", "CALL MANER",
+        "정자동 호헌주 | 잔액 79,247원 자동",
+        "최신", "5km", "일반 설정",
+        cm2ListHeader20270102,
+        "조회중",
+        "대리 기사용", "kakao T", "SMART DL", "일반 설정"
+    )
+
+    /** 56140 의 세 콜을 정확히 읽었는지 — 요금·결제·떴던 콜 상태까지 */
+    private fun assertCallmaner2Three(calls: List<ParsedCall>, label: String) {
+        val dump = calls.joinToString { "${it.fromPlace} → ${it.toPlace} ${it.amount}원 ${it.payment}/${it.status}" }
+        assertEquals("$label 콜 수가 3건이어야 해요: $dump", 3, calls.size)
+        assertEquals("$label 1번 출발지", "상대원동 왕십리곱창", calls[0].fromPlace)
+        assertEquals("$label 1번 도착지", "위례35단지", calls[0].toPlace)
+        assertEquals("$label 1번 요금", 20_000, calls[0].amount)
+        assertEquals("$label 1번 결제", PaymentType.CASH, calls[0].payment)
+        assertTrue("$label 1번 결제 표시", calls[0].paymentKnown)
+        assertEquals("$label 2번 출발지", "운중동정선한우", calls[1].fromPlace)
+        assertEquals("$label 2번 도착지", "용인신봉동.동일하", calls[1].toPlace)
+        assertEquals("$label 2번 요금", 20_000, calls[1].amount)
+        assertEquals("$label 2번 결제", PaymentType.CASH, calls[1].payment)
+        assertEquals("$label 3번 출발지", "문형동참숯구이아리아리", calls[2].fromPlace)
+        assertEquals("$label 3번 도착지", "성남태평동.탄리사", calls[2].toPlace)
+        assertEquals("$label 3번 요금", 25_000, calls[2].amount)
+        assertEquals("$label 3번 결제", PaymentType.CASH, calls[2].payment)
+        calls.forEachIndexed { n, c ->
+            assertEquals("$label ${n + 1}번 상태는 떴던 콜이어야 해요", CallStatus.DROPPED, c.status)
+            assertFalse("$label ${n + 1}번은 잡은 콜 표시가 없어야 해요", c.dispatchMarked)
+        }
+        // 하단 `조회중`·`잔액`·`자동`·`예약콜`·`일반 설정`·`최신` 같은 글자가 콜로 잡히면 안 된다
+        listOf("조회중", "잔액", "자동", "예약콜", "일반 설정", "최신", "10km", "5km", "콜마너").forEach { word ->
+            assertTrue("`$word` 가 콜로 잡혔어요: $dump", calls.none { it.fromPlace.contains(word) || it.toPlace.contains(word) })
+        }
+    }
+
+    @Test
+    fun `v1_1_61 - 콜마너2 새 콜리스트 56140 합쳐진 줄은 3건을 정확히 읽는다`() {
+        val calls = CallScreenParser.parseAll(callmaner2ListWithThree20270102Merged())
+        assertCallmaner2Three(calls, "56140 합쳐진 줄")
+        // 스틱) 접두사는 떼고, (성남시수정구) 시·군·구 꼬리표는 도착지에서 뗀다
+        assertEquals("문형동참숯구이아리아리", calls[2].fromPlace)
+        assertEquals("용인신봉동.동일하", calls[1].toPlace)
+        assertTrue("모든 콜이 떴던 콜이어야 해요", calls.all { it.status == CallStatus.DROPPED })
+    }
+
+    @Test
+    fun `v1_1_61 - 콜마너2 새 콜리스트 56140 칸별로 쪼개져 온 3건도 정확히 읽는다`() {
+        val calls = CallScreenParser.parseAll(callmaner2ListWithThree20270102Split())
+        assertCallmaner2Three(calls, "56140 칸별 분리")
+    }
+
+    @Test
+    fun `v1_1_61 - 콜마너2 빈 조회중 화면 56142 는 두 창 모두 비어 콜 0건이다`() {
+        val screen = callmaner2BothLoading20270102()
+        val calls = CallScreenParser.parseAll(screen)
+        val dump = calls.joinToString { "${it.fromPlace} → ${it.toPlace} ${it.amount}원 ${it.status}" }
+        assertTrue("56142 빈 로딩 화면이 콜로 읽혔어요: $dump", calls.isEmpty())
+        assertNull("56142 빈 로딩 화면이 콜이 됐어요", CallScreenParser.parse(screen))
+        // `조회중・・・`·`조회중 . . .` 처럼 점이 붙어도, 홈 토글 낱말이 섞여도 콜이 아니다
+        val noisy = screen.map { if (it == "조회중・・・") "조회중 . . ." else it } + listOf("도착 자동", "일반 자동", "콜리스트만 보기", "콜 수요 지도")
+        assertTrue(
+            "56142 변형이 콜로 읽혔어요: ${CallScreenParser.parseAll(noisy).map { it.routeLabel }}",
+            CallScreenParser.parseAll(noisy).isEmpty()
+        )
+        // 머리 줄·잔액 줄·조회중만 있는 화면도 콜이 아니다
+        assertTrue(CallScreenParser.parseAll(listOf("콜마너2", cm2ListHeader20270102, "30,000원", "조회중")).isEmpty())
+        assertTrue(CallScreenParser.parseAll(listOf("정자역4번출입구 | 잔액 79,247원 자동", cm2ListHeader20270102, "최신", "5km", "일반 설정")).isEmpty())
+    }
+
+    @Test
+    fun `v1_1_61 - 콜마너2 콜리스트는 홈 토글 낱말과 오버레이 단추가 섞여도 3건을 잃지 않는다`() {
+        // isCallmanerHomeScreen 은 `자동`·`일반 설정` 을 홈 낱말로 보지 않지만, 혹시 홈 낱말이 함께 보이거나
+        // 떠 있는 앱 단추 글자가 사이에 끼어도 진짜 콜리스트 행은 살아야 한다.
+        val screen = listOf(
+            "정자역4번출입구 | 잔액 14,000원 자동",
+            "최신", "10km", "일반 설정", "도착 자동", "일반 자동", "콜리스트만 보기", "콜 수요 지도",
+            cm2ListHeader20270102,
+            "9.7", "현금20K", "기사님", "상대원동 왕십리곱창", "17분", "엔돌포유", "(성남시수정구)위례35단지",
+            "5.2", "현금20K", "kakao T", "운중동정선한우", "21분", "(용인시수지구)용인신봉동.동일하",
+            "9.5", "현금25K", "CALL MANER", "스틱)문형동참숯구이아리아리", "24분", "(성남시수정구)성남태평동.탄리사",
+            "예약콜^",
+            "정자역4번출입구 | 잔액 79,247원 자동",
+            "최신", "5km", "일반 설정",
+            cm2ListHeader20270102,
+            "조회중", "대리 기사용", "SMART DL"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        assertCallmaner2Three(calls, "56140 홈 낱말·오버레이 섞임")
+    }
+
+    @Test
+    fun `v1_1_61 - 콜마너2 콜리스트는 카드 후불 금액 표기와 1시간5분 운행시간을 읽는다`() {
+        val screen = listOf(
+            cm2ListHeader20270102,
+            "12", "후불35K", "IG보라동남부cc", "1시간5분", "(용인시수지구)수지신봉동",
+            "3.2", "카드25,000원", "장안로25번길 6-8/블루핸즈 분당점", "22분", "(용인시수지구)톨포/디지털밸리로 5",
+            "4.9", "25,000", "오토)분당운중.전주장작불곰탕", "44분", "(용인시기흥구)백현마을7단지...",
+            "2.2", "현금20", "구미동 56-1", "20분", "(용인시기흥구)영덕동 975-5"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        val dump = calls.joinToString { "${it.fromPlace} → ${it.toPlace} ${it.amount}원 ${it.payment}/${it.paymentKnown} ${it.status}" }
+        assertEquals("콜 수가 4건이어야 해요: $dump", 4, calls.size)
+        // 후불35K · 12(거리) · 1시간5분
+        assertEquals("IG보라동남부cc", calls[0].fromPlace)
+        assertEquals("수지신봉동", calls[0].toPlace)
+        assertEquals(35_000, calls[0].amount)
+        assertEquals(PaymentType.CARD, calls[0].payment)
+        assertTrue(calls[0].paymentKnown)
+        // 카드25,000원
+        assertEquals("장안로25번길 6-8/블루핸즈 분당점", calls[1].fromPlace)
+        assertEquals("톨포/디지털밸리로 5", calls[1].toPlace)
+        assertEquals(25_000, calls[1].amount)
+        assertEquals(PaymentType.CARD, calls[1].payment)
+        // 결제 낱말 없이 쉼표 금액만 — 현금 기본이되 결제 표시는 없음(paymentKnown=false)
+        assertEquals("분당운중.전주장작불곰탕", calls[2].fromPlace)
+        assertEquals("백현마을7단지...", calls[2].toPlace)
+        assertEquals(25_000, calls[2].amount)
+        assertEquals(PaymentType.CASH, calls[2].payment)
+        assertFalse("결제 낱말이 없으면 paymentKnown 은 false 여야 해요", calls[2].paymentKnown)
+        // 현금20 → 20,000원 현금
+        assertEquals("구미동 56-1", calls[3].fromPlace)
+        assertEquals("영덕동 975-5", calls[3].toPlace)
+        assertEquals(20_000, calls[3].amount)
+        assertEquals(PaymentType.CASH, calls[3].payment)
+        assertTrue(calls[3].paymentKnown)
+        // 운행시간(`1시간5분`·`22분`·`44분`·`20분`)이 장소에 섞이면 안 된다
+        listOf("1시간5분", "22분", "44분", "20분").forEach { d ->
+            assertTrue("`$d` 가 장소에 섞였어요: $dump", calls.none { it.fromPlace.contains(d) || it.toPlace.contains(d) })
+        }
+        // `오토)` 접두사는 뗀다
+        assertEquals("분당운중.전주장작불곰탕", calls[2].fromPlace)
+    }
+
+    @Test
+    fun `v1_1_61 - 콜마너2 콜리스트는 한 줄에 다 합쳐 온 행과 섞인 모양도 읽는다`() {
+        // 한 콜이 한 줄로 통째로 합쳐 온 경우
+        val wholeLine = listOf(
+            cm2ListHeader20270102,
+            "9.7 현금20K 상대원동 왕십리곱창 17분 (성남시수정구)위례35단지",
+            "5.2 현금20K 운중동정선한우 21분 (용인시수지구)용인신봉동.동일하",
+            "9.5 현금25K 스틱)문형동참숯구이아리아리 24분 (성남시수정구)성남태평동.탄리사"
+        )
+        assertCallmaner2Three(CallScreenParser.parseAll(wholeLine), "한 줄 통째로 합쳐진 56140")
+        // 거리+요금은 한 줄, 출발지는 따로, 운행시간+도착지는 한 줄인 섞인 모양
+        val mixed = listOf(
+            cm2ListHeader20270102,
+            "9.7 현금20K", "상대원동 왕십리곱창", "17분 (성남시수정구)위례35단지",
+            "5.2 현금20K", "운중동정선한우", "21분 (용인시수지구)용인신봉동.동일하",
+            "9.5 현금25K", "스틱)문형동참숯구이아리아리", "24분 (성남시수정구)성남태평동.탄리사"
+        )
+        assertCallmaner2Three(CallScreenParser.parseAll(mixed), "섞인 모양 56140")
+    }
+
+    @Test
+    fun `v1_1_61 - 콜마너2 콜리스트는 보이는 창마다 따로 읽는다 - 위아래 두 창에 콜이 있으면 모두 읽는다`() {
+        val screen = listOf(
+            "정자역4번출입구 | 잔액 14,000원 자동", "최신", "10km", "일반 설정",
+            cm2ListHeader20270102,
+            "9.7 현금20K 상대원동 왕십리곱창", "17분 (성남시수정구)위례35단지",
+            "예약콜^",
+            "정자역4번출입구 | 잔액 79,247원 자동", "최신", "5km", "일반 설정",
+            cm2ListHeader20270102,
+            "5.2 현금20K 운중동정선한우", "21분 (용인시수지구)용인신봉동.동일하"
+        )
+        val calls = CallScreenParser.parseAll(screen)
+        assertEquals(
+            "창마다 한 건씩 두 건이어야 해요: ${calls.map { it.routeLabel }}",
+            2, calls.size
+        )
+        assertEquals("상대원동 왕십리곱창", calls[0].fromPlace)
+        assertEquals("운중동정선한우", calls[1].fromPlace)
+        assertTrue(calls.all { it.status == CallStatus.DROPPED && it.amount == 20_000 })
+    }
 }

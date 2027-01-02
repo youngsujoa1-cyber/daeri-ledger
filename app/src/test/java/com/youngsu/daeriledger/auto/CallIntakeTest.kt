@@ -553,6 +553,38 @@ class CallIntakeTest {
     }
 
     @Test
+    fun `콜마너1 2 3 새 2줄 콜리스트는 모두 콜마너 프로그램의 떴던 콜 3건으로 들어간다`() {
+        // 사용자 확인(2027-01-02): `"콜마너1도업데이트됐어"` — 새 2줄 콜리스트는 콜마너1·2·3 공통 모양이다.
+        // 파서는 화면 글자만 보므로 패키지·표시 이름과 상관없이 같은 3건을 읽고, 프로그램은 모두 콜마너(colmaner)로 묶인다.
+        val header = "(1열) 거리 요금 출발지 (2열) 운행시간 도착지"
+        val screen = listOf(
+            "정자역4번출입구 | 잔액 14,000원 자동", "최신", "10km", "일반 설정", header,
+            "9.7 현금20K 상대원동 왕십리곱창", "17분 (성남시수정구)위례35단지",
+            "5.2 현금20K 운중동정선한우", "21분 (용인시수지구)용인신봉동.동일하",
+            "9.5 현금25K 스틱)문형동참숯구이아리아리", "24분 (성남시수정구)성남태평동.탄리사",
+            "예약콜^", "정자역4번출입구 | 잔액 79,247원 자동", "최신", "5km", "일반 설정", header, "조회중"
+        )
+        val variants = listOf(
+            Triple("com.callmanerdriver2sharp1", "콜마너", "콜마너"),
+            Triple("com.callmanerdriver2sharp1", "콜마너1", "콜마너"),
+            Triple("com.callmanerdriver2sharp2", "콜마너2", "콜마너2"),
+            Triple("com.callmanerdriver2sharp3", "콜마너3", "콜마너3"),
+            Triple("com.cmnp.dual", "콜마너분할", "콜마너분할")
+        )
+        variants.forEach { (pkg, label, expectedLabel) ->
+            store.clear()
+            val outcome = intake.handleScreen(pkg, screen, now = 1_000_000L, appLabel = label)
+            val stored = store.recent()
+            assertEquals("$label 콜 3건이 저장돼야 해요: ${stored.map { it.fromPlace }}", 3, stored.size)
+            assertTrue("$label 프로그램은 모두 콜마너여야 해요: ${stored.map { it.programId }}", stored.all { it.programId == "colmaner" })
+            assertEquals("$label 프로그램 이름", expectedLabel, stored.first().programLabel)
+            assertTrue("$label 콜은 모두 떴던 콜이어야 해요: ${stored.map { it.status }}", stored.all { it.status == CallStatus.DROPPED })
+            assertEquals("$label 떴던 콜은 장부에 들어가면 안 돼요", 0, repo.counts().first)
+            assertEquals("$label 첫 콜 출발지", "상대원동 왕십리곱창", outcome!!.call.fromPlace)
+        }
+    }
+
+    @Test
     fun `콜마너분할 - 낯선 패키지도 이름으로 콜마너에 묶인다`() {
         val outcome = readAsApp(
             pkg = "com.cmnp.dual.smart",
