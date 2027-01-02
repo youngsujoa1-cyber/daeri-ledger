@@ -128,13 +128,23 @@ object DayReportCalc {
 
         /**
          * 카드 위쪽 한 줄 요약 — v1.1.5 부터 대기·운행 시간 대신 **거리**를 적는다.
-         * 예) `콜 6건  ·  총 58.2km  ·  시간당 21,000원` (좌표가 없어 거리를 못 재면 거리 칸을 뺀다)
+         * v1.1.59 부터 하단 `합계` 줄이 사라져 운행/공차 거리 내역을 이 줄의 괄호 안에 합친다.
+         * 예) `콜 4건  ·  총 105.8km (운행 94.1 · 공차 11.6)  ·  시간당 40,563원`
+         * (좌표가 없어 거리를 못 재면 거리 칸을 뺀다)
          */
         fun statsLine(): String {
             val head = "콜 ${calls}건"
             val pay = "시간당 " + String.format(java.util.Locale.KOREA, "%,d", hourlyNet) + "원"
-            val distance = if (totalKm >= 0.05) "총 " + kmText(totalKm) else null
+            val distance = if (totalKm >= 0.05) "총 " + kmText(totalKm) + distanceBreakdown() else null
             return listOfNotNull(head, distance, pay).joinToString("  ·  ")
+        }
+
+        /** 요약 줄의 거리 괄호 내역 — ` (운행 94.1 · 공차 11.6)`. 잰 거리가 없으면 빈 문자열 */
+        private fun distanceBreakdown(): String {
+            val parts = ArrayList<String>(2)
+            if (paidKm >= 0.05) parts.add("운행 " + kmNumber(paidKm))
+            if (emptyKm >= 0.05) parts.add("공차 " + kmNumber(emptyKm))
+            return if (parts.isEmpty()) "" else " (" + parts.joinToString(" · ") + ")"
         }
 
         /** 거리 내역 — `운행 46.1km · 공차 12.1km` (재 본 거리가 없으면 null) */
@@ -328,8 +338,11 @@ object DayReportCalc {
         return sum
     }
 
+    /** 거리 숫자만 — `12.4` (소수 첫째 자리, 단위 없음) */
+    fun kmNumber(km: Double): String = String.format(java.util.Locale.KOREA, "%.1f", km)
+
     /** 거리 표기 — `12.4km` (소수 첫째 자리) */
-    fun kmText(km: Double): String = String.format(java.util.Locale.KOREA, "%.1f", km) + "km"
+    fun kmText(km: Double): String = kmNumber(km) + "km"
 
     /**
      * 영업일 안에서의 '지난 분' — 낮 12시(cutoff)를 0분으로 두고 자정을 넘겨 이어 센다.

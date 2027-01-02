@@ -361,6 +361,13 @@ class DayReportCalcTest {
         assertEquals(paid0 + paid1 + empty1, report.totalKm, 0.001)
         assertEquals("운행 ${DayReportCalc.kmText(paid0 + paid1)} · 공차 ${DayReportCalc.kmText(empty1)}", report.distanceLine())
         assertTrue(report.statsLine().contains("총 " + DayReportCalc.kmText(report.totalKm)))
+        // v1.1.59 — 하단 합계 줄이 없어져 운행/공차 거리 내역이 위쪽 요약 줄 괄호 안에 들어간다
+        assertEquals(
+            "콜 2건  ·  총 ${DayReportCalc.kmText(report.totalKm)} " +
+                "(운행 ${DayReportCalc.kmNumber(report.paidKm)} · 공차 ${DayReportCalc.kmNumber(report.emptyKm)})  ·  " +
+                "시간당 " + String.format(java.util.Locale.KOREA, "%,d", report.hourlyNet) + "원",
+            report.statsLine()
+        )
         assertTrue("첫 콜은 공차 없음", report.rows[0].distanceLabel != null)
     }
 
@@ -392,6 +399,12 @@ class DayReportCalcTest {
         assertEquals(paid, second.paidKm, 0.001)
         assertEquals(paid, report.paidKm, 0.001)
         assertEquals("운행만 있고 공차 칸은 빠진다", "운행 " + DayReportCalc.kmText(paid), report.distanceLine())
+        // 요약 줄 괄호에도 공차 없이 운행 거리만 들어간다
+        assertTrue(
+            report.statsLine(),
+            report.statsLine().contains("(운행 ${DayReportCalc.kmNumber(paid)})  ·  시간당")
+        )
+        assertTrue(report.statsLine(), !report.statsLine().contains("공차"))
     }
 
     @Test

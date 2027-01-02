@@ -332,8 +332,12 @@ android {
         //  · ReportPlaceResolver.roadHintQueries/roadHintCandidates: `경기 광주시 탄벌길`·`용인시 처인구 양지로63번길` 질의 + 역변환 확인
         //  · roadTownPoint: 지오코딩 실패 시 도로 뿌리(`탄벌`·`양지`)와 같은 동·읍·면(내장 towns.tsv)으로 폴백
         //  · 시·군 단서가 붙은 도로명은 주소에서 도로 이름이 확인(CONFIRMED)될 때만 채택 · GEOCODE_CACHE_VERSION 7 → 8
-        versionCode = 99
-        versionName = "1.1.58"
+        // 대리장부 v1.1.59 — 하루 운행 리포트 이미지 하단 중복 `합계` 줄 제거 (2027-01-02)
+        //  · ReportRenderer.table: 구분선·`합계`·콜 수·총매출(호박색)·+팁 줄을 없애고 마지막 콜 행 아래 꼬리말 여백만 남김
+        //  · heightFor: 합계 줄 몫(104px)을 빼 카드가 그만큼 짧아짐 · tableContentBottom() 추가
+        //  · DayReportCalc.statsLine: 하단에서 사라진 운행/공차 거리 내역을 `총 105.8km (운행 94.1 · 공차 11.6)` 괄호로 합침
+        versionCode = 100
+        versionName = "1.1.59"
 
         // AdMob 앱 ID — 기본(debug)은 Google 공식 테스트 ID, release 는 buildTypes 에서 실제 ID 로 바꾼다.
         manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"

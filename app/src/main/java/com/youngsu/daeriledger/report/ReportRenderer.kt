@@ -53,7 +53,6 @@ object ReportRenderer {
     private const val MAP_BACKDROP = 0xFF121A23.toInt()
     private const val MAP_GRID = 0xFF1D2937.toInt()
     private const val MAP_EDGE = 0xFF243040.toInt()
-    private const val DIVIDER = 0xFF1E2836.toInt()
 
     // ---- 레이아웃 (1080 기준 px)
     private const val PAD = 40f
@@ -65,6 +64,15 @@ object ReportRenderer {
     private const val MAP_HEIGHT = 820f
     private const val ROW_HEIGHT = 104f
     private const val MAP_RADIUS = 26f
+
+    /** 지도 아래 표 머리글(`출발 → 도착` · `금액`)이 시작하는 높이 (1080 기준 px) */
+    private const val TABLE_TOP = 372f + MAP_HEIGHT + 34f
+
+    /** 표 머리글 아래에서 첫 콜 행이 시작하는 오프셋 — 머리글 글자 밑선(top+20)과 첫 행 사이 (v1.1.59) */
+    private const val TABLE_HEADER = 52f
+
+    /** 한 콜 행 안에서 글자가 끝나는 자리 — 행 시작 → 팁 줄 밑변 (40 + 42). 남은 22px 이 행 사이 여백 (v1.1.59) */
+    private const val ROW_CONTENT_BOTTOM = 82f
 
     /** 꼬리말 두 줄(앱·지도 안내 + 내려받기 링크)이 들어갈 아래 여백 (v1.1.9) */
     private const val FOOTER_HEIGHT = 132f
@@ -94,8 +102,20 @@ object ReportRenderer {
     fun heightFor(report: DayReportCalc.Report, widthPx: Int): Int {
         val s = widthPx.toFloat() / BASE_WIDTH
         val rows = if (report.isEmpty) 1 else report.rows.size
-        val body = 372f + MAP_HEIGHT + 34f + 56f + rows * ROW_HEIGHT + 104f + FOOTER_HEIGHT
+        // v1.1.59 — 표 아래 중복 `합계` 줄을 없앴다. 마지막 콜 행 아래 꼬리말 여백만 남긴다
+        val body = TABLE_TOP + TABLE_HEADER + rows * ROW_HEIGHT + FOOTER_HEIGHT
         return (body * s).roundToInt().coerceAtLeast((400 * s).roundToInt())
+    }
+
+    /**
+     * 마지막 콜 행의 **내용 밑변** y (1080 기준 × scale) — 팁 줄까지 그려진 끝.
+     *
+     * v1.1.59 부터 그 아래 `합계` 줄이 없어 이 밑변과 꼬리말 사이는 여백뿐이다.
+     * 테스트가 이 간격과 '합계 금액(호박색)이 더 그려지지 않는지'를 확인한다.
+     */
+    internal fun tableContentBottom(report: DayReportCalc.Report, scale: Float): Float {
+        val rows = if (report.isEmpty) 1 else report.rows.size
+        return (TABLE_TOP + TABLE_HEADER + rows * ROW_HEIGHT - (ROW_HEIGHT - ROW_CONTENT_BOTTOM)) * scale
     }
 
     /** 리포트 그림 안에서 **지도 칸이 차지하는 영역**(그림 좌표) — 탭한 곳이 지도인지 판단할 때 쓴다 */
@@ -956,7 +976,7 @@ object ReportRenderer {
         canvas.drawText("금액", right, y, headPaint)
         headPaint.textAlign = Paint.Align.LEFT
 
-        var rowTop = top + 52f * s
+        var rowTop = top + TABLE_HEADER * s
 
         if (report.isEmpty) {
             val empty = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1050,53 +1070,15 @@ object ReportRenderer {
             rowTop += ROW_HEIGHT * s
         }
 
-        // 합계 줄
-        canvas.drawLine(pad, rowTop + 8f * s, right, rowTop + 8f * s, Paint().apply {
-            color = DIVIDER
-            strokeWidth = 1.5f * s
-        })
-        val totalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = TEXT_MAIN
-            textSize = 30f * s
-            typeface = bold
-        }
-        val totalBase = rowTop + 58f * s
-        canvas.drawText("합계", pad, totalBase, totalPaint)
-        // 합계 옆 — 콜 수 · 거리(운행/공차) · 지출
-        val totalParts = StringBuilder()
-        totalParts.append("콜 ${report.calls}건")
-        report.distanceLine()?.let { totalParts.append(" · ").append(it) }
-        if (report.expenses > 0) totalParts.append(" · 지출 ${won(report.expenses)}")
-        canvas.drawText(
-            totalParts.toString(),
-            pad + 76f * s, totalBase, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = TEXT_SUB
-                textSize = 22f * s
-                typeface = normal
-                fontFeatureSettings = "tnum"
-            }
-        )
-        // 금액 칸 = 총매출 합계 (행 금액과 같은 기준) — 팁은 아래 줄에 따로
-        canvas.drawText(
-            String.format(Locale.KOREA, "%,d", report.gross),
-            right, totalBase, Paint(amountPaint).apply { color = 0xFFFFC24B.toInt() }
-        )
-        if (report.tips > 0) {
-            canvas.drawText(
-                "+팁 " + String.format(Locale.KOREA, "%,d", report.tips),
-                right, totalBase + 32f * s, Paint(metaPaint).apply {
-                    textAlign = Paint.Align.RIGHT
-                    color = PROFIT
-                }
-            )
-        }
-
-        return rowTop + 96f * s
+        // v1.1.59 — 하단 `합계` 줄 제거 (사용자 2027-01-02: `"위에매출있는데 궂이 아래있을필요없을거같아"`).
+        //  맨 위 큰 숫자(총수입) · 실수익 줄 · 요약 줄에 합계가 이미 있고, 행마다 금액·팁이 있으니
+        //  마지막 콜 아래에서 같은 금액(총매출·+팁)을 되풀이하지 않는다. 운행/공차 거리 내역은
+        //  위쪽 요약 줄(statsLine)의 괄호로 옮겼고, 지출은 실수익 줄(incomeLine)에 그대로 남는다.
+        //  마지막 콜 행과 꼬리말 사이는 여백(약 72px)만 둔다.
+        return rowTop
     }
 
     // ------------------------------------------------------------ 작은 도구들
-
-    private fun won(value: Int): String = String.format(Locale.KOREA, "%,d원", value)
 
     /**
      * 한 줄이 카드 폭을 넘치면 글자 크기를 줄여 그린다 — 요약 줄이 길어져도 잘리지 않게 (v1.1.1).

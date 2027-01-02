@@ -216,6 +216,36 @@ class ReportRendererTest {
         val longH = ReportRenderer.heightFor(long, ReportRenderer.BASE_WIDTH).toFloat()
         assertEquals(linkY + (longH - h), ReportRenderer.footerBaselines(long, 1f).second, 0.01f)
     }
+
+    // ---------------------------------------------- 하단 합계 줄 제거 (v1.1.59)
+
+    @Test
+    fun `마지막 콜 행 아래에는 합계 줄 없이 꼬리말 여백만 남는다`() {
+        val report = sampleReport()
+        val bottom = ReportRenderer.tableContentBottom(report, 1f)
+        val (creditY, _) = ReportRenderer.footerBaselines(report, 1f)
+        // 꼬리말 안내 줄은 글자 크기 20 — 밑선에서 20px 위가 글자 꼭대기
+        val gap = (creditY - 20f) - bottom
+        assertTrue("마지막 콜 행과 꼬리말 사이가 너무 좁다 ($gap)", gap >= 48f)
+        assertTrue("마지막 콜 행과 꼬리말 사이가 너무 넓다 — 합계 줄 자리가 남았다 ($gap)", gap <= 100f)
+        // 카드 높이는 마지막 콜 행 + 꼬리말 높이 뿐 — 예전 합계 줄(104px) 만큼 짧아졌다
+        val h = ReportRenderer.heightFor(report, ReportRenderer.BASE_WIDTH).toFloat()
+        assertTrue("카드 아래에 빈 자리가 남았다 (${h - bottom})", h - bottom < 170f)
+        assertTrue("꼬리말 링크 줄이 카드 밖으로 나갔다", ReportRenderer.footerBaselines(report, 1f).second <= h - 8f)
+    }
+
+    @Test
+    fun `운행·공차 거리를 합친 요약 줄이 한 줄에 다 들어간다`() {
+        val report = sampleReport()
+        val line = report.statsLine()
+        assertTrue("요약 줄에 운행/공차 내역이 없다: $line", line.contains("(운행 ") && line.contains(" · 공차 "))
+        val paint = android.graphics.Paint().apply {
+            textSize = 27f
+            typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+        }
+        val width = paint.measureText(line)
+        assertTrue("요약 줄이 카드 폭(${ReportRenderer.BASE_WIDTH - 80f})을 넘어 줄여진다: $width — $line", width <= ReportRenderer.BASE_WIDTH - 80f)
+    }
 }
 
 /**
@@ -322,6 +352,29 @@ class ReportRendererPixelTest {
             }
         }
         return n
+    }
+
+    @Test
+    fun `카드 맨 아래에는 합계 금액이 더 그려지지 않는다`() {
+        val report = report()
+        val bitmap = ReportRenderer.render(report, ReportRenderer.BASE_WIDTH, NoTiles)
+        val bottom = ReportRenderer.tableContentBottom(report, 1f).toInt()
+        var amber = 0
+        for (y in (bottom + 2).coerceAtLeast(0) until bitmap.height) {
+            for (x in 0 until bitmap.width) {
+                val c = bitmap.getPixel(x, y)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                // 예전 합계 금액은 호박색 0xFFFFC24B 였다 — 표 아래에는 이 색이 남으면 안 된다
+                if (r >= 230 && g in 170..210 && b in 40..110) amber++
+            }
+        }
+        assertEquals("마지막 콜 행 아래에 합계 금액(호박색)이 남았다 ($amber)", 0, amber)
+        // 꼬리말 안내·링크 줄은 그대로 그려진다
+        val (creditY, linkY) = ReportRenderer.footerBaselines(report, 1f)
+        assertTrue("꼬리말 안내 줄이 안 보인다", brightPixels(bitmap, creditY.toInt() - 20, creditY.toInt()) > 60)
+        assertTrue("꼬리말 링크 줄이 안 보인다", brightPixels(bitmap, linkY.toInt() - 20, linkY.toInt()) > 100)
     }
 
     @Test
