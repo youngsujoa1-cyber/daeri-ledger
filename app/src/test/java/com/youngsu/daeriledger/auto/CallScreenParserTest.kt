@@ -5414,4 +5414,123 @@ class CallScreenParserTest {
         assertEquals("운중동정선한우", calls[1].fromPlace)
         assertTrue(calls.all { it.status == CallStatus.DROPPED && it.amount == 20_000 })
     }
+
+    // ============================================================ v1.1.62 — 콜마너 56154(배차 상세) · 56155(운행 목록)
+    // 실기기 제보 2027-01-02 19:57 (콜마너1): 같은 `60,000원` 콜이
+    //  · 배차 상세(`56154`): 출발지 `경기 시흥시 정왕동 정왕어린이도서관` + 둘째 줄 `카/시흥정왕동어린이도서관`,
+    //    도착지 `경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}` + 둘째 줄 `광주삼리평촌길12-81`
+    //  · 운행 목록(`56155`): 출발지 `카/시흥정왕동어린이도서관`, 도착지 `광주삼리평촌길12-81` · 요금 `60K` · `운행 상태 운행시작 >`
+    // 로 읽혔다. 상세와 목록이 서로 다른 글자로 읽혀 잡은 콜이 두 줄(자동 등록 시 120,000원)이 됐고,
+    // 목록 도착지의 짧은 지역명은 `광주삼리평촌길`(도로명)로 떨어졌다.
+
+    /** 실기기 캡처 `56154` 콜마너 배차 상세 — 줄마다 따로 온 모양 */
+    private fun colmaner56154Detail() = listOf(
+        "정왕동 청솔 | 잔액 25,510원",
+        "고객전화", "상황실", "지사명", "K드라이브(K드라이브)", "고객명", "***",
+        "출발지", "경기 시흥시 정왕동 정왕어린이도서관", "카/시흥정왕동어린이도서관",
+        "도착지", "경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}", "광주삼리평촌길12-81",
+        "출도", "경로거리 : 62.1km", "(예상소요시간 : 58분)",
+        "적요", "{후불60K]완료20분후입금}전화먼저/5업/",
+        "요금", "60,000원 (예상 수익금:47,436원)",
+        "현금", "0원",
+        "입금합계", "합계 : 60,000원", "예상 후불요금 : 60,000원",
+        "차감합계", "합계 : 13,644원", "예상 운행수수료 : 12,000원", "예상 고용보험료 : 261원", "예상 산재보험료 : 303원",
+        "상황실 연락처", "15778738",
+        "고객위치", "출도경로", "길안내", "배차 취소", "운행 시작"
+    )
+
+    /** 실기기 캡처 `56154` — 각 칸의 두 줄이 줄바꿈 포함 한 노드로 합쳐 온 모양 */
+    private fun colmaner56154DetailMerged() = listOf(
+        "정왕동 청솔 | 잔액 25,510원",
+        "고객전화", "상황실", "지사명", "K드라이브(K드라이브)", "고객명", "***",
+        "출발지", "경기 시흥시 정왕동 정왕어린이도서관\n카/시흥정왕동어린이도서관",
+        "도착지", "경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}\n광주삼리평촌길12-81",
+        "출도", "경로거리 : 62.1km\n(예상소요시간 : 58분)",
+        "적요", "{후불60K]완료20분후입금}전화먼저/5업/",
+        "요금", "60,000원 (예상 수익금:47,436원)",
+        "현금", "0원",
+        "입금합계", "합계 : 60,000원\n예상 후불요금 : 60,000원",
+        "차감합계", "합계 : 13,644원\n예상 운행수수료 : 12,000원\n예상 고용보험료 : 261원\n예상 산재보험료 : 303원",
+        "상황실 연락처", "15778738",
+        "고객위치", "출도경로", "길안내", "배차 취소", "운행 시작"
+    )
+
+    /** 실기기 캡처 `56155` 콜마너 운행 목록 — 같은 콜의 둘째 줄 별칭만 보여 주는 화면 */
+    private fun colmaner56155List() = listOf(
+        "정왕동 청솔 | 잔액 25,510원",
+        "전체", "~", "조회",
+        "2027-01-02 19:57:26",
+        "출발지", "카/시흥정왕동어린이도서관",
+        "도착지", "광주삼리평촌길12-81",
+        "요금", "60K",
+        "운행 상태", "운행시작 >",
+        "더 보기",
+        "운행 시작을 눌러야 보험이 적용됩니다",
+        "건수", "0", "운행요금", "0", "수수료", "0", "함께가기 등록"
+    )
+
+    private fun assertColmaner56154(calls: List<ParsedCall>, label: String) {
+        val dump = calls.joinToString { "${it.fromPlace} → ${it.toPlace} ${it.amount}원 ${it.payment}/${it.status}" }
+        assertEquals("$label 콜 한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("$label 출발지", "경기 시흥시 정왕동 정왕어린이도서관", call.fromPlace)
+        assertEquals("$label 도착지", "경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}", call.toPlace)
+        assertEquals("$label 요금", 60_000, call.amount)
+        assertEquals("$label 결제는 후불이어야 해요: $dump", PaymentType.CARD, call.payment)
+        assertTrue("$label 결제 표시", call.paymentKnown)
+        assertEquals("$label 상태", CallStatus.ASSIGNED, call.status)
+        assertEquals("$label 출발지 짧은 이름", "정왕동", PlaceNormalizer.shortArea(call.fromPlace))
+        assertEquals("$label 도착지 짧은 이름", "곤지암읍", PlaceNormalizer.shortArea(call.toPlace))
+    }
+
+    @Test
+    fun `v1_1_62 - 콜마너 56154 배차 상세는 60,000원 후불 ASSIGNED 로 읽는다`() {
+        assertColmaner56154(CallScreenParser.parseAll(colmaner56154Detail()), "56154 줄마다 따로")
+    }
+
+    @Test
+    fun `v1_1_62 - 콜마너 56154 줄바꿈 한 노드로 합쳐 온 상세도 1건 60,000원 후불 ASSIGNED 다`() {
+        // 정식 주소+별칭 두 줄이 한 노드로 오면 40자가 넘어 도착지를 잃고 0건이 됐다 — 줄바꿈을 갈라 읽는다
+        assertColmaner56154(CallScreenParser.parseAll(colmaner56154DetailMerged()), "56154 한 노드 합침")
+    }
+
+    @Test
+    fun `v1_1_62 - 콜마너 56155 운행 목록은 별칭 구간과 60,000원으로 읽고 도착지 짧은 이름은 삼리다`() {
+        val calls = CallScreenParser.parseAll(colmaner56155List())
+        val dump = calls.joinToString { "${it.fromPlace} → ${it.toPlace} ${it.amount}원 ${it.payment}/${it.status}" }
+        assertEquals("56155 콜 한 건이어야 해요: $dump", 1, calls.size)
+        val call = calls.first()
+        assertEquals("56155 출발지", "시흥정왕동어린이도서관", call.fromPlace)
+        assertEquals("56155 도착지", "광주삼리평촌길12-81", call.toPlace)
+        assertEquals(60_000, call.amount)
+        assertEquals(PaymentType.CARD, call.payment)
+        assertEquals(CallStatus.ASSIGNED, call.status)
+        // `광주삼리평촌길12-81` 은 `광주` + `삼리` + `평촌길` + 번지 — 도로명(`광주삼리평촌길`)이 아니라 `삼리` 다
+        assertEquals("삼리", PlaceNormalizer.shortArea(call.toPlace))
+    }
+
+    @Test
+    fun `v1_1_62 - 콜마너 56154 라벨만 있는 로딩 화면은 0건이다`() {
+        // 라벨만 먼저 그려지는 순간 `입금합계 → 차감합계 0원 ASSIGNED` 가짜 콜이 생겼다
+        val loading = listOf(
+            "정왕동 청솔 | 잔액 25,510원",
+            "고객전화", "상황실", "지사명", "K드라이브(K드라이브)", "고객명", "***",
+            "출발지", "도착지", "출도", "적요", "요금", "현금", "0원",
+            "입금합계", "차감합계", "상황실 연락처", "15778738",
+            "고객위치", "출도경로", "길안내", "배차 취소", "운행 시작"
+        )
+        val dump = CallScreenParser.parseAll(loading).joinToString { it.routeLabel }
+        assertTrue("56154 로딩 라벨 화면이 콜로 읽혔어요: $dump", CallScreenParser.parseAll(loading).isEmpty())
+        assertNull("56154 로딩 라벨 화면이 콜이 됐어요", CallScreenParser.parse(loading))
+        // 합계·예상 요금·보험료 줄까지 0원으로 먼저 그려진 순간도 장소가 아니다
+        val loadingWithTotals = loading + listOf(
+            "합계 : 0원", "예상 후불요금 : 0원", "예상 운행수수료 : 0원",
+            "예상 고용보험료 : 0원", "예상 산재보험료 : 0원"
+        )
+        val dump2 = CallScreenParser.parseAll(loadingWithTotals).joinToString { it.routeLabel }
+        assertTrue("56154 합계 라벨 화면이 콜로 읽혔어요: $dump2", CallScreenParser.parseAll(loadingWithTotals).isEmpty())
+        // 정산 칸 이름표는 장소로 쓰지 않는다
+        assertTrue(CallScreenParser.parseAll(listOf("입금합계", "차감합계", "0원", "운행 시작")).isEmpty())
+        assertTrue(CallScreenParser.parseAll(listOf("상황실 연락처", "15778738", "운행 시작", "0원")).isEmpty())
+    }
 }

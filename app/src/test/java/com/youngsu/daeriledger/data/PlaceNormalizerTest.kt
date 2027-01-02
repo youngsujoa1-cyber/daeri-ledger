@@ -631,4 +631,21 @@ class PlaceNormalizerTest {
         // 같은 곳인지 견줄 때도 파이프가 남지 않아 같은 동으로 묶인다
         assertTrue(PlaceNormalizer.samePlace("광주고산동.오포자이디오브4블록405동|", "고산동"))
     }
+
+    // ============================================================ v1.1.62 — 도로명 앞에 붙어 읽힌 리 이름
+    // 실기기 제보 2027-01-02 (`56155` 콜마너 운행 목록): 도착지 `광주삼리평촌길12-81` 이
+    //  `광주삼리평촌길`(도로명)로 떨어졌다. 배차 상세 주소는 `경기 광주시 곤지암읍삼리 평촌길 12-81` —
+    //  `광주` + `삼리` + `평촌길` + 번지 이므로 짧은 이름은 `삼리` 다.
+
+    @Test
+    fun `v1_1_62 - 도로명 앞에 붙어 읽힌 리 이름은 도로명 대신 리로 줄인다`() {
+        assertEquals("삼리", PlaceNormalizer.shortArea("광주삼리평촌길12-81"))
+        assertEquals("삼리", PlaceNormalizer.shortArea("광주삼리평촌길 12-81"))
+        assertEquals("오천리", PlaceNormalizer.shortArea("광주오천리평촌길100"))
+        // 리 이름이 없는 도로명은 종전처럼 도로명을 그대로 둔다
+        assertEquals("수원평동로", PlaceNormalizer.shortArea("수원평동로100"))
+        assertEquals("수원영통로", PlaceNormalizer.shortArea("수원영통로123"))
+        // 리 표기가 붙은 행정 머리 주소는 종전처럼 읍·면으로 줄인다
+        assertEquals("곤지암읍", PlaceNormalizer.shortArea("경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}"))
+    }
 }

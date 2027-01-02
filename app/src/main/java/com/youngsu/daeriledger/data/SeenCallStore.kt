@@ -171,6 +171,28 @@ class SeenCallStore(context: Context) {
         const val SUSPECT_ROUTE_WINDOW_MS = 5 * 60_000L
 
         /**
+         * **정식 주소와 짧은 별칭이 화면마다 다르게 읽혔을 때** 한 줄로 묶는 시간 창 (5분, v1.1.62).
+         *
+         * 실기기 제보(2027-01-02 19:57, 캡처 `56154`·`56155`, 콜마너1 — 같은 `60,000원` 콜):
+         *  · 배차 상세(`56154`) `출발지` = `경기 시흥시 정왕동 정왕어린이도서관` + 둘째 줄 `카/시흥정왕동어린이도서관`
+         *    `도착지` = `경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}` + 둘째 줄 `광주삼리평촌길12-81`
+         *  · 운행 목록(`56155`) `출발지` = `카/시흥정왕동어린이도서관` → `시흥정왕동어린이도서관`, `도착지` = `광주삼리평촌길12-81`
+         * 상세 화면은 같은 칸에 **정식 주소와 짧은 별칭을 두 줄로** 그리는데, 파서는 첫 줄(정식 주소)만 장소로 쓴다.
+         * 목록은 둘째 줄(별칭)만 보여 주므로 두 화면의 구간 글자가 서로 닮지 않아, 5초 뒤 같은 콜이
+         * `잡은 콜` 두 줄 · 자동 등록 ON 이면 **`120,000원` 이중 계상**됐다.
+         *
+         * 그래서 같은 프로그램·같은 금액·**잡은 콜**이고 [ALIAS_ROUTE_WINDOW_MS](5분) 안일 때, 출발지와 도착지
+         * **둘 다**가 같은 곳이거나 한쪽의 장소 글자가 다른 쪽 `rawSnippet`(공백·`카/` 제거) 안에 그대로 들어 있으면
+         * 같은 콜로 본다 — 상세 화면의 `rawSnippet` 에는 둘째 줄 별칭이 함께 들어 있다.
+         * 상세(`56154`)의 `rawSnippet` 은 길어서 별칭이 들어 있지만, 목록(`56155`)의 `rawSnippet` 에는 정식 주소가 없다 —
+         * 그래서 한쪽 방향만 보지 않고 **양쪽 `rawSnippet` 을 모두** 본다.
+         */
+        const val ALIAS_ROUTE_WINDOW_MS = 5 * 60_000L
+
+        /** 별칭으로 견줄 글자의 최소 길이 — `삼동`·`정자동` 같은 3자 이하 짧은 지명이 우연히 들어맞지 않게 */
+        private const val ALIAS_MIN_CHARS = 4
+
+        /**
          * **사무실에서 정산 금액·메모를 고친 콜이 다시 읽혔을 때** 한 줄로 묶는 시간 창 (24시간, v1.1.7).
          *
          * 실기기 제보(2026-12-13 19:26 `52736`, 로지): 16:46 에 잡은 `여주삼군 → 잠실` 콜을 사무실이
@@ -431,7 +453,7 @@ class SeenCallStore(context: Context) {
         newStatus: CallStatus = CallStatus.UNKNOWN,
         /** 새로 읽힌 콜의 경유지 — 표에 경유지 칸이 있을 때만 채워진다 (v1.0.68) */
         viaPlace: String = "",
-        /** 새로 읽힌 콜의 화면 글자 — 경유콜 표식(`경)`)을 알아보는 단서 (v1.0.68) */
+        /** 새로 읽힌 콜의 화면 글자 — 경유콜 표식(`경)`)·별칭 확인에 쓰는 단서 (v1.0.68 · v1.1.62) */
         newRaw: String = "",
         /**
          * 새로 읽힌 콜의 원문(300자로 잘리기 전)에 `경)` 배지가 있었는지 (v1.0.70).
@@ -466,6 +488,15 @@ class SeenCallStore(context: Context) {
         //   같은 구간의 잡은 콜을 돌려준다 ([CallIntake] 가 기존 요금을 그대로 지킨다).
         if (newStatus.isDriven && amount <= 0) {
             findZeroFareDrivenTwin(programId, fromPlace, toPlace, now)?.let { return it }
+        }
+        // 0-000-1. **정식 주소 ↔ 짧은 별칭** (v1.1.62 — 콜마너 배차 상세 `56154` ↔ 운행 목록 `56155`)
+        //   상세는 `경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}` + 둘째 줄 `광주삼리평촌길12-81`,
+        //   목록은 이 둘째 줄만 보여 줘 같은 `60,000원` 콜이 두 줄 · 두 운행으로 들어갔다.
+        //   같은 프로그램·같은 금액·5분 안 · 양쪽 구간이 별칭으로 맞으면 한 줄로 합치고
+        //   **더 긴 정식 주소 쪽을 남긴다**. 같은 화면에서 함께 읽힌 다른 카드(capturedAt == now)는 묶지 않는다.
+        if (newStatus.isDriven) {
+            findAliasRouteTwin(programId, fromPlace, viaPlace, toPlace, amount, now, newRaw, newExternalKey)
+                ?.let { return it }
         }
         // 0. **경유지 유무·순서만 다르게 읽힌 같은 콜** (v1.1.38 — 티맵 `경유지1:` 화면)
         //   `구갈동 → 신갈동` ↔ `구갈동 → 구갈동 → 신갈동` ↔ `구갈동 → 신갈동 → 구갈동`
@@ -683,6 +714,111 @@ class SeenCallStore(context: Context) {
     }
 
     /**
+     * **정식 주소와 짧은 별칭이 화면마다 다르게 읽힌 같은 콜** — [ALIAS_ROUTE_WINDOW_MS] 안 (v1.1.62).
+     *
+     * 실기기 제보(2027-01-02 19:57, 캡처 `56154`·`56155`, 콜마너1): 5초 전 배차 상세로 읽은 `60,000원` 콜을
+     * 운행 목록에서 다시 읽었는데, 목록은 상세의 **둘째 줄 별칭**만 보여 준다.
+     * - 상세 `출발지`: `경기 시흥시 정왕동 정왕어린이도서관` + `카/시흥정왕동어린이도서관`
+     * - 상세 `도착지`: `경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}` + `광주삼리평촌길12-81`
+     * - 목록 `출발지`: `카/시흥정왕동어린이도서관` · `도착지`: `광주삼리평촌길12-81`
+     *
+     * 상세의 `rawSnippet` 에는 둘째 줄 별칭이 함께 남아 있으므로,
+     * - 출발지·도착지 **둘 다**가 [aliasPlaceMatch] 로 맞고
+     * - 같은 프로그램 · 같은 금액(0보다 큼) · **잡은 콜** · 5분 안이며
+     * - 동네를 둘 다 읽었는데 서로 다른 동이면 다른 콜로 보고
+     *   (같은 화면에서 함께 읽힌 다른 카드도 묶지 않는다 — `capturedAt == now`)
+     * 여러 줄 중 가장 최근 1건을 돌려준다.
+     *
+     * 돌려주는 줄은 **더 긴 쪽(정식 주소)의 구간**으로 바꾼 사본이다 — 목록(짧음) → 상세(김) 순서면
+     * 상세 주소가 남고, 상세 → 목록 순서면 이미 긴 주소를 그대로 지킨다.
+     */
+    private fun findAliasRouteTwin(
+        programId: String,
+        fromPlace: String,
+        viaPlace: String,
+        toPlace: String,
+        amount: Int,
+        now: Long,
+        newRaw: String,
+        newExternalKey: String
+    ): SeenCall? {
+        if (amount <= 0) return null
+        if (fromPlace.isBlank() || toPlace.isBlank()) return null
+        db.query(
+            LedgerDb.T_SEEN_CALLS, null,
+            "${LedgerDb.C_CAPTURED_AT} >= ? AND ${LedgerDb.C_PROGRAM_ID} = ? AND ${LedgerDb.C_AMOUNT} = ?",
+            arrayOf((now - ALIAS_ROUTE_WINDOW_MS).toString(), programId, amount.toString()),
+            null, null, "${LedgerDb.C_CAPTURED_AT} DESC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                val call = c.toSeenCall()
+                if (call.capturedAt == now) continue
+                if (!call.status.isDriven) continue
+                if (call.fromPlace.isBlank() || call.toPlace.isBlank()) continue
+                if (CallExternalKey.conflicts(call.externalKey, newExternalKey)) continue
+                if (differentKnownTowns(call.fromPlace, fromPlace)) continue
+                if (differentKnownTowns(call.toPlace, toPlace)) continue
+                if (!aliasPlaceMatch(call.fromPlace, call.rawSnippet, fromPlace, newRaw)) continue
+                if (!aliasPlaceMatch(call.toPlace, call.rawSnippet, toPlace, newRaw)) continue
+                // 더 긴 쪽이 정식 주소다 (상세 `경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}` > 목록 `광주삼리평촌길12-81`)
+                val useFrom = fromPlace.length > call.fromPlace.length
+                val useTo = toPlace.length > call.toPlace.length
+                val useVia = call.viaPlace.isBlank() && viaPlace.isNotBlank()
+                if (!useFrom && !useTo && !useVia) return call
+                return call.copy(
+                    fromPlace = if (useFrom) fromPlace else call.fromPlace,
+                    viaPlace = if (useVia) viaPlace else call.viaPlace,
+                    toPlace = if (useTo) toPlace else call.toPlace
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * 한쪽 끝(출발지 또는 도착지)이 같은 곳인지 — 직접 같은 곳이거나, 한쪽 장소 글자가
+     * 다른 쪽 화면 글자 [raw] 안에 그대로 들어 있으면 같은 곳이다 (v1.1.62).
+     *
+     * 상세 화면의 `rawSnippet` 에는 둘째 줄 별칭(`광주삼리평촌길12-81`)이 함께 들어 있고,
+     * 목록 화면의 `rawSnippet` 에는 그 별칭만 있다 — 그래서 **양쪽 `rawSnippet` 을 모두** 본다.
+     * 짧은 지명(`삼동`·`정자동` 3자 이하)이 우연히 들어맞지 않도록 [ALIAS_MIN_CHARS] 자 이상만 본다.
+     */
+    private fun aliasPlaceMatch(
+        storedPlace: String,
+        storedRaw: String,
+        incomingPlace: String,
+        incomingRaw: String
+    ): Boolean {
+        if (sameRoutePlace(storedPlace, incomingPlace)) return true
+        val storedKey = compactAlias(storedPlace)
+        val incomingKey = compactAlias(incomingPlace)
+        val storedText = compactRawText(storedRaw)
+        val incomingText = compactRawText(incomingRaw)
+        if (incomingKey.length >= ALIAS_MIN_CHARS && storedText.contains(incomingKey)) return true
+        if (storedKey.length >= ALIAS_MIN_CHARS && incomingText.contains(storedKey)) return true
+        return false
+    }
+
+    /** 별칭 견주기용 장소 글자 — 공백·`카/` 를 떼고 붙여 쓴다 (v1.1.62) */
+    private fun compactAlias(place: String): String =
+        PlaceNormalizer.clean(place).replace("카/", " ").replace(Regex("""\s+"""), "")
+
+    /** 별칭 견주기용 화면 글자 — 공백·`카/` 를 뗀다 (v1.1.62) */
+    private fun compactRawText(raw: String): String =
+        raw.replace("카/", " ").replace(Regex("""\s+"""), "")
+
+    /**
+     * 동네 이름을 둘 다 읽을 수 있는데 서로 다른 동네인지 (v1.1.62) —
+     * 한쪽이라도 동네를 못 찾으면(별칭은 동 이름이 없을 수 있다) `false` — 동네 차이로 단정하지 않는다.
+     */
+    private fun differentKnownTowns(a: String, b: String): Boolean {
+        val left = PlaceNormalizer.dongOf(a)
+        val right = PlaceNormalizer.dongOf(b)
+        if (left.isEmpty() || right.isEmpty()) return false
+        return !PlaceNormalizer.sameDong(a, b)
+    }
+
+    /**
      * **앞서 저장된 줄의 지명이 콜 조건 낱말이었다** — 이번에 읽힌 제대로 된 구간으로 그 줄을 고친다 (v1.1.6).
      *
      * 실기기 제보(2026-12-13 16:45·16:46 `52727` 로지): 배차 상세의 조건 칩 `퀵보드…` · `법인후…` · `정장필…` 이
@@ -821,7 +957,12 @@ class SeenCallStore(context: Context) {
      */
     private val LABEL_PLACE_WORDS = setOf(
         "지사명", "지사", "지점명", "업체명", "상호명", "기사명", "고객명",
-        "소속명", "담당자명", "차량번호", "운행상태", "배차상태"
+        "소속명", "담당자명", "차량번호", "운행상태", "배차상태",
+        // v1.1.62 — 콜마너 배차 상세의 정산 칸 이름표 (`56154`) — [CallScreenParser] 와 같은 목록
+        "입금합계", "차감합계", "합계", "상황실 연락처", "상황실연락처",
+        "예상 후불요금", "예상후불요금", "예상 운행수수료", "예상운행수수료",
+        "예상 고용보험료", "예상고용보험료", "예상 산재보험료", "예상산재보험료",
+        "경로거리", "예상소요시간", "고객위치", "출도경로", "길안내", "출도", "적요"
     )
 
     /** 출발지 칸이 이름표뿐인지 — `지사명` · `지사명)세종지사` · `기사명` (v1.0.58) */

@@ -3861,4 +3861,156 @@ class CallIntakeTest {
         assertEquals(24_000, repo.rideById(rideId)!!.gross)
         assertEquals("보정동", repo.rideById(rideId)!!.toPlace)
     }
+
+    // ============================================================ v1.1.62 — 콜마너 56154(배차 상세) ↔ 56155(운행 목록)
+    // 실기기 제보 2027-01-02 19:57 (콜마너1): 같은 `60,000원` 콜이 배차 상세에서는 정식 주소
+    //  (`경기 시흥시 정왕동 정왕어린이도서관` → `경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}`),
+    // 운행 목록(`56155`)에서는 둘째 줄 별칭(`카/시흥정왕동어린이도서관` → `광주삼리평촌길12-81`)만 보여,
+    // 5초 사이에 잡은 콜 두 줄 · 자동 등록 ON 이면 운행 두 건(`120,000원`)이 됐다.
+
+    private val colmaner56154Pkg = "com.callmanerdriver2sharp1"
+
+    /** 실기기 캡처 `56154` 콜마너1 배차 상세 */
+    private fun colmaner56154Detail() = listOf(
+        "정왕동 청솔 | 잔액 25,510원",
+        "고객전화", "상황실", "지사명", "K드라이브(K드라이브)", "고객명", "***",
+        "출발지", "경기 시흥시 정왕동 정왕어린이도서관", "카/시흥정왕동어린이도서관",
+        "도착지", "경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}", "광주삼리평촌길12-81",
+        "출도", "경로거리 : 62.1km", "(예상소요시간 : 58분)",
+        "적요", "{후불60K]완료20분후입금}전화먼저/5업/",
+        "요금", "60,000원 (예상 수익금:47,436원)",
+        "현금", "0원",
+        "입금합계", "합계 : 60,000원", "예상 후불요금 : 60,000원",
+        "차감합계", "합계 : 13,644원", "예상 운행수수료 : 12,000원", "예상 고용보험료 : 261원", "예상 산재보험료 : 303원",
+        "상황실 연락처", "15778738",
+        "고객위치", "출도경로", "길안내", "배차 취소", "운행 시작"
+    )
+
+    /** 실기기 캡처 `56155` 콜마너1 운행 목록 — 같은 콜의 둘째 줄 별칭만 보인다 */
+    private fun colmaner56155List() = listOf(
+        "정왕동 청솔 | 잔액 25,510원",
+        "전체", "~", "조회",
+        "2027-01-02 19:57:26",
+        "출발지", "카/시흥정왕동어린이도서관",
+        "도착지", "광주삼리평촌길12-81",
+        "요금", "60K",
+        "운행 상태", "운행시작 >",
+        "더 보기",
+        "운행 시작을 눌러야 보험이 적용됩니다",
+        "건수", "0", "운행요금", "0", "수수료", "0", "함께가기 등록"
+    )
+
+    @Test
+    fun `v1_1_62 - 콜마너 56154 상세 뒤 56155 목록이 와도 잡은 콜 한 줄이고 상세 주소를 지킨다`() {
+        settings.autoEntryEnabled = false
+        val base = 1_000_000_000L
+        val first = intake.handleScreen(colmaner56154Pkg, colmaner56154Detail(), now = base, appLabel = "콜마너")!!
+        assertTrue("상세를 새 줄로 저장해야 해요", first.storedNew)
+        val second = intake.handleScreen(colmaner56154Pkg, colmaner56155List(), now = base + 5_000L, appLabel = "콜마너")!!
+        assertFalse("같은 콜인데 목록이 새 줄로 또 들어왔어요", second.storedNew)
+        assertEquals("같은 콜은 한 줄이어야 해요", 1, store.count())
+        assertEquals(first.call.id, second.call.id)
+        assertEquals("장부에는 들어가면 안 돼요", 0, repo.counts().first)
+        val saved = store.byId(first.call.id)!!
+        // 목록(짧은 별칭)이 와도 이미 읽은 정식 주소를 지운다
+        assertEquals("경기 시흥시 정왕동 정왕어린이도서관", saved.fromPlace)
+        assertEquals("경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}", saved.toPlace)
+        assertEquals(60_000, saved.amount)
+        assertEquals(PaymentType.CARD, saved.payment)
+        assertEquals(CallStatus.ASSIGNED, saved.status)
+    }
+
+    @Test
+    fun `v1_1_62 - 콜마너 56155 목록 뒤 56154 상세가 와도 한 줄이고 상세 주소로 보강한다`() {
+        settings.autoEntryEnabled = false
+        val base = 1_000_000_000L
+        // 목록이 먼저 들어오면 도착지 짧은 이름이 `삼리` 로 — 도로명(`광주삼리평촌길`)이 아니다
+        val first = intake.handleScreen(colmaner56154Pkg, colmaner56155List(), now = base, appLabel = "콜마너")!!
+        assertTrue(first.storedNew)
+        assertEquals("삼리", PlaceNormalizer.shortArea(first.call.toPlace))
+
+        val second = intake.handleScreen(colmaner56154Pkg, colmaner56154Detail(), now = base + 5_000L, appLabel = "콜마너")!!
+        assertFalse("같은 콜인데 상세가 새 줄로 또 들어왔어요", second.storedNew)
+        assertEquals("같은 콜은 한 줄이어야 해요", 1, store.count())
+        assertEquals(first.call.id, second.call.id)
+        assertEquals(0, repo.counts().first)
+        // 뒤에 온 상세의 긴 정식 주소가 남아야 한다
+        val saved = store.byId(first.call.id)!!
+        assertEquals("경기 시흥시 정왕동 정왕어린이도서관", saved.fromPlace)
+        assertEquals("경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}", saved.toPlace)
+        assertEquals("정왕동", PlaceNormalizer.shortArea(saved.fromPlace))
+        assertEquals("곤지암읍", PlaceNormalizer.shortArea(saved.toPlace))
+        assertEquals(60_000, saved.amount)
+        assertEquals(PaymentType.CARD, saved.payment)
+    }
+
+    @Test
+    fun `v1_1_62 - 콜마너 56154 상세로 자동 등록된 콜 뒤 56155 목록이 와도 운행은 한 건 60,000원이다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_000_000_000L
+        val first = intake.handleScreen(colmaner56154Pkg, colmaner56154Detail(), now = base, appLabel = "콜마너")!!
+        val ride = first.ride
+        assertNotNull("상세로 자동 등록돼야 해요", ride)
+        assertEquals(1, repo.counts().first)
+        val savedRide = repo.rideById(ride!!.id)!!
+        assertEquals(60_000, savedRide.gross)
+        assertEquals(PaymentType.CARD, savedRide.payment)
+        assertEquals("정왕동", savedRide.fromPlace)
+        assertEquals("곤지암읍", savedRide.toPlace)
+
+        val second = intake.handleScreen(colmaner56154Pkg, colmaner56155List(), now = base + 5_000L, appLabel = "콜마너")!!
+        assertFalse("같은 콜인데 목록이 새 줄로 또 들어왔어요", second.storedNew)
+        assertNull("같은 콜인데 운행이 또 만들어졌어요", second.ride)
+        assertEquals("잡은 콜은 한 줄이어야 해요", 1, store.count())
+        assertEquals("운행도 한 건이어야 해요", 1, repo.counts().first)
+        assertEquals("총매출이 120,000원으로 이중 계상됐어요", 60_000, repo.rideById(ride.id)!!.gross)
+        assertEquals("정왕동", repo.rideById(ride.id)!!.fromPlace)
+        assertEquals("곤지암읍", repo.rideById(ride.id)!!.toPlace)
+    }
+
+    @Test
+    fun `v1_1_62 - 콜마너 56155 목록으로 먼저 자동 등록돼도 56154 상세가 오면 운행은 한 건 60,000원이고 주소를 고친다`() {
+        settings.autoEntryEnabled = true
+        val base = 1_000_000_000L
+        val first = intake.handleScreen(colmaner56154Pkg, colmaner56155List(), now = base, appLabel = "콜마너")!!
+        val ride = first.ride
+        assertNotNull("목록으로 먼저 자동 등록돼야 해요", ride)
+        assertEquals(1, repo.counts().first)
+        assertEquals(60_000, repo.rideById(ride!!.id)!!.gross)
+        assertEquals("정왕동", repo.rideById(ride.id)!!.fromPlace)
+        assertEquals("삼리", repo.rideById(ride.id)!!.toPlace)
+
+        val second = intake.handleScreen(colmaner56154Pkg, colmaner56154Detail(), now = base + 5_000L, appLabel = "콜마너")!!
+        assertFalse("같은 콜인데 상세가 새 줄로 또 들어왔어요", second.storedNew)
+        assertNull("같은 콜인데 운행이 또 만들어졌어요", second.ride)
+        assertEquals("잡은 콜은 한 줄이어야 해요", 1, store.count())
+        assertEquals("운행도 한 건이어야 해요", 1, repo.counts().first)
+        assertEquals("총매출이 120,000원으로 이중 계상됐어요", 60_000, repo.rideById(ride.id)!!.gross)
+        // 이미 들어간 운행 주소도 뒤에 온 상세의 정식 주소로 고쳐진다
+        assertEquals("정왕동", repo.rideById(ride.id)!!.fromPlace)
+        assertEquals("곤지암읍", repo.rideById(ride.id)!!.toPlace)
+        assertEquals("경기 시흥시 정왕동 정왕어린이도서관", store.byId(first.call.id)!!.fromPlace)
+        assertEquals("경기 광주시 곤지암읍삼리 평촌길 12-81{삼리 163-16}", store.byId(first.call.id)!!.toPlace)
+    }
+
+    @Test
+    fun `v1_1_62 - 같은 콜마너 같은 요금이라도 다른 동네의 다른 콜은 별칭 규칙으로 합치지 않는다`() {
+        settings.autoEntryEnabled = false
+        val base = 1_000_000_000L
+        val first = intake.handleScreen(colmaner56154Pkg, colmaner56154Detail(), now = base, appLabel = "콜마너")!!
+        assertTrue(first.storedNew)
+        // 도착지·출발지가 전혀 다른 동네이고 상세 화면 글자에도 없는 새 콜 — 같은 60,000원이어도 따로 남는다
+        val other = listOf(
+            "전체", "~", "조회", "2027-01-02 20:01:00",
+            "출발지", "카/수원영통동빌딩",
+            "도착지", "용인신봉동상가",
+            "요금", "60K",
+            "운행 상태", "운행시작 >",
+            "더 보기"
+        )
+        val second = intake.handleScreen(colmaner56154Pkg, other, now = base + 30_000L, appLabel = "콜마너")!!
+        assertTrue("다른 동네의 새 콜인데 합쳐졌어요", second.storedNew)
+        assertNotEquals(first.call.id, second.call.id)
+        assertEquals(2, store.count())
+    }
 }

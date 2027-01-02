@@ -216,6 +216,14 @@ data class ParsedCall(
  *   · 출발지 앞 `스틱)`·`오토)` 차량 조건 태그는 [PlaceNormalizer.stripBadgeTags] 가 떼고, 도착지 앞 `(성남시수정구)` 시·군·구 꼬리표는 [CM2_DISTRICT_TAG] 가 뗀다(`(제휴)` 는 둔다).
  *   · 콜리스트 콜은 언제나 `떴던 콜`([CallStatus.DROPPED])이고, 하단 `조회중`·`예약콜`·`잔액`·`자동`·`일반 설정`·필터 칩은 콜이 되지 않는다 (`56142` 두 창 빈 로딩 → 0건).
  *   · 목록 위에 뜨는 떠 있는 앱 단추 글자(`기사님`·`엔돌포유`·`CALL MANER`·`kakao T`·`SMART DL`·`대리 기사용`)는 장소로 쓰지 않는다.
+ *
+ * **v1.1.62 — 콜마너1 `56154`(배차 상세)의 줄바꿈 한 노드·라벨 로딩 화면 보완 (실기기 2027-01-02 19:57).**
+ * 배차 상세는 `출발지`·`도착지` 칸을 정식 주소 + 둘째 줄 별칭 두 줄로 그린다 — 줄마다 따로 오면 이미 잘 읽혔지만,
+ * 두 줄이 줄바꿈을 포함한 **한 노드**로 오면 [clean] 이 공백으로 합쳐 `도착지` 가 40자가 넘어
+ * [isPlaceLike] 길이 제한에 걸려 콜이 **0건**이 됐다. → [normalize] 가 줄바꿈이 있는 노드를 줄마다 갈라 읽는다.
+ * 또 화면이 덜 그려진 로딩 순간 `입금합계`·`차감합계` 이름표끼리 붙어 `입금합계 → 차감합계 0원 ASSIGNED` 가짜 콜이 됐다.
+ * → [LABEL_ONLY_WORDS] 에 `입금합계`·`차감합계`·`합계`·`상황실 연락처`·`예상 후불요금`·`예상 운행수수료`·`예상 고용보험료`·`예상 산재보험료`
+ *   같은 정산 이름표를 더해 장소로 쓰지 않는다. (상세↔목록 같은 콜 묶기와 짧은 지명은 [SeenCallStore]·[PlaceNormalizer] 몫이다)
  */
 object CallScreenParser {
 
@@ -3757,21 +3765,30 @@ object CallScreenParser {
     private fun normalize(texts: List<String>): List<String> {
         val out = ArrayList<String>(texts.size)
         for (raw in texts) {
-            val line = clean(raw)
-            if (line.isEmpty()) continue
-            // 위젯 클래스 이름만 적힌 줄(`TextView`·`android.widget.ImageView`)은 콜 화면 글자가 아니다 (v1.0.68)
-            if (CallPrograms.isViewClassName(line)) continue
-            // 거리·시각 같은 **표 칸 숫자**는 행마다 같은 값이 다시 나온다 — 지우면 행이 어긋난다 (v1.0.45)
-            val cellNumber = ROW_DISTANCE.matches(line) || BARE_DECIMAL.matches(line)
-            if (!cellNumber) {
-                if (out.isNotEmpty() && out.last() == line) continue
-                // 화면 위·아래에 같은 글자가 한 번씩 나오는 경우
-                //  · 탭·머리글(`오더`, `거리`, `요금`)은 한 번만 남긴다
-                //  · **장소 이름은 남긴다** — 목록 위에 뜬 팝업(`배차 확인`)이 목록과 같은 장소를 다시
-                //    그리는 화면(대구시민, v1.0.57)에서 팝업 본문을 지워 버리면 팝업을 읽지 못한다
-                if (line in out && !isPlaceLike(line)) continue
+            // v1.1.62 — **한 글자 노드 안에 줄바꿈으로 여러 줄이 합쳐 온 경우**는 줄마다 따로 읽는다.
+            //  실기기 캡처 `56154`(콜마너 배차 상세): `출발지` 칸이 `경기 시흥시 정왕동 정왕어린이도서관\n카/시흥정왕동어린이도서관`
+            //  처럼 두 줄이 한 노드로 오면, 아래 [clean] 이 줄바꿈을 공백으로 바꿔 40자가 넘는 한 줄이 된다 —
+            //  [isPlaceLike] 의 길이 제한(40자)에 걸려 `도착지` 를 통째로 잃고 콜이 0건이 됐다.
+            //  `경로거리 : 62.1km\n(예상소요시간 : 58분)`·`합계 : …\n예상 후불요금 : …` 같은 다른 칸도 같이 갈라
+            //  접근성 트리가 줄마다 따로 들어온 화면과 똑같이 읽힌다.
+            val pieces = if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) raw.split('\n', '\r') else listOf(raw)
+            for (piece in pieces) {
+                val line = clean(piece)
+                if (line.isEmpty()) continue
+                // 위젯 클래스 이름만 적힌 줄(`TextView`·`android.widget.ImageView`)은 콜 화면 글자가 아니다 (v1.0.68)
+                if (CallPrograms.isViewClassName(line)) continue
+                // 거리·시각 같은 **표 칸 숫자**는 행마다 같은 값이 다시 나온다 — 지우면 행이 어긋난다 (v1.0.45)
+                val cellNumber = ROW_DISTANCE.matches(line) || BARE_DECIMAL.matches(line)
+                if (!cellNumber) {
+                    if (out.isNotEmpty() && out.last() == line) continue
+                    // 화면 위·아래에 같은 글자가 한 번씩 나오는 경우
+                    //  · 탭·머리글(`오더`, `거리`, `요금`)은 한 번만 남긴다
+                    //  · **장소 이름은 남긴다** — 목록 위에 뜬 팝업(`배차 확인`)이 목록과 같은 장소를 다시
+                    //    그리는 화면(대구시민, v1.0.57)에서 팝업 본문을 지워 버리면 팝업을 읽지 못한다
+                    if (line in out && !isPlaceLike(line)) continue
+                }
+                out.add(line)
             }
-            out.add(line)
         }
         return out
     }
@@ -4748,7 +4765,14 @@ object CallScreenParser {
      */
     private val LABEL_ONLY_WORDS = setOf(
         "지사명", "지사", "지점명", "업체명", "상호명", "기사명", "고객명",
-        "소속명", "담당자명", "차량번호", "운행상태", "배차상태"
+        "소속명", "담당자명", "차량번호", "운행상태", "배차상태",
+        // v1.1.62 — 콜마너 배차 상세의 정산 칸 이름표 (`56154`). 로딩 순간 이름표끼리 붙어
+        //  `입금합계 → 차감합계 0원 ASSIGNED` 가짜 콜이 됐다. 이름표와 그 값 줄(`합계 : 60,000원`·
+        //  `예상 후불요금 : 60,000원`·`예상 운행수수료 : 12,000원`·`상황실 연락처`)은 장소가 아니다.
+        "입금합계", "차감합계", "합계", "상황실 연락처", "상황실연락처",
+        "예상 후불요금", "예상후불요금", "예상 운행수수료", "예상운행수수료",
+        "예상 고용보험료", "예상고용보험료", "예상 산재보험료", "예상산재보험료",
+        "경로거리", "예상소요시간", "고객위치", "출도경로", "길안내", "출도", "적요"
     )
 
     /** 칸 이름표만 있는 글자인지 — `지사명` · `지사명)세종지사` · `상호: 홍길동` (v1.0.58) */
