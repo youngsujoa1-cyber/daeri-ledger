@@ -4997,4 +4997,189 @@ class CallScreenParserTest {
         assertEquals("카카오T 후불 화면 금액은 실제수익 그대로다", 19_200, call.amount)
         assertEquals(PaymentType.CARD, call.payment)
     }
+
+    // ============================================================ v1.1.60 — 콜마너2 새 홈·콜리스트 화면과 `자동`·0원 오인식
+    // 실기기 제보 2027-01-02 16:01 (`attachments/2027-01-02/56129`·`56131`·`56133`, 녹화 `56135`):
+    //  · 장부 `오늘` 화면: `16:01 콜마너 → 자동` (콜마너 · 대리 · 현금) `0원` · `실수익 0원`, `잡은 콜 1건 콜마너2 → 자동`
+    //  · `최근 읽은 콜 화면` 16:03:37 (`콜마너분할` · `com.jway.partition` · 4줄):
+    //      `콜마너 분할` / `종료 하시겠습니까.` / `예` / `아니요`
+    //  · 16:04 새 콜마너2 홈(`56133`): `● 출근`(또는 `● 콜 대기`), `도착 자동`·`일반 자동`, `콜 수요 지도`,
+    //      `케어플러스 적용 중`, `자동+콜리스트`, `콜리스트만 보기`
+    //  · 콜리스트 로딩(녹화 `56135`): `최신` · `5km` · `일반 설정` /
+    //      `(1열) 거리 요금 출발지 (2열) 운행시간 도착지` / `조회중·`
+    // 사용자: `"콜마너가좀바껴서그런지이게잡혔네"`
+    //
+    // 원인: 새 콜리스트 머리 줄(28자, `출발지`·`도착지`·`요금` 포함)이 한 줄 배차 표 머리([fareHeaderIndex] 2번)로
+    //  읽혀 아래 `콜마너2`(앱 이름) · `도착 자동`(→ cleanPlace 가 `도착` 을 떼 `자동`)이 배차 표 행이 됐다.
+    //  표 행은 상태가 늘 `ASSIGNED`([tableStatus])이고 0원도 살리므로(`draft.assignedTable`), 0원 `잡은 콜` 이 장부에 들어갔다.
+
+    /** 실기기 캡처 `56133` 의 새 콜마너2 홈 화면을 위에서 아래로 그대로 옮긴 목록 */
+    private fun callmaner2Home20270102() = listOf(
+        "콜마너2",
+        "정자동 신한은행(신한PWM분당센터지점) | 잔액 79,200원",
+        "Q&A",
+        "케어플러스가 궁금하신가요?",
+        "자세히 알려드려요",
+        "자세히보기 >",
+        "공지사항",
+        "전체보기 >",
+        "다 끝난 운행인데 눈·비 때문에 억울하게 톡박 쓰지 …",
+        "[안내] 콜마너 고객센터 운영 시간 단축 안내(12/22)",
+        "● 출근",
+        "정자동",
+        "신한은행(신한PWM분당센터지점)",
+        "↗ 북동쪽 · 50m",
+        "케어플러스 적용 중",
+        "혜택 보기 >",
+        "콜 수요 지도",
+        "사용 중 >",
+        "도착 자동",
+        "연계",
+        "좌표 시군구 29개 >",
+        "일반 자동",
+        "요금 전체",
+        "5.0km 이내 >",
+        "자동+콜리스트",
+        "콜리스트만 보기"
+    )
+
+    /** 실기기 녹화 `56135` 의 콜리스트 로딩 화면 — 이 머리 줄 아래에 콜마너2·도착 자동 이 같이 읽혔다 */
+    private fun callmaner2ListLoading20270102(tail: List<String>) = listOf(
+        "정자동 신한은행(신한PWM분당센터지점) | 잔액 79,200원",
+        "최신",
+        "5km",
+        "일반 설정",
+        "(1열) 거리 요금 출발지 (2열) 운행시간 도착지",
+        "조회중·"
+    ) + tail
+
+    @Test
+    fun `v1_1_60 - 콜마너2 새 홈 화면 56133 은 출근·콜 대기 어느 쪽이어도 콜이 아니다`() {
+        val home = callmaner2Home20270102()
+        listOf(
+            home,
+            home.map { if (it == "● 출근") "● 콜 대기" else it },
+            // 하단 단추가 아직 안 그려진 순간(토글만 있는 화면)
+            home.filterNot { it == "자동+콜리스트" || it == "콜리스트만 보기" },
+            // 홈 화면 맨 위 앱 이름 없이 토글·카드만 읽힌 순간
+            home.filterNot { it == "콜마너2" }
+        ).forEachIndexed { n, screen ->
+            val dump = CallScreenParser.parseAll(screen).joinToString { "${it.routeLabel}=${it.amount}/${it.status.id}" }
+            assertTrue("콜마너2 홈 화면($n)이 콜로 읽혔어요: $dump", CallScreenParser.parseAll(screen).isEmpty())
+            assertNull("콜마너2 홈 화면($n)이 콜이 됐어요", CallScreenParser.parse(screen))
+        }
+    }
+
+    @Test
+    fun `v1_1_60 - 콜리스트 로딩 머리 줄 아래 콜마너2·도착 자동 이 0원 잡은 콜이 되지 않는다`() {
+        // 제보 그대로: `16:01 콜마너 → 자동` 0원 · `잡은 콜 1건 콜마너2 → 자동`
+        val screens = listOf(
+            callmaner2ListLoading20270102(
+                listOf("콜마너2", "도착 자동", "일반 자동", "콜리스트만 보기", "자동+콜리스트")
+            ),
+            callmaner2ListLoading20270102(listOf("콜마너2", "도착 자동", "일반 자동")),
+            callmaner2ListLoading20270102(listOf("콜마너2", "자동")),
+            callmaner2ListLoading20270102(listOf("콜마너2", "도착 자동", "대리", "현금", "0원")),
+            // 로딩 글자가 빠지고 머리 줄 바로 아래에 온 순간
+            listOf(
+                "정자동 신한은행(신한PWM분당센터지점) | 잔액 79,200원",
+                "최신", "5km", "일반 설정",
+                "(1열) 거리 요금 출발지 (2열) 운행시간 도착지",
+                "콜마너2", "도착 자동"
+            )
+        )
+        screens.forEachIndexed { n, screen ->
+            val calls = CallScreenParser.parseAll(screen)
+            val dump = calls.joinToString { "${it.fromPlace} → ${it.toPlace} ${it.amount}원 ${it.status}" }
+            assertTrue("새 콜리스트 로딩 화면($n)에서 가짜 콜이 만들어졌어요: $dump", calls.isEmpty())
+            assertTrue("출발지가 콜마너2 면 안 됩니다($n): $dump", calls.none { it.fromPlace == "콜마너2" || it.fromPlace == "콜마너" })
+            assertTrue("도착지가 자동 이면 안 됩니다($n): $dump", calls.none { it.toPlace == "자동" })
+            assertNull(CallScreenParser.parse(screen))
+        }
+        // 머리 줄 자체도 장소가 아니다
+        assertTrue(
+            "콜리스트 머리 줄이 장소가 됐어요",
+            CallScreenParser.parseAll(listOf("콜마너2", "(1열) 거리 요금 출발지 (2열) 운행시간 도착지", "30,000원")).isEmpty()
+        )
+        assertTrue(
+            "운행시간 도착지 머리 줄이 장소가 됐어요",
+            CallScreenParser.parseAll(listOf("콜마너2", "거리 요금 출발지 운행시간 도착지", "30,000원")).isEmpty()
+        )
+    }
+
+    @Test
+    fun `v1_1_60 - 콜마너 분할 종료 하시겠습니까 팝업은 콜이 아니다`() {
+        // 실기기 `최근 읽은 콜 화면` 16:03:37 그대로 (콜마너분할 · com.jway.partition · 4줄)
+        val dialog = listOf("콜마너 분할", "종료 하시겠습니까.", "예", "아니요")
+        assertTrue("종료 팝업이 콜이 됐어요: ${CallScreenParser.parseAll(dialog).map { it.routeLabel }}", CallScreenParser.parseAll(dialog).isEmpty())
+        assertNull(CallScreenParser.parse(dialog))
+        // 요금·앱 이름이 곁에 섞여 와도 팝업 화면은 콜이 아니다
+        listOf(
+            dialog + listOf("0원", "현금", "콜마너2"),
+            listOf("콜마너2") + dialog + listOf("30,000원"),
+            listOf("콜마너2", "콜마너 분할", "종료하시겠습니까?", "예", "아니요", "자동")
+        ).forEachIndexed { n, screen ->
+            assertTrue("종료 팝업($n)이 콜이 됐어요", CallScreenParser.parseAll(screen).isEmpty())
+        }
+        // 토스트 `종료하려면 한번 더 누르세요.` 도 콜이 아니다
+        assertTrue(CallScreenParser.parseAll(listOf("콜마너2", "종료하려면 한번 더 누르세요.")).isEmpty())
+    }
+
+    @Test
+    fun `v1_1_60 - 자동 수동 콜마너2 같은 콜마너2 UI 낱말은 출발지 도착지가 되지 않는다`() {
+        val tokens = listOf(
+            "자동", "수동", "콜마너", "콜마너2", "콜마너3", "콜마너 분할", "콜마너분할",
+            "일반 자동", "도착 자동", "연계", "요금 전체", "콜 수요 지도", "콜리스트만 보기",
+            "자동+콜리스트", "케어플러스 적용 중", "케어플러스", "종료", "아니요", "출근", "콜 대기",
+            "● 출근", "사용 중", "혜택 보기", "자세히보기", "전체보기"
+        )
+        tokens.forEach { token ->
+            val asFrom = CallScreenParser.parseAll(listOf("콜마너", "$token → 역삼역", "30,000원", "현금"))
+            assertTrue("`$token` 이 출발지로 읽히면 안 됩니다: ${asFrom.map { it.routeLabel }}", asFrom.isEmpty())
+            val asTo = CallScreenParser.parseAll(listOf("콜마너", "정자동 → $token", "30,000원", "현금"))
+            assertTrue("`$token` 이 도착지로 읽히면 안 됩니다: ${asTo.map { it.routeLabel }}", asTo.isEmpty())
+            val asVia = CallScreenParser.parseAll(listOf("콜마너", "정자동 → $token → 역삼역", "30,000원", "현금"))
+            assertTrue("`$token` 이 경유지로 읽히면 안 됩니다: ${asVia.map { it.routeLabel }}", asVia.all { it.viaPlace.isBlank() })
+        }
+    }
+
+    @Test
+    fun `v1_1_60 - 지명 안에 들어간 자동·콜마너 는 그대로 장소다`() {
+        val a = CallScreenParser.parseAll(listOf("콜마너", "현대자동차블루핸즈 개포점 → 역삼역", "30,000원", "현금")).single()
+        assertEquals("현대자동차블루핸즈 개포점", a.fromPlace)
+        assertEquals("역삼역", a.toPlace)
+        assertEquals(30_000, a.amount)
+        val b = CallScreenParser.parseAll(listOf("콜마너", "정자동 → 자동차정비", "30,000원", "현금")).single()
+        assertEquals("정자동", b.fromPlace)
+        assertEquals("자동차정비", b.toPlace)
+        // 기존 콜마너 정상 콜 읽기는 그대로다 (앱 이름 줄 `콜마너` 는 장소가 아니지만 콜은 살아 있다)
+        val normal = CallScreenParser.parseAll(listOf("콜마너", "정자동 ~ 역삼역", "30,000원")).single()
+        assertEquals("정자동", normal.fromPlace)
+        assertEquals("역삼역", normal.toPlace)
+        assertEquals(30_000, normal.amount)
+    }
+
+    @Test
+    fun `v1_1_60 - 잔액 79,200원 은 0원 표시가 아니다 - 0원 빈 화면을 살리지 않는다`() {
+        // 콜마너2 홈 마키바의 `잔액 79,200원` 은 `0원` 이라는 글자가 들어 있어 0원 표시로 읽혔다.
+        // 0원 표시가 없고 배차 낱말도 없는 이 화면은 0원 콜로 살리면 안 된다.
+        val balanceOnly = listOf(
+            "콜마너", "정자동 신한은행(신한PWM분당센터지점) | 잔액 79,200원",
+            "출발지", "정자동", "도착지", "역삼역", "취소요청", "완료", "대기"
+        )
+        val dump = CallScreenParser.parseAll(balanceOnly).joinToString { "${it.routeLabel}=${it.amount}/$it.status" }
+        assertTrue("잔액 79,200원 이 0원 표시가 되어 빈 콜이 살아났어요: $dump", CallScreenParser.parseAll(balanceOnly).isEmpty())
+        // 진짜 `현금 0원`·`요금 0원` 후불 콜은 그대로 살아 있다
+        val realZero = listOf(
+            "콜마너", "출발지", "즉후)분당금곡동", "도착지", "서울 강남구 개포동",
+            "요금", "0원", "현금", "0원", "예상 후불요금 : 0원",
+            "운행 상태", "운행시작 >", "고객전화", "배차 취소", "출도"
+        )
+        val zero = CallScreenParser.parseAll(realZero).single()
+        assertEquals("분당금곡동", zero.fromPlace)
+        assertEquals("서울 강남구 개포동", zero.toPlace)
+        assertEquals(0, zero.amount)
+        assertEquals(CallStatus.ASSIGNED, zero.status)
+        assertEquals(PaymentType.CARD, zero.payment)
+    }
 }

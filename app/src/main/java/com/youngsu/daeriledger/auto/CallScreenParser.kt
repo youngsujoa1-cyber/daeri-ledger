@@ -190,6 +190,18 @@ data class ParsedCall(
  *   띄어쓰기·양끝 장식을 뺀 **낱말 전체**가 이 목록과 같을 때만 거르므로 `정자동입력`·`추가식당` 같은 지명은 그대로 둔다.
  *   `경유지 있음` → [cleanPlace] 가 이름표 `경유지` 를 떼고 남긴 `있음` · `도착지 입력` → `입력` 도 같은 목록에 걸린다.
  *   기존 `출발 → 경유 → 도착` 경유 콜 파싱은 그대로다.
+ *
+ * **v1.1.60 — 콜마너2 새 홈·콜리스트 로딩·종료 팝업이 `콜마너2 → 자동` 0원 `잡은 콜` 이 되지 않게 (실기기 2027-01-02 16:01 제보 · 캡처 `56129`·`56131`·`56133`, 녹화 `56135`).**
+ * 콜마너2 앱이 바뀌어 홈(`● 출근`/`● 콜 대기` · `도착 자동`·`일반 자동` · `콜 수요 지도` · `케어플러스 적용 중` ·
+ * `자동+콜리스트`·`콜리스트만 보기`)과 두 열 콜리스트(`(1열) 거리 요금 출발지 (2열) 운행시간 도착지` / `조회중·`)를 그렸다.
+ * - 그 머리 줄(28자, `출발지`·`도착지`·`요금` 포함)이 한 줄 배차 표 머리로 읽혀, 아래 `콜마너2`(앱 이름)와
+ *   `도착 자동`(→ `cleanPlace` 가 `도착` 을 떼 `자동`)이 **배차 표 행**이 됐다 — 표 행은 늘 `ASSIGNED` 이고
+ *   `draft.assignedTable` 이라 0원도 살아나 장부에 `16:01 콜마너 → 자동` 0원 운행이 생겼다.
+ * - `콜마너분할` 종료 확인 팝업(`콜마너 분할` / `종료 하시겠습니까.` / `예` / `아니요`)도 16:03:37 에 읽혔다.
+ * → [isCombinedFareHeader] 로 한 줄 배차 표 머리는 `출발지 도착지 요금` 세 낱말만으로 된 줄로 좁히고,
+ *   [isCallmanerHomeScreen]·[isExitConfirmDialog] 로 화면째 거르며, [CALLMANER_UI_WORDS] 로 `콜마너2`·`자동`·`수동`·`종료`·`아니요` 같은
+ *   낱말 하나를 장소에서 뺀다. `0원` 표시([hasZeroFareMark])는 숫자 경계(`(?<![\d,])0\s*원`)로만 인정해 `잔액 79,200원` 안의 `0원` 을 막는다.
+ *   **지명 안의 `자동`(`현대자동차블루핸즈`) · 정상 `현금 0원` 후불 콜 · 기존 콜마너 콜 규칙은 그대로다.**
  */
 object CallScreenParser {
 
@@ -813,6 +825,15 @@ object CallScreenParser {
         //  이 화면에 구간·요금이 같이 보여도 그 금액은 손님에게 받는 **총 요금**이라 ÷0.8 역산 대상이 아니다
         //  (`24,000원` → 30,000원으로 부풀려지던 자리). 정상 콜 화면에는 칸을 채우는 `입력` 자리표시가 없다.
         if (lines.any { isRouteInputFormLine(it) }) return emptyList()
+        // v1.1.60 — **콜마너2 새 홈/대기 화면은 콜 화면이 아니다** (실기기 2027-01-02 16:01 제보 · 캡처 `56133`).
+        //  `● 출근`·`● 콜 대기` 화면의 앱 이름 `콜마너2` 와 토글 `도착 자동` 이 장소로 읽히고,
+        //  아래 `콜리스트` 머리 줄(`(1열) 거리 요금 출발지 (2열) 운행시간 도착지`)이 배차 표 머리로 읽혀
+        //  `콜마너2 → 자동` 0원 `잡은 콜` 이 장부에 자동 입력됐다. 홈 화면 특징 글자가 보이면 화면째 거른다 —
+        //  진짜 배차 상세 신호(`고객전화`·`운행 시작`·`운행 상태`·`길안내`)가 함께 보이면 그 콜은 살린다.
+        if (isCallmanerHomeScreen(lines) && !hasDispatchDetailSignal(lines)) return emptyList()
+        // v1.1.60 — **콜마너분할 종료 확인 팝업**(`콜마너 분할` / `종료 하시겠습니까.` / `예` / `아니요`)도 콜 화면이 아니다
+        //  (실기기 2027-01-02 16:03:37 `최근 읽은 콜 화면` · 캡처 `56131`).
+        if (isExitConfirmDialog(lines)) return emptyList()
 
         val orderListScreen = isOrderListScreen(lines)
         // **콜마너 단순 오더 목록 화면**에서는 적요·메모 기호가 섞인 칸을 장소로 쓰지 않는다 (v1.0.63)
@@ -1273,9 +1294,14 @@ object CallScreenParser {
     private fun hasZeroFareMark(texts: List<String>): Boolean = texts.any { line ->
         val text = compact(line)
         if (text.isEmpty()) return@any false
-        text.contains("0원") || text.contains("후불") || text.contains("법인") ||
+        // v1.1.60 — `0원` 은 **금액이 0으로 적힌 칸**일 때만이다. `잔액 79,200원` 같은 지갑 숫자 안의 `0원` 은
+        // 0원 표시가 아니다 (콜마너2 홈의 `잔액 79,200원` 이 이 글자로 0원 빈 화면을 살리던 구멍).
+        ZERO_FARE_WON.containsMatchIn(text) || text.contains("후불") || text.contains("법인") ||
             text == "0" || text.endsWith("요금0") || text.endsWith(":0")
     }
+
+    /** 금액이 0으로 적힌 표기 — `0원` · `현금0원` · `요금:0원` (앞이 숫자·쉼표면 `79,200원` 의 일부라 아니다) */
+    private val ZERO_FARE_WON = Regex("""(?<![\d,])0\s*원""")
 
     /**
      * **콜마너(CallManer) 과거 운행 내역 조회 화면은 콜이 아니다** (v1.0.58 — 실기기 캡처 `50996`, 2026-12-05 01:07).
@@ -1840,8 +1866,29 @@ object CallScreenParser {
         val set = lines.map { clean(it) }.toSet()
         // 오더 탭 표 머리 — `거리 | 출발지 | 도착지`
         if (ORDER_HEADER_DISTANCE in set) return true
+        // v1.1.60 — 콜마너2 새 콜리스트 머리(`(1열) 거리 요금 출발지 (2열) 운행시간 도착지`)는 대기 콜 목록이다
+        if (lines.any { isCallmanerListHeader(it) }) return true
         return ORDER_LIST_WORDS.any { word -> lines.any { it.contains(word) } }
     }
+
+    /**
+     * **한 줄로 합쳐 온 `배차` 표 머리** — `출발지 도착지 요금` · `출발지|도착지|요금` · `도착지 출발지 요금` (v1.0.42 · v1.1.60).
+     *
+     * 머리 낱말 셋(`출발지`·`도착지`·`요금`)과 칸 구분 기호·정렬 표시만 남아야 한다.
+     * 다른 낱말이 섞인 줄(`(1열) 거리 요금 출발지 (2열) 운행시간 도착지` — 콜마너2 새 콜리스트 머리)은
+     * 배차 표 머리가 아니다 (v1.1.60).
+     */
+    private fun isCombinedFareHeader(line: String): Boolean {
+        val text = clean(line)
+        if (text.length > 30) return false
+        if (!text.contains(FROM_LABELS[0]) || !text.contains(TO_LABELS[0]) || !text.contains(FARE_HEADER)) return false
+        val only = text.replace(SORT_MARK, "").replace(COMBINED_HEADER_JOINERS, "")
+        return only == "출발지도착지요금" || only == "출발도착요금" ||
+            only == "도착지출발지요금" || only == "도착출발요금"
+    }
+
+    /** 한 줄 배차 표 머리에서 낱말 사이를 잇는 구분 기호·정렬 표시 */
+    private val COMBINED_HEADER_JOINERS = Regex("""[\s|/·,>▶▸›»→~\-\[\]()]+""")
 
     /** `배차`·`완료` 목록의 표 머리(`출발지`·`도착지`·`요금`)가 모두 보이는지 */
     private fun isAssignedHeader(lines: List<String>): Boolean {
@@ -1868,11 +1915,11 @@ object CallScreenParser {
             ) return TableHeader(i, i + 2)
         }
         // 2) 세 칸이 한 줄로 합쳐 들어온 경우 — `출발지 도착지 요금` (v1.0.42)
+        //    v1.1.60 — 이 세 낱말만으로 된 줄만 머리로 본다. 콜마너2 새 콜리스트 머리
+        //    `(1열) 거리 요금 출발지 (2열) 운행시간 도착지`(28자)가 이 길로 배차 표 머리가 되어
+        //    아래 `콜마너2`·`도착 자동` 을 표 행(0원 `잡은 콜`)으로 읽었다.
         lines.forEachIndexed { i, line ->
-            val text = clean(line)
-            if (text.length <= 30 && text.contains(FROM_LABELS[0]) && text.contains(TO_LABELS[0]) &&
-                text.contains(FARE_HEADER)
-            ) return TableHeader(i, i)
+            if (isCombinedFareHeader(line)) return TableHeader(i, i)
         }
         // 3) 같은 화면에 `오더` 목록 머리가 먼저 있어 `출발지`·`도착지` 가 겹쳐 지워진 경우
         for (i in 2 until lines.size) {
@@ -4254,8 +4301,8 @@ object CallScreenParser {
         "자동배차설정", "기사설정", "고객설정"
     )
 
-    /** 낱말 양끝에 붙어 오는 장식·이동 표시 — `일반 설정 >`, `▶ 조회중`, `조회중...` (v1.1.57) */
-    private val WORD_EDGE_MARKS = Regex("""^[\s>▶▸›»→<〈＜*·•◦=|]+|[\s.·…>▶▸›»→:：=|]+$""")
+    /** 낱말 양끝에 붙어 오는 장식·이동 표시 — `일반 설정 >`, `▶ 조회중`, `조회중...`, `● 출근` (v1.1.57 · v1.1.60) */
+    private val WORD_EDGE_MARKS = Regex("""^[\s>▶▸›»→<〈＜*·•◦●○=|]+|[\s.·…>▶▸›»→:：=|]+$""")
 
     /**
      * **입력 폼의 자리표시 글자** — 이 글자가 화면에 보이면 그 화면은 경유·출발지·도착지를 채우는 입력 폼이지 콜 카드가 아니다 (v1.1.58).
@@ -4295,12 +4342,30 @@ object CallScreenParser {
         "상세주소입력", "경유지주소입력"
     )
 
+    /**
+     * **콜마너2 새 UI의 앱 이름·토글·단추 낱말 — 장소가 아니다** (v1.1.60 — 캡처 `56133`).
+     *
+     * `콜마너2`(앱 이름) · `도착 자동`·`일반 자동`(→ `자동`·`도착 자동`·`일반 자동`) · `연계` · `콜리스트만 보기` ·
+     * `자동+콜리스트` · `콜 수요 지도` · `케어플러스 적용 중` · `종료` · `아니요` 처럼
+     * 홈/대기·확인 팝업에만 나오는 낱말이다. 띄어쓰기·양끝 장식을 뺀 **칸 전체**가 이 낱말과 같을 때만 거른다 —
+     * `현대자동차블루핸즈`·`자동차정비`·`콜마너2호점` 처럼 지명 안에 들어간 글자는 그대로 둔다.
+     */
+    private val CALLMANER_UI_WORDS = setOf(
+        "콜마너", "콜마너1", "콜마너2", "콜마너3", "콜마너분할", "callmaner", "colmaner",
+        "자동", "수동", "도착자동", "일반자동", "연계", "요금전체", "콜수요지도", "콜리스트",
+        "콜리스트만보기", "자동+콜리스트", "케어플러스", "케어플러스적용중", "혜택보기",
+        "자세히보기", "전체보기", "자세히알려드려요", "좌표시군구", "사용중", "출근",
+        "콜대기", "종료", "아니요", "예", "종료하시겠습니까"
+    )
+
     /** 낱말 하나짜리 UI 문구인지 — 띄어쓰기·양끝 장식을 뺀 글자로 견준다 (v1.1.57) */
     private fun isStatusOrSettingWord(text: String): Boolean {
         val word = text.replace(" ", "").replace(WORD_EDGE_MARKS, "")
         if (word.isEmpty()) return false
-        return word in LOADING_STATUS_WORDS || word in SETTING_MENU_WORDS || word in PAYMENT_ONLY_WORDS ||
-            word in FORM_UI_WORDS
+        if (word in LOADING_STATUS_WORDS || word in SETTING_MENU_WORDS || word in PAYMENT_ONLY_WORDS ||
+            word in FORM_UI_WORDS || word in CALLMANER_UI_WORDS
+        ) return true
+        return word.lowercase() in CALLMANER_UI_WORDS
     }
 
     /** 단추 이름 뒤에 붙는 이동 표시 — `지도 ▶` · `지도 >` (v1.0.49) */
@@ -4335,6 +4400,56 @@ object CallScreenParser {
      */
     private fun isAutoRegionSettingScreen(lines: List<String>): Boolean =
         lines.any { isAutoRegionSettingLine(clean(it)) }
+
+    // ------------------------------------------------------------- 콜마너2 새 홈·콜리스트 머리 (v1.1.60)
+
+    /**
+     * **콜마너2 새 홈/대기 화면에만 있는 글자** (v1.1.60 — 실기기 2027-01-02 16:01·16:04 제보, 캡처 `56133`).
+     *
+     * `콜마너2` 앱이 바뀌며 홈 화면(`● 출근` / `● 콜 대기`)에 카드·토글과 단추가 생겼다 —
+     * `케어플러스 적용 중` · `콜 수요 지도` · `도착 자동` · `일반 자동` · `자동+콜리스트` · `콜리스트만 보기`.
+     * 이 화면의 앱 이름 `콜마너2` 와 토글 이름 `도착 자동`(→ `자동`)이 장소로 읽혀
+     * `16:01 콜마너 → 자동` 0원 가짜 운행이 장부에 들어갔다.
+     *
+     * 띄어쓰기를 뺀 줄 글자로 견준다 — 이 가운데 하나라도 보이는 화면은 홈/대기 화면이다.
+     * 대기 콜 목록(콜리스트)의 진짜 콜 카드에는 이 글자가 없다.
+     */
+    private val CALLMANER_HOME_WORDS = listOf(
+        "자동+콜리스트", "콜리스트만보기", "콜수요지도", "케어플러스적용중",
+        "케어플러스가궁금하신가요", "좌표시군구", "도착자동", "일반자동"
+    )
+
+    /** 콜마너2 새 홈/대기 화면인지 — 홈에만 있는 카드·토글·단추 글자가 하나라도 보이면 그렇다 */
+    private fun isCallmanerHomeScreen(lines: List<String>): Boolean {
+        val compacts = lines.map { compact(it) }
+        return compacts.any { text -> CALLMANER_HOME_WORDS.any { text.contains(it) } }
+    }
+
+    /**
+     * **콜마너2 새 콜리스트의 머리 줄** — `(1열) 거리 요금 출발지 (2열) 운행시간 도착지` (v1.1.60).
+     *
+     * 이 앱의 콜리스트는 두 열로 나뉘어 머리를 한 줄에 그린다 (`조회중·` 로딩 화면의 캡처 `56133`·녹화 `56135`).
+     * 예전 5칸 표 머리(`거리 | 요금 | 시간 | 출발지 | 도착지`)와 달리 한 줄에 다 들어 있어
+     * [fareHeaderIndex] 의 한 줄 머리 규칙에 걸렸고, 아래 `콜마너2`·`도착 자동` 이 표 행으로 읽혔다.
+     * 이 줄은 장소가 아니고, 이 머리가 보이는 화면은 대기 콜 목록([isOrderListScreen])이다.
+     */
+    private fun isCallmanerListHeader(text: String): Boolean {
+        val t = clean(text)
+        if (t.contains("(1열)")) return true
+        return t.replace(" ", "").contains("운행시간도착지")
+    }
+
+    /**
+     * **종료 확인 팝업**인지 — `콜마너 분할` / `종료 하시겠습니까.` / `예` / `아니요` (v1.1.60 · 캡처 `56131`).
+     *
+     * 콜마너분할 앱을 닫을 때 뜨는 확인 창이다. `예`·`아니요` 같은 단추 글자가 콜 카드가 되지 않게 화면째 거른다.
+     * 꼬리표(`.`·`?`)는 띄어쓰기를 빼고 `종료하시겠습니까` 가 들어 있는지로 본다.
+     */
+    private fun isExitConfirmDialog(lines: List<String>): Boolean {
+        val compacts = lines.map { compact(it) }
+        if (compacts.any { it.contains("종료하시겠습니까") }) return true
+        return compacts.any { it == "콜마너분할" } && "예" in compacts && "아니요" in compacts
+    }
 
     /**
      * **이름표만 있는 칸 — 장소가 아니다** (v1.0.58 — 실기기 캡처 `51000`, 2026-12-05 02:02).
@@ -4407,6 +4522,8 @@ object CallScreenParser {
         if (PlaceNormalizer.isCallOptionOnly(text)) return false
         // 자동배차 지역 설정 창의 제목·칸(`자배 도착지설정`·`도착지 설정`)도 장소가 아니다 (v1.0.64)
         if (isAutoRegionSettingLine(text)) return false
+        // 콜마너2 새 콜리스트 머리(`(1열) 거리 요금 출발지 (2열) 운행시간 도착지`)도 장소가 아니다 (v1.1.60)
+        if (isCallmanerListHeader(text)) return false
         // 추천·제휴 배지는 장소가 아니다 (v1.0.45 — `분당동 → 추천가 | 제휴 |`)
         if (isPlatformTag(text)) return false
         // 상태·단추 이름표만 있는 줄도 장소가 아니다 (v1.0.52 — `배정 완료 | 배정취소 | 메뉴`)
